@@ -607,19 +607,30 @@
       }
       this._paintPlacement(placement);
       this._renderPlacements();
-      if (staleFpasobrowserImageIds.length) {
+      const retireStaleFpasobrowserFrames = () => {
+        // The placement Map is normally sufficient to replace a fpasobrowser
+        // frame. A PTY/multiplexer reset can, however, leave an old overlay
+        // node in the DOM after its Map entry has gone away. It is visibly a
+        // second, offset copy of the full browser pane. Once the replacement
+        // image has painted, make the DOM layer authoritative as well.
+        this._pruneFpasobrowserFullscreenPlacementNodes(imageId, command, canvas);
+        if (staleFpasobrowserImageIds.length) {
+          this._retireFpasobrowserFullscreenImages(staleFpasobrowserImageIds);
+        }
+      };
+      if (staleFpasobrowserImageIds.length || (command.C === 1 && this._isFpasobrowserImageId(imageId))) {
         // PNG <img> decoding is asynchronous.  Leave the predecessor visible
         // until the replacement's load event, while raw Canvas frames finish
         // painting synchronously in _paintPlacement.
         if (bitmap.imageUrl) {
           canvas.addEventListener('load', () => {
-            this._retireFpasobrowserFullscreenImages(staleFpasobrowserImageIds);
+            retireStaleFpasobrowserFrames();
           }, { once: true });
           if (canvas.complete && canvas.naturalWidth > 0) {
-            this._retireFpasobrowserFullscreenImages(staleFpasobrowserImageIds);
+            retireStaleFpasobrowserFrames();
           }
         } else {
-          this._retireFpasobrowserFullscreenImages(staleFpasobrowserImageIds);
+          retireStaleFpasobrowserFrames();
         }
       }
       return placementId;
@@ -644,6 +655,29 @@
       for (const imageId of imageIds) this._deleteImage(imageId);
       if (imageIds.length) {
         this.onDiagnostic(`fpasoterm graphics retired stale fpasobrowser frame count=${imageIds.length}`);
+      }
+    }
+
+    _pruneFpasobrowserFullscreenPlacementNodes(imageId, command, currentCanvas) {
+      // `C=1` is the explicit full-pane contract used by fpasobrowser. Limit
+      // DOM cleanup to that private image namespace so normal Kitty clients
+      // may continue to own multiple independent placements in the terminal.
+      if (command.C !== 1 || !this._isFpasobrowserImageId(imageId)) return;
+      const nodes = this.layer?.querySelectorAll?.('.fpasoterm-kitty-placement[data-image-id]');
+      if (!nodes) return;
+      let removed = 0;
+      for (const canvas of nodes) {
+        const candidateId = Number(canvas?.dataset?.imageId);
+        if (canvas === currentCanvas || !this._isFpasobrowserImageId(candidateId)) continue;
+        const placementIds = Array.from(this.placements)
+          .filter(([, placement]) => placement.canvas === canvas)
+          .map(([placementId]) => placementId);
+        for (const placementId of placementIds) this._deletePlacement(placementId);
+        if (placementIds.length === 0) canvas.remove?.();
+        removed += 1;
+      }
+      if (removed) {
+        this.onDiagnostic(`fpasoterm graphics pruned orphan fpasobrowser placement count=${removed}`);
       }
     }
 
