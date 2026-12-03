@@ -3033,7 +3033,7 @@ assert.match(videoRecordingDocsEn, /animated GIF/);
 assert.match(videoRecordingDocsEn, /videoMaxBytes/);
 assert.match(videoRecordingDocsEn, /RDP local-bridge/);
 assert.match(videoRecordingDocsEn, /front plugin canvas/);
-assert.match(videoRecordingDocsEn, /high-contrast fpasoterm\n+pointer/);
+assert.match(videoRecordingDocsEn, /high-contrast fpasoterm\r?\n+pointer/);
 assert.match(videoRecordingDocsJa, /Video Start/);
 assert.match(videoRecordingDocsJa, /高コントラストの fpasoterm pointer/);
 assert.match(videoRecordingDocsJa, /Screen Recording permission/);
