@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7.4
+
+- Removed orphaned full-pane Kitty image placements when a terminal surface is
+  replaced, preventing stale graphics from surviving a redraw or navigation.
+- Moved Sync status, cleanup, and managed SSHFS controls out of the core menu
+  into the reviewed Sync Tools plugin API. Sync command signing, secrets, and
+  native filesystem/process ownership remain in fpasoterm.
+- Added `Log → Screenshot` and `Screenshot Show` for bounded PNG saves of the
+  visible terminal or front reviewed RDP/noVNC canvas. Saved images can be
+  explicitly opened or removed without affecting terminal logs or recordings.
+- Made `bin/fpasoterm --dev` work from a linked Git worktree without a local
+  `node_modules` directory by using dependencies from a trusted sibling
+  worktree, with a clear `npm ci` recovery message when none are available.
+
 ## 1.7.3
 
 - Kept the titlebar `Panels` slot and every adjacent window control vertically
