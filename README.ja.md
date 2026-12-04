@@ -49,6 +49,8 @@ npm install
 この起動方法は古い `src-tauri/target/release/fpasoterm` が存在していても無視し、localhost の開発serverを使わないdebug binaryで現在のsourceを使います。
 現在のコンソールでログを見たい場合だけ `--foreground --console-diagnostics` を追加してください。
 
+linked Git worktreeから`bin/fpasoterm --dev`を起動する場合、同じrepositoryの別worktreeにある依存を利用できます。単独のworktreeでは先にそのdirectoryで`npm ci`を実行してください。信頼できる依存directoryを明示する場合は、`FPASOTERM_NODE_MODULES=/path/to/node_modules`を設定します。
+
 shell で `exit` を実行すると fpasoterm のウィンドウも閉じます。
 
 ## コマンドラインオプション

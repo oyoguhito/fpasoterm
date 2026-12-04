@@ -100,6 +100,11 @@ For quick source-checking without rebuilding release bundles:
 Use this after editing renderer or Tauri source. It ignores any stale `src-tauri/target/release/fpasoterm` binary.
 Add `--foreground --console-diagnostics` only when you need logs in the current console.
 
+When launching from a linked Git worktree, `bin/fpasoterm --dev` reuses
+dependencies from another worktree of the same repository when available. For
+an isolated worktree, run `npm ci` there first. You can explicitly select a
+trusted dependency directory with `FPASOTERM_NODE_MODULES=/path/to/node_modules`.
+
 With mise:
 
 ```sh
