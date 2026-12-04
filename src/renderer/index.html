@@ -36,6 +36,8 @@
               <div id="log-menu-items" class="window-menu-submenu-items" role="menu" hidden>
                 <button id="terminal-log-toggle" type="button" role="menuitem">Log Start</button>
                 <button id="terminal-log-show" type="button" role="menuitem">Log Show</button>
+                <button id="screen-screenshot" type="button" role="menuitem" aria-label="Save a PNG screenshot of the visible terminal or plugin canvas">Screenshot</button>
+                <button id="screen-screenshot-show" type="button" role="menuitem" aria-label="Show saved PNG screenshots">Screenshot Show</button>
                 <button id="screen-video-toggle" type="button" role="menuitem" aria-label="Start screen video recording">Video Start</button>
                 <button id="screen-video-show" type="button" role="menuitem" aria-label="Show completed screen video recordings">Video Show</button>
               </div>
@@ -111,6 +113,7 @@
         <span id="diagnostics-title">Live Diagnostics (runtime events, not terminal recording)</span>
         <div class="diagnostics-actions">
           <select id="terminal-log-select" hidden aria-label="Terminal log files"></select>
+          <select id="screen-screenshot-select" hidden aria-label="Saved PNG screenshots"></select>
           <select id="screen-video-select" hidden aria-label="Completed screen video recordings"></select>
           <input id="terminal-log-search" type="search" hidden aria-label="Search terminal log text" placeholder="Search">
           <button id="terminal-log-search-next" type="button" hidden aria-label="Search next match. Use N for next and P for previous.">Search</button>
@@ -125,6 +128,9 @@
           <button id="plugin-catalog-updates-only" type="button" hidden aria-pressed="false" aria-label="Show only plugins with updates available">Updates only</button>
           <span id="plugin-catalog-search-status" hidden aria-live="polite"></span>
           <button id="terminal-log-show-selected" type="button" hidden>Show Selected</button>
+          <button id="screen-screenshot-open-selected" type="button" hidden>Open Selected</button>
+          <button id="screen-screenshot-delete-selected" type="button" hidden>Delete Selected</button>
+          <button id="screen-screenshot-delete-all" type="button" hidden>Delete All</button>
           <button id="screen-video-open-selected" type="button" hidden>Open Selected</button>
           <button id="screen-video-delete-selected" type="button" hidden>Delete Selected</button>
           <button id="screen-video-delete-all" type="button" hidden>Delete All</button>

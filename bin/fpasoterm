@@ -3,12 +3,91 @@
 const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const Module = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline/promises');
-const toml = require('smol-toml');
 
 const root = path.resolve(__dirname, '..');
+
+// A linked Git worktree has its own source tree but normally does not have a
+// second node_modules directory. The launcher needs smol-toml and TypeScript
+// before it can even parse --help or explain how to build. Reuse dependencies
+// from a sibling worktree in the same Git repository when available, while
+// keeping a normal npm installation on its own local node_modules path.
+function nodeModulesHasBootstrapDependencies(directory) {
+  return ['smol-toml', 'typescript'].every((name) => fs.existsSync(
+    path.join(directory, name, 'package.json'),
+  ));
+}
+
+function gitWorktreeNodeModulesDirectories() {
+  const result = spawnSync('git', ['-C', root, 'worktree', 'list', '--porcelain'], {
+    encoding: 'utf8',
+  });
+  // Some sandboxed Node launchers report an EPERM child-process error after
+  // Git has already produced valid stdout. Trust complete successful output;
+  // an unavailable Git command has no output and a non-zero status instead.
+  if (result.status !== 0 || !result.stdout) {
+    return [];
+  }
+  return result.stdout.split(/\r?\n/)
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => path.join(line.slice('worktree '.length), 'node_modules'));
+}
+
+function configureWorktreeNodeModules() {
+  try {
+    require.resolve('smol-toml');
+    require.resolve('typescript');
+    return '';
+  } catch {
+    // A source worktree without local dependencies can use a trusted sibling.
+  }
+
+  const candidates = [
+    process.env.FPASOTERM_NODE_MODULES,
+    path.join(root, 'node_modules'),
+    ...gitWorktreeNodeModulesDirectories(),
+  ].filter(Boolean);
+  const sharedDirectory = candidates.find((directory) => nodeModulesHasBootstrapDependencies(directory));
+  if (!sharedDirectory) {
+    return [
+      'fpasoterm cannot find its JavaScript dependencies in this checkout.',
+      `Run: cd ${root} && npm ci`,
+      'For a trusted linked Git worktree, install dependencies in any sibling worktree or set FPASOTERM_NODE_MODULES to its node_modules directory.',
+    ].join('\n');
+  }
+
+  const inherited = (process.env.NODE_PATH || '')
+    .split(path.delimiter)
+    .filter(Boolean);
+  if (!inherited.includes(sharedDirectory)) {
+    process.env.NODE_PATH = [sharedDirectory, ...inherited].join(path.delimiter);
+    // Node reads NODE_PATH only while initializing the module loader. Reload
+    // it before importing config.js so its own dependency imports resolve too.
+    Module._initPaths();
+  }
+
+  try {
+    require.resolve('smol-toml');
+    require.resolve('typescript');
+    return '';
+  } catch {
+    return [
+      'fpasoterm found a shared node_modules directory, but its required dependencies are unavailable.',
+      `Run: cd ${root} && npm ci`,
+    ].join('\n');
+  }
+}
+
+const dependencySetupError = configureWorktreeNodeModules();
+if (dependencySetupError) {
+  console.error(dependencySetupError);
+  process.exit(1);
+}
+
+const toml = require('smol-toml');
 const {
   configPath,
   defaultConfigExample,

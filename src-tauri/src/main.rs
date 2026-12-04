@@ -81,6 +81,9 @@ const WINDOWS_CF_UNICODETEXT: u32 = 13;
 
 const INSTANCE_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 const INSTANCE_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
+const SCREENSHOT_MAX_BYTES: usize = 64 * 1024 * 1024;
+const SCREENSHOT_MAX_BASE64_BYTES: usize = (SCREENSHOT_MAX_BYTES / 3 + 1) * 4;
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 
 // Windows ConPTY consumes Kitty APC before it reaches xterm.js.  A child that
 // inherits this one-time loopback capability can therefore submit a bounded
@@ -1269,6 +1272,34 @@ struct ScreenVideoRecordingStatus {
     message: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+// One PNG payload produced from fpasoterm-owned terminal or plugin pixels.
+// The backend assigns its destination, so this request cannot choose a path.
+struct ScreenScreenshotSaveRequest {
+    data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+// A saved PNG screenshot selectable from Screenshot Show. It remains separate
+// from video items because Video Show cleanup must never remove an image.
+struct ScreenScreenshotItem {
+    path: String,
+    name: String,
+    bytes: u64,
+    modified_at: u128,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+// Result of a screenshot save, open, or delete operation.
+struct ScreenScreenshotStatus {
+    path: String,
+    bytes_written: u64,
+    message: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 // One fpasoterm-owned native-window snapshot. Its encoded payload stays within
@@ -1412,6 +1443,7 @@ struct AppState {
     last_terminal_log_path: Arc<Mutex<Option<String>>>,
     screen_video_recording: Arc<Mutex<Option<ScreenVideoRecording>>>,
     last_screen_video_path: Arc<Mutex<Option<String>>>,
+    last_screen_screenshot_path: Arc<Mutex<Option<String>>>,
     source_id: String,
     started_at: u128,
     broadcast_listener_started: AtomicBool,
@@ -1428,6 +1460,7 @@ impl Default for AppState {
             last_terminal_log_path: Arc::new(Mutex::new(None)),
             screen_video_recording: Arc::new(Mutex::new(None)),
             last_screen_video_path: Arc::new(Mutex::new(None)),
+            last_screen_screenshot_path: Arc::new(Mutex::new(None)),
             source_id: format!("{}-{}", std::process::id(), now_millis()),
             started_at: now_millis(),
             broadcast_listener_started: AtomicBool::new(false),
@@ -1758,6 +1791,11 @@ fn main() {
             screen_video_recording_show,
             screen_video_recording_delete,
             screen_video_recording_clear,
+            screen_screenshot_save,
+            screen_screenshot_list,
+            screen_screenshot_show,
+            screen_screenshot_delete,
+            screen_screenshot_clear,
             runtime_platform,
             diagnostics_copy,
             diagnostics_path,
@@ -10134,6 +10172,320 @@ fn screen_video_recording_clear(
     })
 }
 
+// Builds a collision-resistant PNG path next to terminal logs and video
+// recordings. Screenshots deliberately use their own prefix so each Show or
+// Delete All action can keep a narrow, non-overlapping scope.
+fn default_screen_screenshot_path(sequence: u16) -> PathBuf {
+    let title = runtime_config().config.window.title;
+    terminal_log_directory().join(screen_screenshot_file_name(
+        &title,
+        std::process::id(),
+        now_millis(),
+        sequence,
+    ))
+}
+
+fn screen_screenshot_file_name(
+    title: &str,
+    process_id: u32,
+    timestamp: u128,
+    sequence: u16,
+) -> String {
+    let suffix = if sequence == 0 {
+        String::new()
+    } else {
+        format!("-{sequence}")
+    };
+    format!(
+        "screenshot-{}-{}-{}{}.png",
+        log_file_component(title),
+        process_id,
+        timestamp,
+        suffix,
+    )
+}
+
+fn is_screen_screenshot_file_name(name: &str) -> bool {
+    name.starts_with("screenshot-") && name.ends_with(".png")
+}
+
+// Reserves a new destination with create_new so a screenshot action can never
+// replace a user file, even when two windows capture in the same millisecond.
+fn create_screen_screenshot_file() -> Result<(PathBuf, File), String> {
+    let directory = terminal_log_directory();
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    for sequence in 0..=100 {
+        let path = default_screen_screenshot_path(sequence);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("could not allocate a unique screenshot path".to_string())
+}
+
+// Screenshot payloads cross the Tauri boundary as base64. Bound both the
+// encoded string and decoded PNG before writing; the browser only supplies
+// pixels already rendered inside this application.
+fn decode_screen_screenshot_png(data_base64: &str) -> Result<Vec<u8>, String> {
+    let encoded = data_base64.trim();
+    if encoded.is_empty() {
+        return Err("screenshot PNG data is empty".to_string());
+    }
+    if encoded.len() > SCREENSHOT_MAX_BASE64_BYTES {
+        return Err(format!(
+            "screenshot PNG exceeds the {} byte limit",
+            SCREENSHOT_MAX_BYTES
+        ));
+    }
+    let bytes = BASE64_STANDARD
+        .decode(encoded)
+        .map_err(|error| format!("screenshot PNG is not valid base64: {error}"))?;
+    if bytes.len() > SCREENSHOT_MAX_BYTES {
+        return Err(format!(
+            "screenshot PNG exceeds the {} byte limit",
+            SCREENSHOT_MAX_BYTES
+        ));
+    }
+    if !bytes.starts_with(&PNG_SIGNATURE) || bytes.get(12..16) != Some(b"IHDR") {
+        return Err("screenshot data is not a PNG image".to_string());
+    }
+    Ok(bytes)
+}
+
+#[tauri::command]
+// Saves one trusted renderer PNG under logging.directory. The renderer cannot
+// supply a filename or destination, and the saved file is always distinct from
+// terminal logs and video recordings.
+fn screen_screenshot_save(
+    state: State<AppState>,
+    request: ScreenScreenshotSaveRequest,
+) -> Result<ScreenScreenshotStatus, String> {
+    let bytes = decode_screen_screenshot_png(&request.data_base64)?;
+    let (path, mut file) = create_screen_screenshot_file()?;
+    if let Err(error) = file.write_all(&bytes).and_then(|()| file.flush()) {
+        let _ = fs::remove_file(&path);
+        return Err(error.to_string());
+    }
+    let path_text = path.display().to_string();
+    if let Ok(mut last_path) = state.last_screen_screenshot_path.lock() {
+        *last_path = Some(path_text.clone());
+    }
+    Ok(ScreenScreenshotStatus {
+        path: path_text,
+        bytes_written: bytes.len() as u64,
+        message: "saved PNG screenshot".to_string(),
+    })
+}
+
+fn screen_screenshot_items() -> Result<Vec<ScreenScreenshotItem>, String> {
+    let directory = terminal_log_directory();
+    if !directory.exists() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_string();
+        if !is_screen_screenshot_file_name(&name) || !path.is_file() {
+            continue;
+        }
+        let metadata = entry.metadata().map_err(|error| error.to_string())?;
+        let modified_at = metadata
+            .modified()
+            .unwrap_or(UNIX_EPOCH)
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        items.push(ScreenScreenshotItem {
+            path: path.display().to_string(),
+            name,
+            bytes: metadata.len(),
+            modified_at,
+        });
+    }
+    items.sort_by(|left, right| right.modified_at.cmp(&left.modified_at));
+    Ok(items)
+}
+
+fn latest_screen_screenshot_path() -> Result<Option<PathBuf>, String> {
+    Ok(screen_screenshot_items()?
+        .into_iter()
+        .next()
+        .map(|item| PathBuf::from(item.path)))
+}
+
+// Canonicalization makes the renderer-selected Show/Delete path safe even if
+// developer tools or a plugin attempt to pass a path outside logging.directory.
+fn selected_screen_screenshot_path(
+    path_request: Option<String>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(path_text) = path_request
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    let requested = expand_sync_path(&path_text);
+    let name = requested
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if !is_screen_screenshot_file_name(name) {
+        return Err("selected path is not a saved screenshot".to_string());
+    }
+    let directory = fs::canonicalize(terminal_log_directory())
+        .map_err(|error| format!("could not resolve screenshot directory: {error}"))?;
+    let path = fs::canonicalize(&requested)
+        .map_err(|error| format!("screenshot file was not found: {error}"))?;
+    if !path.starts_with(&directory) || !path.is_file() {
+        return Err("selected screenshot is outside the logging directory".to_string());
+    }
+    Ok(Some(path))
+}
+
+fn open_local_screenshot_file(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("screenshot file was not found".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let operation = windows_wide("open");
+        let target = windows_wide(&path.to_string_lossy());
+        let result = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                operation.as_ptr(),
+                target.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+            )
+        };
+        if (result as isize) <= 32 {
+            return Err(format!(
+                "Windows could not open the screenshot (ShellExecute error {})",
+                result as isize
+            ));
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| {
+                format!("could not open screenshot with macOS open command: {error}")
+            })?;
+        return Ok(());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("could not open screenshot with xdg-open: {error}"))?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn screen_screenshot_list() -> Result<Vec<ScreenScreenshotItem>, String> {
+    screen_screenshot_items()
+}
+
+#[tauri::command]
+fn screen_screenshot_show(
+    state: State<AppState>,
+    request: Option<TerminalLogPathRequest>,
+) -> Result<ScreenScreenshotStatus, String> {
+    let requested_path = selected_screen_screenshot_path(request.and_then(|value| value.path))?;
+    let tracked_path = state
+        .last_screen_screenshot_path
+        .lock()
+        .ok()
+        .and_then(|path| path.clone())
+        .map(PathBuf::from)
+        .filter(|path| path.is_file());
+    let path = match requested_path
+        .or(tracked_path)
+        .or(latest_screen_screenshot_path()?)
+    {
+        Some(path) => path,
+        None => return Err("no saved screenshot was found".to_string()),
+    };
+    let bytes_written = fs::metadata(&path)
+        .map_err(|error| error.to_string())?
+        .len();
+    open_local_screenshot_file(&path)?;
+    let path = path.display().to_string();
+    if let Ok(mut last_path) = state.last_screen_screenshot_path.lock() {
+        *last_path = Some(path.clone());
+    }
+    Ok(ScreenScreenshotStatus {
+        path,
+        bytes_written,
+        message: "opened screenshot in the default application".to_string(),
+    })
+}
+
+#[tauri::command]
+fn screen_screenshot_delete(
+    state: State<AppState>,
+    request: Option<TerminalLogPathRequest>,
+) -> Result<ScreenScreenshotStatus, String> {
+    let path = selected_screen_screenshot_path(request.and_then(|value| value.path))?
+        .ok_or_else(|| "screenshot path is required".to_string())?;
+    let path_text = path.display().to_string();
+    fs::remove_file(&path).map_err(|error| error.to_string())?;
+    if let Ok(mut last_path) = state.last_screen_screenshot_path.lock() {
+        if last_path.as_deref() == Some(path_text.as_str()) {
+            *last_path = None;
+        }
+    }
+    Ok(ScreenScreenshotStatus {
+        path: path_text,
+        bytes_written: 0,
+        message: "selected screenshot deleted".to_string(),
+    })
+}
+
+#[tauri::command]
+fn screen_screenshot_clear(state: State<AppState>) -> Result<ScreenScreenshotStatus, String> {
+    let items = screen_screenshot_items()?;
+    let mut deleted = 0usize;
+    for item in items {
+        let path = selected_screen_screenshot_path(Some(item.path))?
+            .ok_or_else(|| "screenshot path is required".to_string())?;
+        fs::remove_file(path).map_err(|error| error.to_string())?;
+        deleted += 1;
+    }
+    if let Ok(mut last_path) = state.last_screen_screenshot_path.lock() {
+        *last_path = None;
+    }
+    Ok(ScreenScreenshotStatus {
+        path: String::new(),
+        bytes_written: 0,
+        message: format!("deleted {deleted} saved screenshot(s)"),
+    })
+}
+
 #[tauri::command]
 // Returns the active terminal output log state.
 fn terminal_log_status(state: State<AppState>) -> Result<TerminalLogStatus, String> {
@@ -13319,6 +13671,35 @@ maxSourceBytes = 8388608
             "video-fpasoterm-42-123.txt"
         ));
         assert!(screen_video_recording_extension("avi").is_err());
+    }
+
+    #[test]
+    fn screen_screenshot_names_and_payload_validation_are_bounded() {
+        assert_eq!(
+            screen_screenshot_file_name("work window", 42, 123, 0),
+            "screenshot-work_window-42-123.png"
+        );
+        assert_eq!(
+            screen_screenshot_file_name("work window", 42, 123, 2),
+            "screenshot-work_window-42-123-2.png"
+        );
+        assert!(is_screen_screenshot_file_name(
+            "screenshot-fpasoterm-42-123.png"
+        ));
+        assert!(!is_screen_screenshot_file_name(
+            "video-fpasoterm-42-123.png"
+        ));
+        assert!(!is_screen_screenshot_file_name(
+            "screenshot-fpasoterm-42-123.webp"
+        ));
+
+        let mut png = PNG_SIGNATURE.to_vec();
+        png.extend_from_slice(&[0, 0, 0, 13]);
+        png.extend_from_slice(b"IHDR");
+        let encoded = BASE64_STANDARD.encode(&png);
+        assert_eq!(decode_screen_screenshot_png(&encoded), Ok(png));
+        assert!(decode_screen_screenshot_png("not-base64").is_err());
+        assert!(decode_screen_screenshot_png(&BASE64_STANDARD.encode(b"not a png")).is_err());
     }
 
     #[test]

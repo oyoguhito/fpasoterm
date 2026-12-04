@@ -1,0 +1,26 @@
+# Screenshots
+
+**Log → Screenshot** saves one PNG image of the surface currently visible
+inside fpasoterm. It is separate from text logging and video recording.
+
+1. Open the titlebar hamburger menu, then **Log**.
+2. Choose **Screenshot**. The button temporarily reads **Saving Screenshot…**.
+3. Choose **Screenshot Show** to list saved images. Select an item and choose
+   **Open Selected** to use the operating system's default image viewer.
+   **Delete Selected** and **Delete All** always ask for confirmation.
+
+The capture uses the visible terminal canvas, or the front reviewed RDP/noVNC
+plugin canvas when one is open. It does not use an operating-system display
+picker and cannot capture another application, the desktop, native menus, or
+an iframe outside that canvas.
+
+Files are named `screenshot-<title>-<pid>-<timestamp>.png` and are stored in
+`logging.directory`, or `~/.config/fpasoterm/User/logs` when it is empty. A
+screenshot is bounded to 64 MiB, is assigned a new filename by the native host,
+and never replaces an existing file. Screenshot Show only opens or deletes a
+selected `screenshot-*.png` canonicalized under that logging directory. It
+cannot affect `terminal-*.log` text logs or `video-*` recordings.
+
+Screenshots have no application-wide keyboard shortcut and are only created
+after an explicit menu click. The Diagnostics log records the saved path and
+byte count.
