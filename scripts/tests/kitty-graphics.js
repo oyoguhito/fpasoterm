@@ -450,6 +450,43 @@ function testFpasobrowserFullscreenFallbackRetiresOnlyItsOwnOldFrame() {
   );
 }
 
+function testFpasobrowserFullscreenPrunesOrphanedPlacementNodes() {
+  const removed = [];
+  const addon = new KittyGraphicsAddon();
+  const currentFrame = 0x46000012;
+  const oldFrame = 0x46000011;
+  const currentCanvas = {
+    dataset: { imageId: String(currentFrame) },
+    remove: () => removed.push('current'),
+  };
+  const duplicateCanvas = {
+    dataset: { imageId: String(currentFrame) },
+    remove: () => removed.push('duplicate'),
+  };
+  const staleCanvas = {
+    dataset: { imageId: String(oldFrame) },
+    remove: () => removed.push('stale'),
+  };
+  const unrelatedCanvas = {
+    dataset: { imageId: '71' },
+    remove: () => removed.push('unrelated'),
+  };
+  addon.layer = {
+    querySelectorAll: () => [currentCanvas, duplicateCanvas, staleCanvas, unrelatedCanvas],
+  };
+  addon.placements.set(1, { imageId: currentFrame, canvas: currentCanvas });
+  addon.placements.set(2, { imageId: currentFrame, canvas: duplicateCanvas });
+
+  addon._pruneFpasobrowserFullscreenPlacementNodes(currentFrame, { C: 1 }, currentCanvas);
+
+  assert.deepEqual(removed, ['duplicate', 'stale']);
+  assert.equal(addon.placements.has(1), true);
+  assert.equal(addon.placements.has(2), false);
+
+  addon._pruneFpasobrowserFullscreenPlacementNodes(currentFrame, { C: 0 }, currentCanvas);
+  assert.deepEqual(removed, ['duplicate', 'stale']);
+}
+
 function testCapabilityQueryKeepsDeleteFallbackArmed() {
   const addon = new KittyGraphicsAddon();
   addon.terminal = { rows: 24, buffer: { active: { viewportY: 0 } }, input() {} };
@@ -517,6 +554,7 @@ function testDeleteAllCaseAndVisibilitySemantics() {
 testCapabilityQueryKeepsDeleteFallbackArmed();
 testDeleteAllCaseAndVisibilitySemantics();
 testFpasobrowserFullscreenFallbackRetiresOnlyItsOwnOldFrame();
+testFpasobrowserFullscreenPrunesOrphanedPlacementNodes();
 
 async function testResetInvalidatesInFlightDecode() {
   const replies = [];
