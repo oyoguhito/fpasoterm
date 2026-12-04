@@ -56,7 +56,10 @@ fpasoterm --sync-clean
 
 `--sync-clean` は、設定済み sync root の全 channel を確認します。期限切れの command JSON、及び `commandTtlSeconds` より古い壊れた command file / temporary file だけを削除します。`diagnostics.json`、terminal log、期限内の command は削除しません。sync が無効、または folder が無い場合も、status/cleanup によって directory を作成しません。
 
-hamburger menu にも **Sync Status** と **Sync Clean** を追加しています。Sync Status は同じ health 情報を diagnostics panel に表示します。Sync Clean は同じ安全な stale file cleanup を実行してから、その panel を更新します。
+window内のUIには、公式`integration/sync-tools` pluginをinstallしてから
+**Plugins > Open Sync Tools**を開きます。同じsecretを除いたhealth情報を表示し、同じ安全な
+stale file cleanupを実行できます。command secret、HMAC署名、path validation、CLI機能は
+native hostに残ります。
 
 例:
 

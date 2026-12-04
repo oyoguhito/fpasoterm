@@ -425,4 +425,4 @@ GitHub Actions は push と pull request で同じ check と Linux artifact buil
 - [既知課題](docs/known-issues.ja.md)
 ### SSHFS mount
 
-`Sync > SSHFS Mounts`からremote directoryを`User/mounts/<name>`へmountできます。既定では通常のSSH key、config、agentを使い、任意のpasswordはそのmount時だけ使用して保存しません。詳細は[SSHFS mount](docs/sshfs.ja.md)を参照してください。
+公式`integration/sync-tools` pluginをinstallし、`Plugins > Open Sync Tools`からremote directoryを`User/mounts/<name>`へmountできます。既定では通常のSSH key、config、agentを使い、任意のpasswordはそのmount時だけ使用して保存しません。詳細は[SSHFS mount](docs/sshfs.ja.md)を参照してください。

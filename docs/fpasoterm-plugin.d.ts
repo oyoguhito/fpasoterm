@@ -125,6 +125,75 @@ type FpasotermPluginApi = {
   promptConfirm: (options?: { title?: string; message?: string; approve?: string; cancel?: string }) => Promise<boolean>;
   /** Closes this plugin's outstanding credential prompts. */
   dismissPrompts: () => void;
+  /** Reads the redacted health snapshot of the configured sync folder. No secret is exposed. */
+  getSyncStatus: () => Promise<{
+    enabled: boolean;
+    provider: string;
+    path: string;
+    channel: string;
+    diagnosticsPath: string;
+    commandsPath: string;
+    health: string;
+    rootExists: boolean;
+    rootReadable: boolean;
+    rootWritable: boolean;
+    diagnosticsExists: boolean;
+    diagnosticsBytes: number;
+    activeCommands: number;
+    staleCommands: number;
+    invalidCommands: number;
+    temporaryFiles: number;
+    channels: Array<{
+      name: string;
+      diagnosticsExists: boolean;
+      activeCommands: number;
+      staleCommands: number;
+      invalidCommands: number;
+      temporaryFiles: number;
+    }>;
+    message: string;
+  }>;
+  /** Removes only expired, malformed, or abandoned sync command files. */
+  cleanSync: () => Promise<{
+    path: string;
+    channel: string;
+    removedExpiredCommands: number;
+    removedInvalidCommands: number;
+    removedTemporaryFiles: number;
+    message: string;
+  }>;
+  /** Reads redacted, FpasoTerm-managed SSHFS mount state without a filesystem handle. */
+  getSshfsStatus: () => Promise<{
+    mountRoot: string;
+    available: boolean;
+    programPath: string;
+    mounts: Array<{
+      host: string;
+      user: string;
+      port: number;
+      remotePath: string;
+      mountName: string;
+      identityFile?: string | null;
+      mountPoint?: string | null;
+    }>;
+    activeMountNames: string[];
+  }>;
+  /** Mounts one validated SSHFS target. Passwords are one-time only and are never persisted. */
+  mountSshfs: (request: {
+    host: string;
+    user: string;
+    port: number;
+    remotePath: string;
+    mountName: string;
+    identityFile?: string | null;
+    password?: string | null;
+  }) => Promise<{ mountPoint: string; message: string }>;
+  /** Unmounts an explicit FpasoTerm-managed mount. */
+  unmountSshfs: (mountName: string) => Promise<{ mountPoint: string; message: string }>;
+  /** Unmounts every FpasoTerm-managed SSHFS mount. */
+  unmountAllSshfs: () => Promise<string>;
+  /** Deletes only an inactive saved SSHFS mount record. */
+  forgetSshfs: (mountName: string) => Promise<{ mountPoint: string; message: string }>;
   getOfficialPluginIndex: () => Promise<Array<{
     id: string;
     name: string;

@@ -249,6 +249,13 @@ install 後の plugin では declaration file をローカルへコピーし、r
 - `promptConfirm({ title, message, approve, cancel })`: 入力欄なしの確認dialogを表示する。
   承認buttonを選んだ時だけ`true`を返す。
 - `dismissPrompts()`: このpluginが表示中のcredential promptを閉じる。接続完了後などに使う。
+- `getSyncStatus()` と `cleanSync()`: secretを除いたsync folder healthを読み取るか、
+  stale/invalidなsync command fileだけを削除する。sync command secretやfilesystem handleは
+  pluginへ公開しない。
+- `getSshfsStatus()`、`mountSshfs(request)`、`unmountSshfs(name)`、
+  `unmountAllSshfs()`、`forgetSshfs(name)`: fpasotermがvalidationし所有するSSHFS mount
+  だけを管理する。SSHFS processとWindows driveの所有はnative hostに残り、任意のpasswordは
+  一度だけ使われ保存しない。
 - `getOfficialPluginIndex()`: `fpasoterm --plugin-search` と同じ固定公式
   `INDEX`からmetadataを取得します。plugin sourceのdownload、install、enable、実行は
   行いません。

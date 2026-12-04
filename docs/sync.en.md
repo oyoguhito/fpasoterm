@@ -56,7 +56,10 @@ fpasoterm --sync-clean
 
 `--sync-clean` scans every channel in the configured sync root. It removes only command JSON files whose expiry has passed, plus malformed or temporary command files older than `commandTtlSeconds`. It never removes `diagnostics.json`, terminal logs, or valid pending commands. A disabled or missing sync folder is not created by status or cleanup.
 
-The hamburger menu also provides **Sync Status** and **Sync Clean**. Sync Status opens the same health information in the diagnostics panel. Sync Clean performs the same safe stale-file cleanup, then refreshes that panel.
+For an in-window UI, install the official `integration/sync-tools` plugin and
+open **Plugins > Open Sync Tools**. It displays the same redacted health
+information and performs the same safe stale-file cleanup. The native host
+keeps the command secret, HMAC signing, path validation, and CLI support.
 
 Examples:
 

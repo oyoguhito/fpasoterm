@@ -31,6 +31,18 @@ const packageEntries = [
   'package.json',
   'package-lock.json',
 ];
+// A partial source archive can still contain enough material to build native
+// bundles while omitting a launcher or documentation directory. Do not let a
+// source-package copy failure discard already requested Windows/macOS/Linux
+// installers. Source-only mode remains strict so it never publishes an
+// incomplete source archive.
+const missingPackageEntries = packageEntries.filter((entry) => !fs.existsSync(path.join(root, entry)));
+const packageSourceArtifacts = !bundlesOnly && missingPackageEntries.length === 0;
+if (sourceOnly && missingPackageEntries.length) {
+  throw new Error(
+    `Cannot create source artifacts because this checkout is missing: ${missingPackageEntries.join(', ')}. Use a complete Git checkout, or run npm run build:bundles for native installers only.`,
+  );
+}
 
 // Resolves npm through its JavaScript entry point when available. This avoids
 // invoking npm.cmd through a shell on Windows, which Node deprecates (DEP0190).
@@ -126,7 +138,13 @@ function copyWindowsCommandWrapper() {
 fs.rmSync(artifactsDir, { recursive: true, force: true });
 fs.mkdirSync(artifactsDir, { recursive: true });
 
-if (!bundlesOnly) {
+if (!bundlesOnly && !packageSourceArtifacts) {
+  console.warn(
+    `Source artifacts skipped because this checkout is missing: ${missingPackageEntries.join(', ')}. Building native bundles only.`,
+  );
+}
+
+if (packageSourceArtifacts) {
   const npmPackageRoot = path.join(artifactsDir, 'package');
   fs.mkdirSync(npmPackageRoot, { recursive: true });
   for (const entry of packageEntries) {
@@ -177,7 +195,7 @@ if (!sourceOnly) {
 }
 
 let portableRoot;
-if (!bundlesOnly) {
+if (packageSourceArtifacts) {
   const portableName = `fpasoterm-${version}-source-portable`;
   portableRoot = path.join(artifactsDir, portableName);
   fs.mkdirSync(portableRoot, { recursive: true });

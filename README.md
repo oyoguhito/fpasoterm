@@ -708,4 +708,7 @@ Release workflow.
 - [Release checklist](docs/release-checklist.en.md)
 ### SSHFS mounts
 
-Use **Sync > SSHFS Mounts** to mount a remote directory under `User/mounts/<name>`. It uses your normal SSH keys, config, and agent by default; an optional password is used only for that mount and is never saved. See [SSHFS mounts](docs/sshfs.en.md).
+Install the official `integration/sync-tools` plugin, then use **Plugins > Open
+Sync Tools** to mount a remote directory under `User/mounts/<name>`. It uses
+your normal SSH keys, config, and agent by default; an optional password is
+used only for that mount and is never saved. See [SSHFS mounts](docs/sshfs.en.md).

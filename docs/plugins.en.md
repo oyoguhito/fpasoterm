@@ -368,6 +368,13 @@ provides:
   the approval button.
 - `dismissPrompts()`: close this plugin's outstanding credential prompts, for
   example after a connection has completed.
+- `getSyncStatus()` and `cleanSync()`: read the redacted sync-folder health
+  snapshot or remove only stale/invalid sync command files. They never expose
+  the sync command secret or a filesystem handle.
+- `getSshfsStatus()`, `mountSshfs(request)`, `unmountSshfs(name)`,
+  `unmountAllSshfs()`, and `forgetSshfs(name)`: manage only the SSHFS mounts
+  validated and owned by fpasoterm. The native host retains SSHFS process and
+  Windows drive ownership; an optional password is one-time and never saved.
 - `getOfficialPluginIndex()`: read metadata from the same fixed official `INDEX`
   used by `fpasoterm --plugin-search`. It does not download, install, enable,
   or execute plugin source.
