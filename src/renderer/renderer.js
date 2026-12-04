@@ -8,6 +8,7 @@ const terminalCapabilityPreviewElement = document.getElementById('terminal-capab
 const diagnosticsPathElement = document.getElementById('diagnostics-path');
 const closeDiagnosticsButton = document.getElementById('close-diagnostics');
 const terminalLogSelectElement = document.getElementById('terminal-log-select');
+const screenScreenshotSelectElement = document.getElementById('screen-screenshot-select');
 const screenVideoSelectElement = document.getElementById('screen-video-select');
 const terminalLogSearchElement = document.getElementById('terminal-log-search');
 const terminalLogSearchNextButton = document.getElementById('terminal-log-search-next');
@@ -22,6 +23,9 @@ const pluginCatalogSearchElement = document.getElementById('plugin-catalog-searc
 const pluginCatalogUpdatesOnlyButton = document.getElementById('plugin-catalog-updates-only');
 const pluginCatalogSearchStatusElement = document.getElementById('plugin-catalog-search-status');
 const terminalLogShowSelectedButton = document.getElementById('terminal-log-show-selected');
+const screenScreenshotOpenSelectedButton = document.getElementById('screen-screenshot-open-selected');
+const screenScreenshotDeleteSelectedButton = document.getElementById('screen-screenshot-delete-selected');
+const screenScreenshotDeleteAllButton = document.getElementById('screen-screenshot-delete-all');
 const screenVideoOpenSelectedButton = document.getElementById('screen-video-open-selected');
 const screenVideoDeleteSelectedButton = document.getElementById('screen-video-delete-selected');
 const screenVideoDeleteAllButton = document.getElementById('screen-video-delete-all');
@@ -71,6 +75,8 @@ const logMenuToggleButton = document.getElementById('log-menu-toggle');
 const logMenuItems = document.getElementById('log-menu-items');
 const terminalLogToggleButton = document.getElementById('terminal-log-toggle');
 const terminalLogShowButton = document.getElementById('terminal-log-show');
+const screenScreenshotButton = document.getElementById('screen-screenshot');
+const screenScreenshotShowButton = document.getElementById('screen-screenshot-show');
 const screenVideoToggleButton = document.getElementById('screen-video-toggle');
 const screenVideoShowButton = document.getElementById('screen-video-show');
 const syncMenuToggleButton = document.getElementById('sync-menu-toggle');
@@ -421,6 +427,12 @@ let terminalLogSearchState = {
 };
 let terminalLogConfirmResolver = null;
 let terminalLogConfirmReturnFocus = null;
+// A screenshot is a one-shot PNG save rather than a recording. Keep the menu
+// action disabled while its canvas serialization and native write complete so
+// one click produces exactly one file and cannot queue unbounded PNG payloads.
+let screenScreenshotSaving = false;
+let screenScreenshotFeedback = '';
+let screenScreenshotFeedbackTimer = null;
 // Screen video capture is intentionally separate from terminal text logging.
 // MediaRecorder payloads are serialized by recordingWriteChain so native file
 // writes remain ordered even when Blob conversion is asynchronous.
@@ -696,6 +708,13 @@ function installTauriApiAdapter() {
     showTerminalLog: (path) => invoke('terminal_log_show', { request: { path: path || null } }),
     clearTerminalLog: () => invoke('terminal_log_clear'),
     deleteTerminalLog: (path) => invoke('terminal_log_delete', { request: { path: path || null } }),
+    saveScreenScreenshot: (dataBase64) => invoke('screen_screenshot_save', {
+      request: { dataBase64 },
+    }),
+    listScreenScreenshots: () => invoke('screen_screenshot_list'),
+    showScreenScreenshot: (path) => invoke('screen_screenshot_show', { request: { path: path || null } }),
+    deleteScreenScreenshot: (path) => invoke('screen_screenshot_delete', { request: { path: path || null } }),
+    clearScreenScreenshots: () => invoke('screen_screenshot_clear'),
     startScreenVideoRecording: (container, width = null, height = null, frameDelayCentiseconds = null) => invoke('screen_video_recording_start', {
       request: { container, width, height, frameDelayCentiseconds },
     }),
@@ -1450,6 +1469,7 @@ function showDiagnosticsTextArea() {
   setDiagnosticsLiveControlsVisible(false);
   setDiagnosticsCopyVisible(false);
   setPluginCatalogSearchVisible(false);
+  setScreenScreenshotPickerVisible(false);
   setScreenVideoPickerVisible(false);
   setTerminalEncodingControlsVisible(false);
   if (checkForUpdatesButton) {
@@ -4323,6 +4343,7 @@ function diagnosticsPanelFocusItems() {
   }
   return [
     terminalLogSelectElement,
+    screenScreenshotSelectElement,
     screenVideoSelectElement,
     terminalLogSearchElement,
     terminalLogSearchNextButton,
@@ -4334,6 +4355,9 @@ function diagnosticsPanelFocusItems() {
     pluginCatalogSearchElement,
     pluginCatalogUpdatesOnlyButton,
     terminalLogShowSelectedButton,
+    screenScreenshotOpenSelectedButton,
+    screenScreenshotDeleteSelectedButton,
+    screenScreenshotDeleteAllButton,
     screenVideoOpenSelectedButton,
     screenVideoDeleteSelectedButton,
     screenVideoDeleteAllButton,
@@ -4378,6 +4402,18 @@ function focusScreenVideoPanel() {
   }
   const preferred = screenVideoSelectElement && !screenVideoSelectElement.hidden
     ? screenVideoSelectElement
+    : closeDiagnosticsButton;
+  preferred?.focus({ preventScroll: true });
+}
+
+// Keeps Screenshot Show keyboard behavior aligned with Log Show and Video
+// Show: selecting an item is the first useful action after opening the panel.
+function focusScreenScreenshotPanel() {
+  if (!diagnosticsPanel || diagnosticsPanel.hidden) {
+    return;
+  }
+  const preferred = screenScreenshotSelectElement && !screenScreenshotSelectElement.hidden
+    ? screenScreenshotSelectElement
     : closeDiagnosticsButton;
   preferred?.focus({ preventScroll: true });
 }
@@ -4895,6 +4931,67 @@ async function stopTerminalOutputLog() {
   await refreshTerminalLogControl();
   showDiagnostic(`terminal log stopped path=${status.path} bytes=${status.bytesWritten}`);
   return status;
+}
+
+function refreshScreenScreenshotControl() {
+  if (!screenScreenshotButton) {
+    return;
+  }
+  screenScreenshotButton.disabled = screenScreenshotSaving;
+  screenScreenshotButton.textContent = screenScreenshotSaving
+    ? 'Saving Screenshot…'
+    : (screenScreenshotFeedback || 'Screenshot');
+  screenScreenshotButton.setAttribute(
+    'aria-label',
+    screenScreenshotSaving
+      ? 'Saving a PNG screenshot of the visible terminal or plugin canvas'
+      : 'Save a PNG screenshot of the visible terminal or plugin canvas',
+  );
+  if (screenScreenshotShowButton) {
+    screenScreenshotShowButton.disabled = screenScreenshotSaving;
+  }
+}
+
+function setScreenScreenshotFeedback(message) {
+  screenScreenshotFeedback = message;
+  if (screenScreenshotFeedbackTimer !== null) {
+    clearTimeout(screenScreenshotFeedbackTimer);
+  }
+  screenScreenshotFeedbackTimer = window.setTimeout(() => {
+    screenScreenshotFeedback = '';
+    screenScreenshotFeedbackTimer = null;
+    refreshScreenScreenshotControl();
+  }, 2600);
+  refreshScreenScreenshotControl();
+}
+
+// Saves only pixels already rendered inside fpasoterm: the front RDP/noVNC
+// canvas when one is visible, otherwise the terminal canvas. This intentionally
+// avoids an OS display picker and cannot capture another application window.
+async function saveScreenScreenshot() {
+  if (screenScreenshotSaving) {
+    return null;
+  }
+  if (!window.fpasoterm?.saveScreenScreenshot) {
+    throw new Error('native screenshot save support is unavailable');
+  }
+  screenScreenshotSaving = true;
+  refreshScreenScreenshotControl();
+  let capture = null;
+  try {
+    const pluginCanvas = visiblePluginCanvasVideoTarget();
+    capture = createPreferredVideoCanvasSurface(false, pluginCanvas);
+    capture.drawFrame({ preferBufferText: false });
+    const dataBase64 = await canvasPngBase64(capture.canvas);
+    const status = await window.fpasoterm.saveScreenScreenshot(dataBase64);
+    showDiagnostic(`screen screenshot saved source=${capture.source} path=${status.path} bytes=${status.bytesWritten}`);
+    setScreenScreenshotFeedback('Screenshot Saved');
+    return status;
+  } finally {
+    capture?.cleanup?.();
+    screenScreenshotSaving = false;
+    refreshScreenScreenshotControl();
+  }
 }
 
 // Chooses a supported video container explicitly so the native side can use
@@ -6378,6 +6475,22 @@ function setScreenVideoPickerVisible(visible) {
   }
 }
 
+// Screenshots are separate PNG files. Keeping their selector isolated from
+// Video Show prevents a binary media action from displaying or deleting a
+// screenshot, and makes the available action clear to keyboard users.
+function setScreenScreenshotPickerVisible(visible) {
+  for (const element of [
+    screenScreenshotSelectElement,
+    screenScreenshotOpenSelectedButton,
+    screenScreenshotDeleteSelectedButton,
+    screenScreenshotDeleteAllButton,
+  ]) {
+    if (element) {
+      element.hidden = !visible;
+    }
+  }
+}
+
 // Shows the persistent decoder selector only in the capability diagnostics view.
 function setTerminalEncodingControlsVisible(visible) {
   for (const element of [terminalEncodingSelectElement, terminalEncodingApplyButton]) {
@@ -6490,7 +6603,7 @@ async function showKeyboardShortcutsHelp() {
     `fpasoterm ${version}`,
     `Config: ${activeConfigPath || 'unknown'}`,
     '',
-    'Log Start / Log Stop / Log Show  Available from the titlebar Log menu (no keyboard shortcut)',
+    'Log Start / Log Stop / Log Show / Screenshot / Screenshot Show  Available from the titlebar Log menu (no keyboard shortcut)',
     `${keybindingLabel('copy')}  Copy selected terminal or log text`,
     `${keybindingLabel('paste')}  Paste clipboard text into the terminal`,
     `${keybindingLabel('menu')}  Open or close the window menu`,
@@ -6715,6 +6828,140 @@ async function clearScreenVideoRecordings() {
   return status;
 }
 
+function screenScreenshotOptionLabel(item) {
+  const size = Number(item.bytes || 0);
+  const kib = Math.max(1, Math.ceil(size / 1024));
+  return `${item.name || item.path} (${kib} KiB)`;
+}
+
+async function refreshScreenScreenshotList(selectedPath = '') {
+  if (!window.fpasoterm?.listScreenScreenshots || !screenScreenshotSelectElement) {
+    throw new Error('native screenshot list support is unavailable');
+  }
+  const items = await window.fpasoterm.listScreenScreenshots();
+  const previous = selectedPath || screenScreenshotSelectElement.value || '';
+  screenScreenshotSelectElement.replaceChildren();
+  for (const item of items) {
+    const option = document.createElement('option');
+    option.value = item.path;
+    option.textContent = screenScreenshotOptionLabel(item);
+    screenScreenshotSelectElement.appendChild(option);
+  }
+  if (items.some((item) => item.path === previous)) {
+    screenScreenshotSelectElement.value = previous;
+  }
+  return items;
+}
+
+// Reuses the Video Show panel pattern, while keeping PNG images separate from
+// recordings so each Delete All action has an unambiguous, safe scope.
+function renderScreenScreenshotViewer() {
+  diagnosticsPanelMode = 'screen-screenshot';
+  setTerminalLogPickerVisible(false);
+  showDiagnosticsTextArea();
+  setScreenScreenshotPickerVisible(true);
+  if (diagnosticsTitleElement) {
+    diagnosticsTitleElement.textContent = 'Screenshots';
+  }
+  const path = screenScreenshotSelectElement?.value || '';
+  const hasScreenshots = (screenScreenshotSelectElement?.options?.length || 0) > 0;
+  diagnosticsElement.value = path
+    ? `Select a saved PNG screenshot and choose Open Selected.\n\npath: ${path}`
+    : 'No screenshots were found. Choose Log → Screenshot to save the visible terminal or plugin canvas.';
+  diagnosticsElement.scrollTop = 0;
+  diagnosticsPathElement.textContent = path;
+  if (screenScreenshotOpenSelectedButton) {
+    screenScreenshotOpenSelectedButton.disabled = !path;
+  }
+  if (screenScreenshotDeleteSelectedButton) {
+    screenScreenshotDeleteSelectedButton.disabled = !path;
+  }
+  if (screenScreenshotDeleteAllButton) {
+    screenScreenshotDeleteAllButton.disabled = !hasScreenshots;
+  }
+  showDiagnosticsPanel();
+  focusScreenScreenshotPanel();
+}
+
+async function showScreenScreenshots() {
+  await refreshScreenScreenshotList();
+  renderScreenScreenshotViewer();
+}
+
+async function openSelectedScreenScreenshot() {
+  const path = screenScreenshotSelectElement?.value || '';
+  if (!path) {
+    throw new Error('no screenshot was selected');
+  }
+  if (!window.fpasoterm?.showScreenScreenshot) {
+    throw new Error('native screenshot show support is unavailable');
+  }
+  const status = await window.fpasoterm.showScreenScreenshot(path);
+  diagnosticsElement.value = `${status.message}\npath: ${status.path}\nbytes: ${status.bytesWritten}`;
+  diagnosticsPathElement.textContent = status.path;
+  showDiagnostic(`screen screenshot opened path=${status.path} bytes=${status.bytesWritten}`);
+  return status;
+}
+
+async function deleteSelectedScreenScreenshot() {
+  const path = screenScreenshotSelectElement?.value || '';
+  if (!path) {
+    showDiagnostic('screenshot delete skipped: no screenshot selected');
+    return null;
+  }
+  const confirmed = await confirmTerminalLogAction(
+    `Delete the selected screenshot?\n\n${path}\n\nThis cannot be undone.`,
+    screenScreenshotDeleteSelectedButton,
+  );
+  if (!confirmed) {
+    showDiagnostic('screenshot delete canceled');
+    restoreLogPanelFocus(screenScreenshotDeleteSelectedButton, { repeat: true });
+    return null;
+  }
+  if (!window.fpasoterm?.deleteScreenScreenshot) {
+    throw new Error('native screenshot delete support is unavailable');
+  }
+  const status = await window.fpasoterm.deleteScreenScreenshot(path);
+  await refreshScreenScreenshotList();
+  renderScreenScreenshotViewer();
+  const remainingPath = screenScreenshotSelectElement?.value || '';
+  diagnosticsElement.value = remainingPath
+    ? `${status.message}\npath: ${status.path}\n\nSelect another screenshot and choose Open Selected or Delete Selected.`
+    : `${status.message}\npath: ${status.path}\n\nNo saved screenshots remain.`;
+  diagnosticsPathElement.textContent = remainingPath;
+  showDiagnostic(`screen screenshot deleted path=${status.path}`);
+  restoreLogPanelFocus(remainingPath ? screenScreenshotSelectElement : closeDiagnosticsButton, { repeat: true });
+  return status;
+}
+
+async function clearScreenScreenshots() {
+  const count = screenScreenshotSelectElement?.options?.length || 0;
+  if (count === 0) {
+    showDiagnostic('screenshot clear skipped: no saved screenshots');
+    return null;
+  }
+  const confirmed = await confirmTerminalLogAction(
+    `Delete all ${count} saved screenshot${count === 1 ? '' : 's'}?\n\nThis cannot be undone. Terminal logs and video recordings will not be removed.`,
+    screenScreenshotDeleteAllButton,
+  );
+  if (!confirmed) {
+    showDiagnostic('screenshot clear canceled');
+    restoreLogPanelFocus(screenScreenshotDeleteAllButton, { repeat: true });
+    return null;
+  }
+  if (!window.fpasoterm?.clearScreenScreenshots) {
+    throw new Error('native screenshot clear support is unavailable');
+  }
+  const status = await window.fpasoterm.clearScreenScreenshots();
+  await refreshScreenScreenshotList();
+  renderScreenScreenshotViewer();
+  diagnosticsElement.value = `${status.message}\n\nNo saved screenshots remain.`;
+  diagnosticsPathElement.textContent = '';
+  showDiagnostic(`screen screenshots cleared: ${status.message}`);
+  restoreLogPanelFocus(closeDiagnosticsButton, { repeat: true });
+  return status;
+}
+
 // Reloads the selector dropdown and keeps the previous selection when possible.
 async function refreshTerminalLogList(selectedPath = '') {
   const items = await window.fpasoterm.listTerminalLogs();
@@ -6872,6 +7119,21 @@ terminalLogShowButton.addEventListener('click', () => {
   showTerminalOutputLogFromMenu();
 });
 
+screenScreenshotButton?.addEventListener('click', () => {
+  saveScreenScreenshot()
+    .catch((error) => {
+      showDiagnostic(`screen screenshot save failed: ${error}`);
+      setScreenScreenshotFeedback('Screenshot Unavailable');
+    })
+    .finally(() => setWindowMenuOpen(false));
+});
+
+screenScreenshotShowButton?.addEventListener('click', () => {
+  showScreenScreenshots()
+    .catch((error) => showDiagnostic(`screen screenshot show failed: ${error}`))
+    .finally(() => setWindowMenuOpen(false));
+});
+
 screenVideoToggleButton.addEventListener('click', () => {
   toggleScreenVideoRecording();
 });
@@ -6985,6 +7247,24 @@ terminalLogShowSelectedButton.addEventListener('click', () => {
   });
 });
 
+screenScreenshotOpenSelectedButton?.addEventListener('click', () => {
+  openSelectedScreenScreenshot().catch((error) => {
+    showDiagnostic(`screen screenshot selected open failed: ${error}`);
+  });
+});
+
+screenScreenshotDeleteSelectedButton?.addEventListener('click', () => {
+  deleteSelectedScreenScreenshot().catch((error) => {
+    showDiagnostic(`screen screenshot selected delete failed: ${error}`);
+  });
+});
+
+screenScreenshotDeleteAllButton?.addEventListener('click', () => {
+  clearScreenScreenshots().catch((error) => {
+    showDiagnostic(`screen screenshot clear failed: ${error}`);
+  });
+});
+
 screenVideoOpenSelectedButton?.addEventListener('click', () => {
   openSelectedScreenVideoRecording().catch((error) => {
     showDiagnostic(`screen video selected open failed: ${error}`);
@@ -7009,6 +7289,12 @@ screenVideoDeleteAllButton?.addEventListener('click', () => {
 screenVideoSelectElement?.addEventListener('change', () => {
   if (diagnosticsPanelMode === 'screen-video') {
     renderScreenVideoViewer();
+  }
+});
+
+screenScreenshotSelectElement?.addEventListener('change', () => {
+  if (diagnosticsPanelMode === 'screen-screenshot') {
+    renderScreenScreenshotViewer();
   }
 });
 
@@ -8026,6 +8312,7 @@ async function initialize() {
   pluginVersion = await window.fpasoterm.getAppVersion?.().catch(() => 'unknown') || 'unknown';
   await installSyncControls();
   await refreshTerminalLogControl();
+  refreshScreenScreenshotControl();
   refreshScreenVideoControl();
   await refreshSshfsMountStatus();
   window.setInterval(refreshSshfsMountStatus, 5000);

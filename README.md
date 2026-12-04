@@ -582,6 +582,13 @@ application-wide keyboard shortcut, leaving `Ctrl+Shift+s` and `Ctrl+Shift+l`
 available to terminal applications.
 `Log Show` displays the active log or the last log closed by `Log Stop`. Point
 `logging.directory` at the same synced folder when you want those logs shared.
+`Log → Screenshot` saves the visible terminal surface, or the front RDP/noVNC
+plugin canvas, as a PNG without requesting an operating-system screen capture.
+`Log → Screenshot Show` lists saved images and can open or, after confirmation,
+delete the selected PNG or every saved screenshot. Images are saved beside logs
+as `screenshot-*.png`; terminal logs and video recordings are unaffected. See
+[Screenshots](docs/screenshot.en.md) for the privacy boundary and the 64 MiB
+per-image limit.
 `Log → Video Start` / `Video Stop` is a separate, built-in video-recording
 feature. Where the platform picker is available, it records the screen or
 window you select; on macOS, select the fpasoterm window to retain later
