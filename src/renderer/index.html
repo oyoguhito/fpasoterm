@@ -40,14 +40,6 @@
                 <button id="screen-video-show" type="button" role="menuitem" aria-label="Show completed screen video recordings">Video Show</button>
               </div>
             </div>
-            <div class="window-menu-submenu" data-menu-submenu="sync">
-              <button id="sync-menu-toggle" class="window-menu-submenu-toggle" type="button" role="menuitem" aria-haspopup="menu" aria-controls="sync-menu-items" aria-expanded="false">Sync</button>
-              <div id="sync-menu-items" class="window-menu-submenu-items" role="menu" hidden>
-                <button id="sync-status" type="button" role="menuitem">Sync Status</button>
-                <button id="sync-clean" type="button" role="menuitem">Sync Clean</button>
-                <button id="sshfs-manager" type="button" role="menuitem" aria-label="Manage SSHFS mounts">SSHFS Mounts</button>
-              </div>
-            </div>
             <div class="window-menu-submenu" data-menu-submenu="diagnostics">
               <button id="diagnostics-menu-toggle" class="window-menu-submenu-toggle" type="button" role="menuitem" aria-haspopup="menu" aria-controls="diagnostics-menu-items" aria-expanded="false">Diagnostics</button>
               <div id="diagnostics-menu-items" class="window-menu-submenu-items" role="menu" hidden>
@@ -222,40 +214,6 @@
           <button id="terminal-broadcast-send" type="button">Send (Shift+Enter)</button>
           <button id="terminal-broadcast-cancel" type="button">Cancel</button>
         </div>
-      </div>
-    </section>
-    <section id="sshfs-manager-dialog" hidden role="dialog" aria-modal="true" aria-labelledby="sshfs-manager-title">
-      <div class="terminal-log-confirm-card sshfs-manager-card">
-        <div id="sshfs-manager-title" class="panel-drag-title">SSHFS Mounts</div>
-        <p class="sshfs-manager-description">Mount a remote directory under FpasoTerm User/mounts. Passwords are used once and are never saved.</p>
-        <output id="sshfs-manager-result" tabindex="-1" aria-live="polite"></output>
-        <div class="sshfs-local-path-actions">
-          <span>Local path:</span>
-          <a id="sshfs-manager-local-path" aria-live="polite">Not mounted</a>
-        </div>
-        <label>Saved mount<select id="sshfs-manager-saved-mounts"><option value="">Select a saved mount</option></select></label>
-        <form id="sshfs-manager-form">
-          <label>SSH host<input id="sshfs-manager-host" required autocomplete="off" placeholder="host.example"></label>
-          <label>SSH user<input id="sshfs-manager-user" required autocomplete="off" placeholder="user"></label>
-          <label>SSH port<input id="sshfs-manager-port" type="number" min="1" max="65535" value="22" required></label>
-          <label>Remote absolute path<input id="sshfs-manager-remote-path" value="/" required autocomplete="off"></label>
-          <label>Local mount name<input id="sshfs-manager-mount-name" required pattern="[A-Za-z0-9._-]+" placeholder="project"></label>
-          <label>Optional SSH identity file<input id="sshfs-manager-identity-file" autocomplete="off" placeholder="Leave empty to use normal SSH selection"></label>
-          <label>Optional SSH password
-            <span class="sshfs-password-control">
-              <input id="sshfs-manager-password" type="password" autocomplete="new-password" placeholder="Never saved">
-              <button id="sshfs-manager-password-toggle" type="button" aria-controls="sshfs-manager-password" aria-pressed="false">Show</button>
-            </span>
-          </label>
-          <p class="sshfs-manager-warning">Password mode requires SSHFS support for <code>-o password_stdin</code>. Empty password uses normal SSH key, config, and agent selection.</p>
-          <div class="terminal-log-confirm-actions">
-            <button id="sshfs-manager-mount" type="submit">Mount</button>
-            <button id="sshfs-manager-unmount" type="button">Unmount</button>
-            <button id="sshfs-manager-unmount-all" type="button">Unmount All</button>
-            <button id="sshfs-manager-forget" type="button">Forget Saved</button>
-            <button id="sshfs-manager-close" type="button">Close</button>
-          </div>
-        </form>
       </div>
     </section>
     <section id="terminal-broadcast-confirm" hidden role="dialog" aria-modal="true" aria-labelledby="terminal-broadcast-confirm-title">

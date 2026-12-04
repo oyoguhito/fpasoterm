@@ -2,7 +2,7 @@
 
 FpasoTerm can mount a remote directory through the locally installed `sshfs` command. It does not implement an SSH server or copy files itself.
 
-Open **Sync > SSHFS Mounts**, enter host, user, SSH port, absolute remote path, and a mount name. The manager opens as a modal in the active FpasoTerm window on every supported platform. On Linux and macOS, the local path is `User/mounts/<name>` below the active FpasoTerm configuration directory. On Windows, FpasoTerm assigns an available drive letter such as `Z:`. Use the resulting path from the terminal or another local application.
+Install the official `integration/sync-tools` plugin and open **Plugins > Open Sync Tools**. Enter host, user, SSH port, absolute remote path, and a mount name. The manager opens as a panel in the active FpasoTerm window on every supported platform. On Linux and macOS, the local path is `User/mounts/<name>` below the active FpasoTerm configuration directory. On Windows, FpasoTerm assigns an available drive letter such as `Z:`. Use the resulting path from the terminal or another local application.
 
 With an empty identity and password field, SSHFS uses normal SSH authentication, including `~/.ssh/config`, available default keys, and ssh-agent. An optional identity-file path is passed only to this SSHFS command. An optional password is supplied through standard input using `-o password_stdin`; it is cleared from the UI after the attempt and is never stored in config, logs, or sync files.
 

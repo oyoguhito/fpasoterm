@@ -40,7 +40,6 @@ const minimizeWindowButton = document.getElementById('minimize-window');
 const maximizeWindowButton = document.getElementById('maximize-window');
 const newWindowButton = document.getElementById('new-window');
 const newWindowCwdButton = document.getElementById('new-window-cwd');
-const sshfsManagerButton = document.getElementById('sshfs-manager');
 const arrangeWindowButton = document.getElementById('arrange-window');
 const closeAllWindowsButton = document.getElementById('close-all-windows');
 const keyboardShortcutsHelpButton = document.getElementById('keyboard-shortcuts-help');
@@ -73,10 +72,6 @@ const terminalLogToggleButton = document.getElementById('terminal-log-toggle');
 const terminalLogShowButton = document.getElementById('terminal-log-show');
 const screenVideoToggleButton = document.getElementById('screen-video-toggle');
 const screenVideoShowButton = document.getElementById('screen-video-show');
-const syncMenuToggleButton = document.getElementById('sync-menu-toggle');
-const syncMenuItems = document.getElementById('sync-menu-items');
-const syncStatusButton = document.getElementById('sync-status');
-const syncCleanButton = document.getElementById('sync-clean');
 const diagnosticsMenuToggleButton = document.getElementById('diagnostics-menu-toggle');
 const diagnosticsMenuItems = document.getElementById('diagnostics-menu-items');
 const diagnosticsLogButton = document.getElementById('diagnostics-log');
@@ -117,17 +112,6 @@ const terminalUrlMessageElement = document.getElementById('terminal-url-message'
 const terminalUrlCopyButton = document.getElementById('terminal-url-copy');
 const terminalUrlOpenButton = document.getElementById('terminal-url-open');
 const terminalUrlCancelButton = document.getElementById('terminal-url-cancel');
-const sshfsManagerDialog = document.getElementById('sshfs-manager-dialog');
-const sshfsManagerResult = document.getElementById('sshfs-manager-result');
-const sshfsManagerSavedMounts = document.getElementById('sshfs-manager-saved-mounts');
-const sshfsManagerForm = document.getElementById('sshfs-manager-form');
-const sshfsManagerCloseButton = document.getElementById('sshfs-manager-close');
-const sshfsManagerUnmountButton = document.getElementById('sshfs-manager-unmount');
-const sshfsManagerUnmountAllButton = document.getElementById('sshfs-manager-unmount-all');
-const sshfsManagerForgetButton = document.getElementById('sshfs-manager-forget');
-const sshfsManagerPasswordElement = document.getElementById('sshfs-manager-password');
-const sshfsManagerPasswordToggleButton = document.getElementById('sshfs-manager-password-toggle');
-const sshfsManagerLocalPathElement = document.getElementById('sshfs-manager-local-path');
 const windowTitleElement = document.getElementById('window-title');
 const terminalMirrorElement = document.getElementById('terminal-mirror');
 const terminalMirrorTextElement = document.getElementById('terminal-mirror-text');
@@ -3846,6 +3830,17 @@ async function loadPlugins() {
     }).then((result) => result === true),
     /** Closes only this plugin's outstanding credential prompts. */
     dismissPrompts: () => dismissPluginPrompts(plugin?.name || ''),
+    // Sync folder paths, HMAC command signing, configuration, and SSHFS
+    // process/drive ownership stay in the native host. Trusted plugins receive
+    // only these reviewed operations; they never receive the command secret or
+    // filesystem handles.
+    getSyncStatus: () => window.fpasoterm.syncStatus(),
+    cleanSync: () => window.fpasoterm.syncClean(),
+    getSshfsStatus: () => window.fpasoterm.getSshfsStatus(),
+    mountSshfs: (request) => window.fpasoterm.mountSshfs(request),
+    unmountSshfs: (mountName) => window.fpasoterm.unmountSshfs(mountName),
+    unmountAllSshfs: () => window.fpasoterm.unmountAllSshfs(),
+    forgetSshfs: (mountName) => window.fpasoterm.forgetSshfs(mountName),
     getOfficialPluginIndex: () => window.fpasoterm.getPluginCatalog(),
     // Plugins may only open an HTTP(S) URL after an explicit user action.
     openExternalUrl: (url) => window.fpasoterm.openExternalUrl(url),
@@ -4070,16 +4065,10 @@ function scheduleSyncDiagnosticsWrite(delayMs = 1200) {
 async function installSyncControls() {
   syncDiagnosticsEnabled = false;
   if (!syncEnabled()) {
-    if (syncCleanButton) {
-      syncCleanButton.disabled = true;
-    }
     return;
   }
 
   const status = await window.fpasoterm.syncStatus();
-  if (syncCleanButton) {
-    syncCleanButton.disabled = !status.enabled;
-  }
   if (!status.enabled) {
     showDiagnostic(`sync disabled: ${status.message}`);
     return;
@@ -4107,7 +4096,6 @@ async function refreshTerminalLogControl() {
 function windowMenuSubmenus() {
   return [
     { name: 'log', toggle: logMenuToggleButton, items: logMenuItems },
-    { name: 'sync', toggle: syncMenuToggleButton, items: syncMenuItems },
     { name: 'diagnostics', toggle: diagnosticsMenuToggleButton, items: diagnosticsMenuItems },
     { name: 'plugins', toggle: pluginMenuToggleButton, items: pluginCommandItems },
     { name: 'window', toggle: windowActionsMenuToggleButton, items: windowActionsMenuItems },
@@ -6521,51 +6509,6 @@ async function showKeyboardShortcutsHelp() {
   }
 }
 
-// Displays the configured sync folder, health checks, and discovered channels
-// in the existing keyboard-accessible diagnostics panel.
-async function showSyncStatus() {
-  const status = await window.fpasoterm.syncStatus();
-  diagnosticsPanelMode = 'sync-status';
-  setTerminalLogPickerVisible(false);
-  showDiagnosticsTextArea();
-  setWindowMenuOpen(false);
-  diagnosticsTitleElement.textContent = 'Sync Status';
-  const lines = [
-    `Status: ${status.enabled ? 'enabled' : 'disabled'}`,
-    `Health: ${status.health || 'unknown'}`,
-    `Provider: ${status.provider || 'folder'}`,
-    `Path: ${status.path || '(not configured)'}`,
-    `Channel: ${status.channel || '(not configured)'}`,
-    `Root: exists=${Boolean(status.rootExists)} readable=${Boolean(status.rootReadable)} writable=${Boolean(status.rootWritable)}`,
-    `Diagnostics: ${Boolean(status.diagnosticsExists)} (${Number(status.diagnosticsBytes || 0)} bytes)`,
-    `Command directory: ${status.commandsPath || '(not available)'}`,
-    `Commands: active=${Number(status.activeCommands || 0)} stale=${Number(status.staleCommands || 0)} invalid=${Number(status.invalidCommands || 0)} temporary=${Number(status.temporaryFiles || 0)}`,
-    `Message: ${status.message || ''}`,
-    '',
-    'Channels:',
-  ];
-  const channels = Array.isArray(status.channels) ? status.channels : [];
-  if (channels.length === 0) {
-    lines.push('  (none found)');
-  } else {
-    channels.forEach((item) => lines.push(
-      `  ${item.name}: diagnostics=${Boolean(item.diagnosticsExists)} active=${Number(item.activeCommands || 0)} stale=${Number(item.staleCommands || 0)} invalid=${Number(item.invalidCommands || 0)} temporary=${Number(item.temporaryFiles || 0)}`,
-    ));
-  }
-  diagnosticsElement.value = lines.join('\n');
-  diagnosticsElement.scrollTop = 0;
-  diagnosticsPathElement.textContent = status.path || '';
-  showDiagnosticsPanel();
-  closeDiagnosticsButton.focus({ preventScroll: true });
-}
-
-// Removes only stale sync command files, then refreshes the visible health view.
-async function cleanSyncFolder() {
-  const result = await window.fpasoterm.syncClean();
-  showDiagnostic(`sync clean ${result.message}`);
-  await showSyncStatus();
-}
-
 // Formats one log item for the selector dropdown.
 function terminalLogOptionLabel(item) {
   const size = Number(item.bytes || 0);
@@ -6885,14 +6828,6 @@ screenVideoShowButton?.addEventListener('click', () => {
     .finally(() => setWindowMenuOpen(false));
 });
 
-syncStatusButton.addEventListener('click', () => {
-  showSyncStatus().catch((error) => showDiagnostic(`sync status failed: ${error}`));
-});
-
-syncCleanButton.addEventListener('click', () => {
-  cleanSyncFolder().catch((error) => showDiagnostic(`sync clean failed: ${error}`));
-});
-
 fontGlyphTestButton.addEventListener('click', () => {
   showFontGlyphTest();
 });
@@ -6913,10 +6848,6 @@ terminalEncodingApplyButton?.addEventListener('click', () => {
 
 logMenuToggleButton.addEventListener('click', () => {
   setWindowMenuSubmenuOpen('log', logMenuItems.hidden);
-});
-
-syncMenuToggleButton.addEventListener('click', () => {
-  setWindowMenuSubmenuOpen('sync', syncMenuItems.hidden);
 });
 
 diagnosticsMenuToggleButton.addEventListener('click', () => {
@@ -7469,229 +7400,6 @@ newWindowButton.addEventListener('click', () => {
 newWindowCwdButton.addEventListener('click', () => {
   setWindowMenuOpen(false);
   openWindowAtCurrentDirectory();
-});
-
-function sshfsDialogValue(name) {
-  return document.getElementById(`sshfs-manager-${name}`).value.trim();
-}
-
-function setSshfsDialogResult(message) {
-  sshfsManagerResult.textContent = String(message);
-  sshfsManagerResult.focus({ preventScroll: true });
-  // The result is above the form controls. Bring it back into view after a
-  // failed operation so a short native window does not hide the error.
-  sshfsManagerResult.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-}
-
-let sshfsDialogMounts = [];
-let sshfsDialogMountRoot = '';
-
-// Keeps the managed local mount path visible and copyable after a refresh.
-function setSshfsDialogLocalPath(path) {
-  const value = String(path || '').trim();
-  sshfsManagerLocalPathElement.textContent = value || 'Not mounted';
-  sshfsManagerLocalPathElement.dataset.path = value;
-  if (!value) {
-    sshfsManagerLocalPathElement.removeAttribute('href');
-    sshfsManagerLocalPathElement.removeAttribute('title');
-    sshfsManagerLocalPathElement.setAttribute('aria-disabled', 'true');
-    return;
-  }
-  const normalized = value.replaceAll('\\', '/');
-  sshfsManagerLocalPathElement.href = normalized.startsWith('/')
-    ? `file://${encodeURI(normalized)}`
-    : `file:///${encodeURI(normalized)}`;
-  sshfsManagerLocalPathElement.title = 'Click to copy this path';
-  sshfsManagerLocalPathElement.setAttribute('aria-disabled', 'false');
-}
-
-// Clears the one-time password and restores the safer masked presentation.
-function clearSshfsPassword() {
-  sshfsManagerPasswordElement.value = '';
-  sshfsManagerPasswordElement.type = 'password';
-  sshfsManagerPasswordToggleButton.textContent = 'Show';
-  sshfsManagerPasswordToggleButton.setAttribute('aria-pressed', 'false');
-}
-
-// Windows records a drive letter while Unix records use the managed mount root.
-function sshfsDialogMountPath(mount) {
-  if (mount.mountPoint) return mount.mountPoint;
-  if (!sshfsDialogMountRoot) return '';
-  const separator = sshfsDialogMountRoot.includes('\\') ? '\\' : '/';
-  return `${sshfsDialogMountRoot.replace(/[\\/]$/, '')}${separator}${mount.mountName}`;
-}
-
-function applySshfsDialogMount(name) {
-  const mount = sshfsDialogMounts.find((item) => item.mountName === name);
-  if (!mount) return;
-  document.getElementById('sshfs-manager-host').value = mount.host;
-  document.getElementById('sshfs-manager-user').value = mount.user;
-  document.getElementById('sshfs-manager-port').value = mount.port;
-  document.getElementById('sshfs-manager-remote-path').value = mount.remotePath;
-  document.getElementById('sshfs-manager-mount-name').value = mount.mountName;
-  document.getElementById('sshfs-manager-identity-file').value = mount.identityFile || '';
-  setSshfsDialogLocalPath(sshfsDialogMountPath(mount));
-  clearSshfsPassword();
-}
-
-// Unmounting and forgetting must target an explicit saved record, never a
-// stale value left in the editable mount-name field after another selection.
-function selectedSshfsMountName() {
-  const mountName = sshfsManagerSavedMounts.value;
-  return sshfsDialogMounts.some((mount) => mount.mountName === mountName) ? mountName : '';
-}
-
-// Keeps keyboard navigation inside the SSHFS modal instead of falling through
-// to titlebar controls or xterm.js on WebViews that do not enforce aria-modal.
-function sshfsManagerFocusItems() {
-  if (!sshfsManagerDialog || sshfsManagerDialog.hidden) {
-    return [];
-  }
-  return [...sshfsManagerDialog.querySelectorAll('input, select, button, a[href]')]
-    .filter((element) => !element.hidden && !element.disabled && element.getClientRects().length > 0);
-}
-
-function focusSshfsManagerItem(delta) {
-  const items = sshfsManagerFocusItems();
-  if (items.length === 0) {
-    return;
-  }
-  const index = items.indexOf(document.activeElement);
-  const next = index < 0 ? (delta < 0 ? items.length - 1 : 0) : (index + delta + items.length) % items.length;
-  items[next].focus({ preventScroll: true });
-}
-
-async function refreshSshfsDialog(showResult = true) {
-  const status = await window.fpasoterm.getSshfsStatus();
-  const selected = sshfsManagerSavedMounts.value;
-  sshfsDialogMountRoot = status.mountRoot || '';
-  sshfsDialogMounts = Array.isArray(status.mounts) ? status.mounts : [];
-  const activeMountNames = new Set(Array.isArray(status.activeMountNames) ? status.activeMountNames : []);
-  sshfsManagerSavedMounts.replaceChildren(new Option('Select a saved mount', ''));
-  sshfsDialogMounts.forEach((mount) => sshfsManagerSavedMounts.add(
-    new Option(`${mount.mountName}: ${mount.user}@${mount.host}:${mount.remotePath}${activeMountNames.has(mount.mountName) ? '' : ' (not mounted)'}`, mount.mountName),
-  ));
-  sshfsManagerSavedMounts.value = sshfsDialogMounts.some((mount) => mount.mountName === selected) ? selected : '';
-  if (!sshfsManagerSavedMounts.value) setSshfsDialogLocalPath('');
-  if (showResult) setSshfsDialogResult(`${status.available ? 'sshfs is available' : 'sshfs was not found'}; program: ${status.programPath}; active: ${activeMountNames.size}; saved: ${sshfsDialogMounts.length}`);
-  refreshSshfsMountStatus();
-}
-
-// Uses the same in-window modal on every platform, avoiding a fragile second WebView.
-async function openSshfsManagerModal() {
-  sshfsManagerDialog.hidden = false;
-  sshfsManagerDialog.scrollTop = 0;
-  try {
-    await refreshSshfsDialog();
-    if (sshfsDialogMounts.length === 1) {
-      sshfsManagerSavedMounts.value = sshfsDialogMounts[0].mountName;
-      applySshfsDialogMount(sshfsDialogMounts[0].mountName);
-    }
-    (sshfsManagerSavedMounts.value ? sshfsManagerSavedMounts : document.getElementById('sshfs-manager-host')).focus({ preventScroll: true });
-  } catch (error) {
-    setSshfsDialogResult(`SSHFS check failed: ${error}`);
-  }
-}
-
-function closeSshfsManagerModal() {
-  clearSshfsPassword();
-  sshfsManagerDialog.hidden = true;
-  sshfsManagerButton.focus({ preventScroll: true });
-  terminalElement.focus({ preventScroll: true });
-}
-
-sshfsManagerSavedMounts.addEventListener('change', () => applySshfsDialogMount(sshfsManagerSavedMounts.value));
-// Path links deliberately use the WebView clipboard only. Calling the backend
-// fallback can launch PowerShell when the native clipboard is temporarily busy.
-sshfsManagerLocalPathElement.addEventListener('click', async (event) => {
-  event.preventDefault();
-  const path = sshfsManagerLocalPathElement.dataset.path || '';
-  if (!path) return;
-  try {
-    await writeBrowserClipboardText(path);
-    setSshfsDialogResult(`Local path copied: ${path}`);
-  } catch (error) {
-    setSshfsDialogResult(`Could not copy local path: ${error}`);
-  }
-});
-// Allows a user to verify a one-time password without changing its persistence policy.
-sshfsManagerPasswordToggleButton.addEventListener('click', () => {
-  const visible = sshfsManagerPasswordElement.type === 'text';
-  sshfsManagerPasswordElement.type = visible ? 'password' : 'text';
-  sshfsManagerPasswordToggleButton.textContent = visible ? 'Show' : 'Hide';
-  sshfsManagerPasswordToggleButton.setAttribute('aria-pressed', String(!visible));
-  sshfsManagerPasswordElement.focus({ preventScroll: true });
-});
-sshfsManagerForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  try {
-    const mounted = await window.fpasoterm.mountSshfs({
-      host: sshfsDialogValue('host'), user: sshfsDialogValue('user'), port: Number(sshfsDialogValue('port')),
-      remotePath: sshfsDialogValue('remote-path'), mountName: sshfsDialogValue('mount-name'),
-      identityFile: sshfsDialogValue('identity-file') || null,
-      password: sshfsManagerPasswordElement.value || null,
-    });
-    clearSshfsPassword();
-    setSshfsDialogLocalPath(mounted.mountPoint);
-    setSshfsDialogResult(`${mounted.message}: ${mounted.mountPoint}`);
-    await refreshSshfsDialog(false);
-    // A successful mount needs no further form input. Close the manager after
-    // persisting the record; reopening it keeps the drive path and Unmount UI.
-    closeSshfsManagerModal();
-    showDiagnostic(`SSHFS mount ready: ${mounted.mountPoint}`);
-  } catch (error) {
-    clearSshfsPassword();
-    setSshfsDialogResult(`Mount failed: ${error}`);
-  }
-});
-sshfsManagerUnmountButton.addEventListener('click', async () => {
-  const mountName = selectedSshfsMountName();
-  if (!mountName) return setSshfsDialogResult('Select the saved mount to unmount.');
-  try { const result = await window.fpasoterm.unmountSshfs(mountName); setSshfsDialogResult(`${result.message}: ${result.mountPoint}`); await refreshSshfsDialog(false); }
-  catch (error) { setSshfsDialogResult(`Unmount failed: ${error}`); }
-});
-sshfsManagerUnmountAllButton.addEventListener('click', async () => {
-  if (!sshfsDialogMounts.length) return setSshfsDialogResult('No saved SSHFS mounts to remove.');
-  try { setSshfsDialogResult(await window.fpasoterm.unmountAllSshfs()); await refreshSshfsDialog(false); }
-  catch (error) { setSshfsDialogResult(`Unmount all failed: ${error}`); }
-});
-sshfsManagerForgetButton.addEventListener('click', async () => {
-  const mountName = selectedSshfsMountName();
-  if (!mountName) return setSshfsDialogResult('Select the saved mount to forget.');
-  try {
-    const result = await window.fpasoterm.forgetSshfs(mountName);
-    setSshfsDialogResult(`${result.message}: ${result.mountPoint}`);
-    await refreshSshfsDialog(false);
-  } catch (error) {
-    setSshfsDialogResult(`Forget saved mount failed: ${error}`);
-  }
-});
-sshfsManagerCloseButton.addEventListener('click', closeSshfsManagerModal);
-sshfsManagerDialog.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    closeSshfsManagerModal();
-    return;
-  }
-  if (event.key === 'Tab') {
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    focusSshfsManagerItem(event.shiftKey ? -1 : 1);
-  }
-});
-sshfsManagerDialog.addEventListener('focusout', () => {
-  requestAnimationFrame(() => {
-    if (!sshfsManagerDialog.hidden && !sshfsManagerDialog.contains(document.activeElement)) {
-      focusSshfsManagerItem(1);
-    }
-  });
-});
-
-// Opens the shared SSHFS manager without creating another native WebView window.
-sshfsManagerButton.addEventListener('click', () => {
-  setWindowMenuOpen(false);
-  openSshfsManagerModal();
 });
 
 // Requests a grid layout for all currently running fpasoterm windows.
