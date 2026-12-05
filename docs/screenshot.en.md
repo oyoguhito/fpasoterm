@@ -9,12 +9,13 @@ inside fpasoterm. It is separate from text logging and video recording.
    **Open Selected** to use the operating system's default image viewer.
    **Delete Selected** and **Delete All** always ask for confirmation.
 
-The capture uses the visible terminal canvas, or the front reviewed RDP/noVNC
-plugin canvas when one is open. It does not use an operating-system display
-picker and cannot capture another application, the desktop, native menus, or
-an iframe outside that canvas. If a platform cannot copy the visible xterm
-canvas, the fallback recreates the visible buffer with its ANSI, 256-color,
-truecolor, background, bold, and inverse cell colors.
+The capture uses the visible terminal buffer, or the front reviewed RDP/noVNC
+plugin canvas when one is open. Terminal text is recreated with its ANSI,
+256-color, truecolor, background, bold, and inverse cell colors so the PNG
+uses the same final color path as a completed terminal video; Kitty and SIXEL
+image layers are copied above that text. It does not use an operating-system
+display picker and cannot capture another application, the desktop, native
+menus, or an iframe outside that canvas.
 
 Files are named `screenshot-<title>-<pid>-<timestamp>.png` and are stored in
 `logging.directory`, or `~/.config/fpasoterm/User/logs` when it is empty. A
