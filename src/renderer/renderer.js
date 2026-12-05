@@ -5317,9 +5317,10 @@ function drawScreenVideoPointer(context, sourceRect, captureCanvas, sourceCanvas
 
 // Last-resort rasterizer for WebViews whose visible xterm backing canvases are
 // blank when copied into another canvas. It uses xterm's visible buffer rather
-// than terminal output history, so GIF frames remain useful instead of black.
-// Normal canvas layers are always preferred because they preserve colors,
-// selections, images, and exact glyph shaping.
+// than terminal output history, retaining each cell's ANSI/256/truecolor
+// foreground and background instead of flattening all output to one color.
+// Normal canvas layers are always preferred because they also preserve
+// selections, images, exact glyph shaping, and terminal decorations.
 function drawTerminalBufferTextFallback(context, terminalRect) {
   const buffer = term?.buffer?.active;
   const cols = Number(term?.cols || 0);
@@ -5334,21 +5335,81 @@ function drawTerminalBufferTextFallback(context, terminalRect) {
     cellHeight * 0.9,
   ));
   const fontFamily = String(terminalConfig.fontFamily || fallbackConfig.terminal.fontFamily);
-  const foreground = String(terminalConfig.theme?.foreground || fallbackConfig.terminal.theme.foreground);
+  const theme = terminalConfig.theme || fallbackConfig.terminal.theme;
+  const cellWidth = terminalRect.width / cols;
   const firstRow = Number.isFinite(buffer.viewportY) ? buffer.viewportY : (buffer.baseY || 0);
+  const reusableCell = buffer.getNullCell?.();
+  const colorHelpers = globalThis.fpasotermTerminalBufferColors;
+  if (!reusableCell || !colorHelpers?.bufferCellStyle || !colorHelpers?.sameCellStyle) {
+    return false;
+  }
+  const colorOptions = {
+    theme,
+    fallbackTheme: fallbackConfig.terminal.theme,
+    useBrightBoldColors: term?.options?.drawBoldTextInBrightColors !== false,
+  };
   context.save();
   context.globalAlpha = 1;
-  context.fillStyle = foreground;
-  context.font = `${fontSize}px ${fontFamily}`;
   context.textBaseline = 'alphabetic';
   for (let row = 0; row < rows; row += 1) {
     const line = buffer.getLine(firstRow + row);
-    const text = line?.translateToString(true) || '';
-    if (!text) {
+    if (!line) {
       continue;
     }
     const baseline = (row + 1) * cellHeight - Math.max(1, (cellHeight - fontSize) / 2);
-    context.fillText(text, 0, baseline, terminalRect.width);
+    let column = 0;
+    while (column < cols) {
+      const cell = line.getCell(column, reusableCell);
+      if (!cell) {
+        break;
+      }
+      const initialWidth = Math.max(1, Number(cell.getWidth?.()) || 1);
+      const style = colorHelpers.bufferCellStyle(cell, colorOptions);
+      const startColumn = column;
+      let runColumns = 0;
+      let text = '';
+      while (column < cols) {
+        const next = line.getCell(column, reusableCell);
+        if (!next) {
+          break;
+        }
+        const width = Number(next.getWidth?.()) || 1;
+        if (width === 0) {
+          column += 1;
+          continue;
+        }
+        const nextStyle = colorHelpers.bufferCellStyle(next, colorOptions);
+        if (runColumns > 0 && !colorHelpers.sameCellStyle(style, nextStyle)) {
+          break;
+        }
+        const chars = next.getChars?.() || '';
+        text += chars || ' ';
+        const occupied = Math.min(Math.max(1, width), cols - column);
+        runColumns += occupied;
+        column += occupied;
+      }
+      // getCell returns a mutable reusable cell. If a malformed line had no
+      // usable cell width, advance one column to guarantee forward progress.
+      if (runColumns === 0) {
+        column = Math.min(cols, startColumn + initialWidth);
+        continue;
+      }
+      const x = startColumn * cellWidth;
+      const y = row * cellHeight;
+      const width = runColumns * cellWidth;
+      context.fillStyle = style.background;
+      context.fillRect(x, y, width, cellHeight);
+      if (!style.invisible && text.trimEnd().length > 0) {
+        context.save();
+        context.beginPath();
+        context.rect(x, y, width, cellHeight);
+        context.clip();
+        context.fillStyle = style.foreground;
+        context.font = `${style.bold ? 'bold ' : ''}${fontSize}px ${fontFamily}`;
+        context.fillText(text, x, baseline);
+        context.restore();
+      }
+    }
   }
   context.restore();
   return true;

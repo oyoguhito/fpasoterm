@@ -12,7 +12,9 @@ inside fpasoterm. It is separate from text logging and video recording.
 The capture uses the visible terminal canvas, or the front reviewed RDP/noVNC
 plugin canvas when one is open. It does not use an operating-system display
 picker and cannot capture another application, the desktop, native menus, or
-an iframe outside that canvas.
+an iframe outside that canvas. If a platform cannot copy the visible xterm
+canvas, the fallback recreates the visible buffer with its ANSI, 256-color,
+truecolor, background, bold, and inverse cell colors.
 
 Files are named `screenshot-<title>-<pid>-<timestamp>.png` and are stored in
 `logging.directory`, or `~/.config/fpasoterm/User/logs` when it is empty. A
