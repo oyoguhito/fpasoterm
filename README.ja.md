@@ -88,7 +88,7 @@ source <(fpasoterm --completion bash)
 
 ### Codex の独立 workflow window
 
-`fpasoterm-agent-workflow` は Codex の開発用と review 用に、別々の OS window と Git worktree を作成します。公開処理はこの workflow に含めず、review 済みの release branch と CI の手順を維持します。設定、再開、復元、Herdr との併用は[Codex workflow window](docs/codex-workflow.ja.md)を参照してください。
+`fpasoterm-agent-workflow` は Codex の開発用と review 用に、別々の OS window と Git worktree を作成します。引数なしで起動すると、初学者向けの番号選択メニューを開きます。公開処理はこの workflow に含めず、review 済みの release branch と CI の手順を維持します。設定、再開、復元、Herdr との併用は[Codex workflow window](docs/codex-workflow.ja.md)を参照してください。
 
 起動せずに version を確認:
 

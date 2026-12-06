@@ -10,6 +10,7 @@ const childProcess = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const readline = require('node:readline/promises');
 
 const workflowConfigLines = [
   '# Managed by fpasoterm-agent-workflow. Existing values are never replaced.',
@@ -21,9 +22,14 @@ const workflowConfigLines = [
 const stateFileName = 'fpasoterm-agent-workflow.json';
 
 function usage() {
-  return `Usage: fpasoterm-agent-workflow <command> [options]
+  return `Usage: fpasoterm-agent-workflow [guided] | <command> [options]
+
+Interactive beginner mode:
+  Run this command without arguments in a terminal. Choose numbered actions for
+  setup, start, review, resume, and status. Advanced users can use commands below.
 
 Commands:
+  guided        Open the numbered interactive beginner menu.
   init          Add missing safe Codex defaults to one project's .codex/config.toml.
   status        Show the project's Codex workflow settings and saved worktrees.
   start         Create separate Develop and Review Git worktrees and open windows.
@@ -425,13 +431,84 @@ function restore(root, options) {
   if (!options.dryRun) fs.rmSync(statePath);
 }
 
-function main(argv = process.argv.slice(2)) {
+function isYes(answer) {
+  return ['y', 'yes'].includes(answer.trim().toLowerCase());
+}
+
+async function guided(options = {}) {
+  const terminal = readline.createInterface({ input: process.stdin, output: process.stdout });
+  let lastProject = options.project || process.cwd();
+  try {
+    console.log('\nFpasoterm Codex workflow helper / Codex workflow ヘルパー');
+    console.log('This opens separate Develop and Review windows. It never publishes packages.');
+    console.log('Develop と Review は別 window です。package の公開は行いません。\n');
+    while (true) {
+      console.log('1) Set up a project / プロジェクトを設定');
+      console.log('2) Start a development task / 開発を開始');
+      console.log('3) Review the latest committed work / commit 済みの変更を review');
+      console.log('4) Resume the last Codex task / 前回の Codex を再開');
+      console.log('5) Show workflow status / 状態を表示');
+      console.log('0) Exit / 終了');
+      const choice = (await terminal.question('Choose a number / 番号を選択: ')).trim();
+      if (choice === '0' || choice.toLowerCase() === 'q' || choice.toLowerCase() === 'quit') return;
+      if (!['1', '2', '3', '4', '5'].includes(choice)) {
+        console.log('Please enter 0 through 5. / 0 から 5 を入力してください。\n');
+        continue;
+      }
+      try {
+        const projectInput = (await terminal.question(`Project directory / project directory [${lastProject}]: `)).trim() || lastProject;
+        const root = projectRoot(projectInput);
+        lastProject = root;
+        if (choice === '1') {
+          const confirmed = await terminal.question(`Add safe Codex settings only to ${root}/.codex/config.toml? [y/N]: `);
+          if (isYes(confirmed)) init(root, { dryRun: false });
+          else console.log('Cancelled. / 中止しました。');
+        } else if (choice === '2') {
+          const branch = (await terminal.question('New or existing feature branch (example: feat/example): ')).trim();
+          const base = (await terminal.question('Base branch [main]: ')).trim() || 'main';
+          requireBranch({ branch });
+          const confirmed = await terminal.question(`Create Develop and Review worktrees for ${branch}? [y/N]: `);
+          if (isYes(confirmed)) start(root, { branch, base, launch: true, dryRun: false });
+          else console.log('Cancelled. / 中止しました。');
+        } else if (choice === '3') {
+          const branch = (await terminal.question('Feature branch to review: ')).trim();
+          const test = (await terminal.question('Optional test command (press Enter to skip): ')).trim();
+          requireBranch({ branch });
+          const confirmed = await terminal.question(`Review committed ${branch} changes now? [y/N]: `);
+          if (isYes(confirmed)) syncReview(root, { branch, test: test || undefined, launch: true, dryRun: false });
+          else console.log('Cancelled. / 中止しました。');
+        } else if (choice === '4') {
+          const branch = (await terminal.question('Feature branch to resume: ')).trim();
+          requireBranch({ branch });
+          const confirmed = await terminal.question(`Resume the latest Codex session for ${branch}? [y/N]: `);
+          if (isYes(confirmed)) resume(root, { branch, launch: true, dryRun: false });
+          else console.log('Cancelled. / 中止しました。');
+        } else {
+          status(root);
+        }
+      } catch (error) {
+        console.log(`\nCould not complete that action: ${error.message}\n`);
+      }
+      console.log('');
+    }
+  } finally {
+    terminal.close();
+  }
+}
+
+async function main(argv = process.argv.slice(2)) {
   const { command, positional, options } = parseArgs(argv);
-  if (options.help || !command || command === 'help') {
+  if (options.help || command === 'help') {
     console.log(usage());
     return;
   }
+  if (!command) {
+    if (process.stdin.isTTY && process.stdout.isTTY) return guided(options);
+    console.log(`${usage()}\n\nInteractive beginner mode needs a terminal. Run: fpasoterm-agent-workflow guided`);
+    return;
+  }
   if (positional.length) fail(`Unexpected argument: ${positional[0]}`);
+  if (command === 'guided') return guided(options);
   const root = projectRoot(options.project);
   if (command === 'init') return init(root, options);
   if (command === 'status') return status(root);
@@ -443,12 +520,10 @@ function main(argv = process.argv.slice(2)) {
 }
 
 if (require.main === module) {
-  try {
-    main();
-  } catch (error) {
+  main().catch((error) => {
     console.error(`fpasoterm-agent-workflow: ${error.message}`);
     process.exitCode = 1;
-  }
+  });
 }
 
-module.exports = { main, workflowKey, workflowPaths };
+module.exports = { guided, main, workflowKey, workflowPaths };

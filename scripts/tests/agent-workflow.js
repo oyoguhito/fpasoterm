@@ -59,6 +59,7 @@ try {
   run(process.execPath, [launcher, 'restore', '--project', repository, '--yes']);
   assert.equal(fs.readFileSync(path.join(codexDirectory, 'config.toml'), 'utf8'), originalConfig);
   assert.equal(fs.existsSync(path.join(codexDirectory, 'fpasoterm-agent-workflow.json')), false);
+
   console.log('agent workflow tests passed');
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });

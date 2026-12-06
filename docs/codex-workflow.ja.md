@@ -16,6 +16,26 @@ workflow は次の二つの Git worktree を使用します。
 この workflow に含めません。これらは repository の release branch、final review、CI の手順で
 実施してください。
 
+## 初学者向けの対話モード
+
+interactive terminal で引数なしで command を実行します。
+
+```sh
+fpasoterm-agent-workflow
+```
+
+command を覚えていなくても番号を選んで進められます。project directory を入力後、次を選択できます。
+
+1. project の安全な Codex 設定を追加する。
+2. feature branch、二つの独立 worktree、Develop window を作成する。
+3. 最新の commit 済み変更を review し、必要なら test を実行する。
+4. その feature branch で最後に使った Codex task を再開する。
+5. 保存済み workflow path と設定を表示する。
+
+設定変更・worktree 作成の前には `y` の確認を表示します。`0` で終了します。対話モードには実際の
+terminal が必要です。script や CI では以降に記載する command を使用してください。明示的に起動する
+場合は `fpasoterm-agent-workflow guided` を実行します。
+
 ## 初回設定
 
 command は fpasoterm と一緒に導入されます。source checkout で package bin link が未導入の

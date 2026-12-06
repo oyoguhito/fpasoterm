@@ -16,6 +16,28 @@ worktree. Publishing, tagging, and merge actions are intentionally absent.
 Use the repository's release branch, final review, and CI process for those
 operations.
 
+## Beginner interactive mode
+
+Run the command with no arguments from an interactive terminal:
+
+```sh
+fpasoterm-agent-workflow
+```
+
+It opens a numbered helper instead of requiring you to remember commands. The
+menu asks for a project directory and then offers:
+
+1. Set up the project's safe Codex configuration.
+2. Create a feature branch, two isolated worktrees, and a Develop window.
+3. Review the latest committed work and optionally run tests.
+4. Resume the latest Codex task for that feature branch.
+5. Show the saved workflow paths and configuration.
+
+Each operation that writes configuration or creates worktrees asks for `y`
+first. Enter `0` to leave the helper. The menu needs a real terminal; scripts
+and CI should use the commands in the rest of this document. You can also
+start it explicitly with `fpasoterm-agent-workflow guided`.
+
 ## First-time setup
 
 The command is installed with fpasoterm. From a source checkout, run it with
