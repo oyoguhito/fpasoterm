@@ -246,6 +246,14 @@ See [Command Completion](docs/completion.en.md) for persistent installation and
 Windows PowerShell instructions. Reinstall persistent completion after an app
 update only when you want newly added CLI options to appear in Tab completion.
 
+### Independent Codex workflow windows
+
+`fpasoterm-agent-workflow` creates separate OS windows and separate Git
+worktrees for a Codex development task and its review. It keeps publishing out
+of the workflow: releases continue through the reviewed release branch and CI
+process. See [Codex workflow windows](docs/codex-workflow.en.md) for setup,
+resume, restore, and Herdr coexistence.
+
 List running fpasoterm windows without opening another window:
 
 ```sh
@@ -715,6 +723,7 @@ Release workflow.
 - [Specification](docs/spec.en.md)
 - [Configuration](docs/config.en.md)
 - [Sync Folder](docs/sync.en.md)
+- [Codex workflow windows](docs/codex-workflow.en.md)
 - [Pull request review](docs/pr-review.en.md)
 - [Debugging guide](docs/debugging.en.md)
 - [Release checklist](docs/release-checklist.en.md)

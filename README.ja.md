@@ -86,6 +86,10 @@ source <(fpasoterm --completion bash)
 
 永続的な導入とWindows PowerShellの手順は[コマンド補完](docs/completion.ja.md)を参照してください。アプリ更新後に新しいCLI optionをTab補完へ反映したい場合だけ、使用するshellに対して永続completionを再導入します。
 
+### Codex の独立 workflow window
+
+`fpasoterm-agent-workflow` は Codex の開発用と review 用に、別々の OS window と Git worktree を作成します。公開処理はこの workflow に含めず、review 済みの release branch と CI の手順を維持します。設定、再開、復元、Herdr との併用は[Codex workflow window](docs/codex-workflow.ja.md)を参照してください。
+
 起動せずに version を確認:
 
 ```sh

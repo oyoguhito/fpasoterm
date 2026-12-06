@@ -1,0 +1,117 @@
+# Codex workflow window
+
+`fpasoterm-agent-workflow` は Codex の開発 workflow を、独立した
+fpasoterm の application window で実行します。fpasoterm の tab/pane 分割は
+使用せず、既存 Herdr session の操作もしません。
+
+workflow は次の二つの Git worktree を使用します。
+
+- **Develop** は feature branch を checkout する通常の worktree です。Codex が
+  編集する範囲はここだけです。
+- **Review** は別の detached worktree です。`codex review --base <base>` の直前に、
+  Develop の clean かつ commit 済み revision へ移動します。
+
+これにより reviewer は開発中の working tree を変更できません。任意の **Test** window
+では、指定した command を Review worktree で実行します。publish、tag、merge は意図して
+この workflow に含めません。これらは repository の release branch、final review、CI の手順で
+実施してください。
+
+## 初回設定
+
+command は fpasoterm と一緒に導入されます。source checkout で package bin link が未導入の
+場合は Node 経由で実行します。
+
+```sh
+node bin/fpasoterm-agent-workflow init --project .
+```
+
+導入済み package では次のように実行します。
+
+```sh
+fpasoterm-agent-workflow init --project ~/src/fpasoterm
+```
+
+この command が作成または追記するのは対象 project の Git ignore 済み
+`.codex/config.toml` だけです。既存 key は置換せず、無い場合だけ
+`sandbox_mode = "workspace-write"`、`approval_policy = "on-request"`、
+`approvals_reviewer = "auto_review"` を追加します。既存 config を変更する場合は、同じ
+directory に timestamp 付き backup を作成します。project config は local 専用であり、Git に
+追加しません。
+
+各 project は個別に設定します。
+
+```sh
+for project in ~/src/fpasoterm ~/src/fpasoterm-plugins ~/src/fpasobrowser; do
+  fpasoterm-agent-workflow init --project "$project"
+done
+```
+
+`auto_review` は対象になる低・中 risk の request を自動審査します。`npm publish` のような
+公開操作を無審査にする設定ではありません。
+
+## 通常の使い方
+
+まず開発・review 用の worktree を作成します。この command は開発用 fpasoterm window を一つ
+開きます。review window は確認する clean commit が作られるまで開きません。
+
+```sh
+fpasoterm-agent-workflow start \
+  --project ~/src/fpasoterm \
+  --branch feat/example \
+  --base main
+```
+
+**Develop** window で作業して、review する checkpoint を commit します。その後、review を同期し、
+必要であれば三つ目の独立 window で test command を実行します。
+
+```sh
+fpasoterm-agent-workflow sync-review \
+  --project ~/src/fpasoterm \
+  --branch feat/example \
+  --test "npm test"
+```
+
+`sync-review` は Develop worktree に uncommitted change がある場合には実行を拒否します。review
+command は `codex review --base main` であり、Review worktree を編集しません。
+
+この workflow で最後に使用した interactive Codex session を再開するには次を実行します。
+
+```sh
+fpasoterm-agent-workflow resume \
+  --project ~/src/fpasoterm \
+  --branch feat/example
+```
+
+新しい Develop window は `codex --cd <develop-worktree> --approve-for-me resume --last` を実行します。
+そのため `--last` が他 project の session を誤って選ぶことを防げます。
+
+`status` は local workflow config と記録済み worktree path を表示します。GUI window を開かずに
+worktree 作成・同期だけを行う場合は `--no-launch`、変更せず command を確認する場合は `--dry-run`
+を追加します。
+
+## Herdr と MCP
+
+この workflow は OS window を使うため、Herdr pane の split や input 送信を行いません。既存の
+Herdr workspace は独立して維持されます。Herdr pane も操作する場合は、Herdr が管理している pane
+内（`HERDR_ENV=1`）から Herdr の pane command を実行してください。関係のない terminal から既存
+Herdr session を操作してはいけません。
+
+この workflow は Codex MCP server の追加・削除・変更を行いません。既存 CLI MCP 設定は次で確認
+できます。
+
+```sh
+codex mcp list
+```
+
+## 以前の project config に戻す
+
+表示された backup path を確認後、明示的に復元します。
+
+```sh
+fpasoterm-agent-workflow restore --project ~/src/fpasoterm --yes
+```
+
+workflow により作成された config は、生成時から内容が変わっていない場合だけ削除します。後から
+手作業で変更した config を削除することはありません。`restore` は worktree を削除しません。
+worktree を削除する場合は、clean であることを確認してから通常の Git worktree command を使用して
+ください。

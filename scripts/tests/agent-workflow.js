@@ -1,0 +1,65 @@
+#!/usr/bin/env node
+
+const assert = require('node:assert/strict');
+const childProcess = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '..', '..');
+const launcher = path.join(root, 'bin', 'fpasoterm-agent-workflow');
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fpasoterm-agent-workflow-'));
+const repository = path.join(temporary, 'project');
+
+function run(command, args, cwd = temporary) {
+  const result = childProcess.spawnSync(command, args, { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 0, `${command} ${args.join(' ')}\n${result.stderr}`);
+  return result.stdout;
+}
+
+try {
+  run('git', ['init', '--initial-branch=main', repository]);
+  run('git', ['config', 'user.name', 'fpasoterm test'], repository);
+  run('git', ['config', 'user.email', 'test@example.invalid'], repository);
+  fs.writeFileSync(path.join(repository, 'README.md'), 'test\n');
+  run('git', ['add', 'README.md'], repository);
+  run('git', ['commit', '-m', 'initial'], repository);
+
+  const codexDirectory = path.join(repository, '.codex');
+  fs.mkdirSync(codexDirectory);
+  const originalConfig = 'model = "test-model"\n';
+  fs.writeFileSync(path.join(codexDirectory, 'config.toml'), originalConfig);
+
+  run(process.execPath, [launcher, 'init', '--project', repository]);
+  const configured = fs.readFileSync(path.join(codexDirectory, 'config.toml'), 'utf8');
+  assert.match(configured, /^model = "test-model"$/m);
+  assert.match(configured, /^sandbox_mode = "workspace-write"$/m);
+  assert.match(configured, /^approval_policy = "on-request"$/m);
+  assert.match(configured, /^approvals_reviewer = "auto_review"$/m);
+  const backup = fs.readdirSync(codexDirectory).find((name) => name.startsWith('config.toml.before-fpasoterm-agent-workflow-'));
+  assert.ok(backup, 'the original project config is backed up before it changes');
+  assert.equal(fs.readFileSync(path.join(codexDirectory, backup), 'utf8'), originalConfig);
+
+  run(process.execPath, [launcher, 'start', '--project', repository, '--branch', 'feat/agent-workflow', '--no-launch']);
+  const state = JSON.parse(fs.readFileSync(path.join(codexDirectory, 'fpasoterm-agent-workflow.json'), 'utf8'));
+  const workflow = Object.values(state.workflows)[0];
+  assert.ok(workflow, 'workflow state is saved');
+  assert.equal(run('git', ['branch', '--show-current'], workflow.develop).trim(), 'feat/agent-workflow');
+  assert.equal(run('git', ['status', '--porcelain'], workflow.develop), '', 'generated instructions do not dirty the develop worktree');
+  assert.equal(run('git', ['status', '--porcelain'], workflow.review), '', 'generated instructions do not dirty the review worktree');
+
+  fs.writeFileSync(path.join(workflow.develop, 'feature.txt'), 'review me\n');
+  run('git', ['add', 'feature.txt'], workflow.develop);
+  run('git', ['commit', '-m', 'add feature'], workflow.develop);
+  run(process.execPath, [launcher, 'sync-review', '--project', repository, '--branch', 'feat/agent-workflow', '--no-launch']);
+  assert.equal(run('git', ['rev-parse', 'HEAD'], workflow.review).trim(), run('git', ['rev-parse', 'HEAD'], workflow.develop).trim());
+
+  run(process.execPath, [launcher, 'resume', '--project', repository, '--branch', 'feat/agent-workflow', '--no-launch']);
+
+  run(process.execPath, [launcher, 'restore', '--project', repository, '--yes']);
+  assert.equal(fs.readFileSync(path.join(codexDirectory, 'config.toml'), 'utf8'), originalConfig);
+  assert.equal(fs.existsSync(path.join(codexDirectory, 'fpasoterm-agent-workflow.json')), false);
+  console.log('agent workflow tests passed');
+} finally {
+  fs.rmSync(temporary, { recursive: true, force: true });
+}
