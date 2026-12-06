@@ -94,6 +94,11 @@ fpasoterm-agent-workflow sync-review \
 `sync-review` は Develop worktree に uncommitted change がある場合には実行を拒否します。review
 command は `codex review --base main` であり、Review worktree を編集しません。
 
+Review window（および任意の Test window）を開いた後、helper は `fpasoterm --tile` を実行します。
+これは **Tile** menu command と同じ grid に、現在起動しているすべての fpasoterm application window を
+配置します。Develop、Review、Test の三つでは 2 行 2 列（1 枠は空き）の配置になります。既存の window
+位置を維持する場合は `--no-tile` を指定してください。
+
 この workflow で最後に使用した interactive Codex session を再開するには次を実行します。
 
 ```sh

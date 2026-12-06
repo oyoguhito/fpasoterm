@@ -654,7 +654,7 @@ start fpasoterm from the icon even when it does not inherit the user's shell
 
 The GTK application id is disabled so multiple fpasoterm processes can run.
 When multiple fpasoterm windows are open, use `Tile (^t)` in the titlebar window
-menu, or press `Ctrl+Shift+t`,
+menu, press `Ctrl+Shift+t`, or run `fpasoterm --tile`,
 to arrange them into a grid on the current monitor. Windows and X11 support
 native placement. Wayland compositors may reject application-controlled
 positions; the terminal remains usable and the diagnostic panel reports the

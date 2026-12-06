@@ -46,6 +46,7 @@ Common options:
   --terminal <command>   fpasoterm command (default: FPASOTERM_BIN or fpasoterm).
   --codex <command>      Codex command (default: CODEX_BIN or codex).
   --no-launch            Create/sync worktrees without opening GUI windows.
+  --no-tile              Do not Tile fpasoterm windows after opening Review/Test.
   --dry-run              Print the changes and commands without writing anything.
   --yes                  Confirm restore.
 
@@ -64,7 +65,7 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const options = { base: 'main', launch: true, dryRun: false };
+  const options = { base: 'main', launch: true, tile: true, dryRun: false };
   const positional = [];
   for (let index = 0; index < argv.length; index += 1) {
     const item = argv[index];
@@ -72,6 +73,8 @@ function parseArgs(argv) {
       options.help = true;
     } else if (item === '--no-launch') {
       options.launch = false;
+    } else if (item === '--no-tile') {
+      options.tile = false;
     } else if (item === '--dry-run') {
       options.dryRun = true;
     } else if (item === '--yes') {
@@ -297,7 +300,37 @@ function terminalCommand(terminal, cwd, title, command, dryRun) {
   child.unref();
 }
 
-function openWorkflowWindows(root, workflow, options, action) {
+function pause(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function requestTerminalTile(terminal, dryRun) {
+  console.log(`${terminal} --tile`);
+  if (dryRun) return;
+  // Newly launched windows need enough time to register their marker before
+  // the elected window calculates one shared monitor layout.
+  await pause(1_200);
+  // Keep this short command attached so a launcher does not detach before it
+  // has delivered the Tile request to the elected running window.
+  const result = childProcess.spawnSync(terminal, ['--foreground', '--tile'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  if (result.error) {
+    console.error(`Could not Tile fpasoterm windows: ${result.error.message}`);
+    return;
+  }
+  if (result.status !== 0) {
+    const detail = (result.stderr || result.stdout || '').trim();
+    console.error(`Could not Tile fpasoterm windows.${detail ? ` ${detail}` : ''}`);
+    return;
+  }
+  const message = (result.stdout || '').trim();
+  if (message) console.log(message);
+}
+
+async function openWorkflowWindows(root, workflow, options, action) {
   const terminal = options.terminal || process.env.FPASOTERM_BIN || 'fpasoterm';
   const codex = options.codex || process.env.CODEX_BIN || 'codex';
   const titlePrefix = `${path.basename(root)} ${workflow.branch}`;
@@ -307,6 +340,7 @@ function openWorkflowWindows(root, workflow, options, action) {
   } else if (action === 'review') {
     terminalCommand(terminal, workflow.review, `${titlePrefix} - Review`, codexCommand(codex, workflow.review, 'review', workflow.base), options.dryRun);
     if (options.test) terminalCommand(terminal, workflow.review, `${titlePrefix} - Test`, options.test, options.dryRun);
+    if (options.tile) await requestTerminalTile(terminal, options.dryRun);
   } else if (action === 'resume') {
     terminalCommand(terminal, workflow.develop, `${titlePrefix} - Develop (resumed)`, codexCommand(codex, workflow.develop, 'resume'), options.dryRun);
   }
@@ -328,7 +362,7 @@ function init(root, options) {
   else console.log('all workflow settings already existed; no setting was replaced.');
 }
 
-function start(root, options) {
+async function start(root, options) {
   const branch = requireBranch(options);
   ensureWorkflowConfig(root, options);
   if (!refExists(root, options.base)) fail(`Base ref does not resolve to a commit: ${options.base}`);
@@ -365,10 +399,10 @@ function start(root, options) {
   console.log(`workflow ${paths.key}:`);
   console.log(`  develop: ${paths.develop}`);
   console.log(`  review:  ${paths.review}`);
-  if (options.launch) openWorkflowWindows(root, workflow, options, 'start');
+  if (options.launch) await openWorkflowWindows(root, workflow, options, 'start');
 }
 
-function syncReview(root, options) {
+async function syncReview(root, options) {
   const branch = requireBranch(options);
   const workflow = findWorkflow(root, branch);
   if (!refExists(root, workflow.base)) fail(`Saved base ref no longer resolves: ${workflow.base}`);
@@ -378,7 +412,7 @@ function syncReview(root, options) {
   if (dirty) fail('Develop worktree has uncommitted changes. Commit or stash them before sync-review.');
   runGit(workflow.review, ['checkout', '--detach', branch], options.dryRun);
   if (!options.dryRun) ensureGeneratedWorktreeConfig(root, workflow.review, false);
-  if (options.launch) openWorkflowWindows(root, workflow, options, 'review');
+  if (options.launch) await openWorkflowWindows(root, workflow, options, 'review');
 }
 
 function status(root) {
@@ -403,10 +437,10 @@ function status(root) {
   }
 }
 
-function resume(root, options) {
+async function resume(root, options) {
   const workflow = findWorkflow(root, requireBranch(options));
   verifyWorktree(workflow.develop, root, 'Develop worktree');
-  if (options.launch) openWorkflowWindows(root, workflow, options, 'resume');
+  if (options.launch) await openWorkflowWindows(root, workflow, options, 'resume');
   else console.log(`would resume the latest Codex session from ${workflow.develop}`);
 }
 
@@ -468,20 +502,20 @@ async function guided(options = {}) {
           const base = (await terminal.question('Base branch [main]: ')).trim() || 'main';
           requireBranch({ branch });
           const confirmed = await terminal.question(`Create Develop and Review worktrees for ${branch}? [y/N]: `);
-          if (isYes(confirmed)) start(root, { branch, base, launch: true, dryRun: false });
+          if (isYes(confirmed)) await start(root, { branch, base, launch: true, tile: true, dryRun: false });
           else console.log('Cancelled. / 中止しました。');
         } else if (choice === '3') {
           const branch = (await terminal.question('Feature branch to review: ')).trim();
           const test = (await terminal.question('Optional test command (press Enter to skip): ')).trim();
           requireBranch({ branch });
           const confirmed = await terminal.question(`Review committed ${branch} changes now? [y/N]: `);
-          if (isYes(confirmed)) syncReview(root, { branch, test: test || undefined, launch: true, dryRun: false });
+          if (isYes(confirmed)) await syncReview(root, { branch, test: test || undefined, launch: true, tile: true, dryRun: false });
           else console.log('Cancelled. / 中止しました。');
         } else if (choice === '4') {
           const branch = (await terminal.question('Feature branch to resume: ')).trim();
           requireBranch({ branch });
           const confirmed = await terminal.question(`Resume the latest Codex session for ${branch}? [y/N]: `);
-          if (isYes(confirmed)) resume(root, { branch, launch: true, dryRun: false });
+          if (isYes(confirmed)) await resume(root, { branch, launch: true, tile: true, dryRun: false });
           else console.log('Cancelled. / 中止しました。');
         } else {
           status(root);

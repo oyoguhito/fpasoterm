@@ -56,7 +56,7 @@ For an unpacked checkout, `npm run install:desktop` installs a local `fpasoterm`
 The project icon is `extra/logo/fpasoterm.png`.
 
 When multiple instances are running, the titlebar window menu exposes
-`Tile (^t)`, and `Ctrl+Shift+t` invokes the same grid arrangement. Windows and
+`Tile (^t)`, `Ctrl+Shift+t`, and `fpasoterm --tile` invoke the same grid arrangement. Windows and
 X11 support native placement. Wayland compositors may reject application-
 controlled positions; the diagnostic log records the requested and actual
 positions in that case.

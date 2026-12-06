@@ -1032,6 +1032,17 @@ struct ArrangeRequest {
     windows: Vec<ArrangeWindowBounds>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+// A CLI request that appoints one live instance to calculate and broadcast a
+// normal Tile layout. Keeping the calculation in a real window lets Tauri use
+// that window's monitor and scale factor rather than guessing from a
+// short-lived command-line process.
+struct TileRequest {
+    created_at: u128,
+    coordinator_pid: u32,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 // Renderer-reported available screen area, including ChromeOS shelf/scaling.
@@ -1486,7 +1497,12 @@ const COMPLETION_POWERSHELL: &str = include_str!("../../completions/fpasoterm.ps
 
 // The direct binary has the same core options as the Node launcher.
 fn cli_help_text() -> String {
-    let text = HELP_TEXT.replace(
+    let text = HELP_TEXT
+        .replace(
+            "  -l, --list                    List running fpasoterm windows, then exit.\n  -q, --close <pid|title|all>   Close windows by PID, exact title, or all.\n",
+            "  -l, --list                    List running fpasoterm windows, then exit.\n      --tile                    Arrange all running fpasoterm windows in a grid, then exit.\n  -q, --close <pid|title|all>   Close windows by PID, exact title, or all.\n",
+        )
+        .replace(
         "      --plugin-list             List local User/plugins files and enabled plugins, then exit.\n",
         "      --plugin-list             List installed User/plugins, or local ports with --plugin-ports-dir.\n      --plugins-list            Alias for --plugin-list.\n",
     )
@@ -1594,6 +1610,16 @@ fn main() {
     }
     if cli_has_flag(&["--list", "-l"]) {
         print_running_instances();
+        return;
+    }
+    if cli_has_flag(&["--tile"]) {
+        match broadcast_tile_request() {
+            Ok(message) => print_cli_text(&message),
+            Err(error) => {
+                print_cli_error(&format!("fpasoterm: {error}\n"));
+                std::process::exit(1);
+            }
+        }
         return;
     }
     if let Some(target) = cli_option_value_any(&["--close", "-q"]) {
@@ -1868,6 +1894,7 @@ fn validate_direct_cli_args(args: &[String]) -> Result<(), String> {
         "--plugin-search",
         "--list",
         "-l",
+        "--tile",
         "--foreground",
         "-F",
         "--console-diagnostics",
@@ -2721,6 +2748,11 @@ fn arrange_request_path() -> PathBuf {
     cache_dir_path().join("arrange.json")
 }
 
+// Returns the short-lived CLI request that asks one live window to run Tile.
+fn tile_request_path() -> PathBuf {
+    cache_dir_path().join("tile.json")
+}
+
 // Returns the shared request file used to close every running instance.
 fn close_all_request_path() -> PathBuf {
     cache_dir_path().join("close-all.json")
@@ -2735,6 +2767,11 @@ fn close_request_path() -> PathBuf {
 fn start_arrange_listener(app: AppHandle, marker_path: PathBuf, min_width: u32, min_height: u32) {
     std::thread::spawn(move || {
         let mut last_request = now_millis();
+        // A Tile request is distinct from its calculated arrange.json result:
+        // this process may be the elected coordinator that writes that result.
+        // Ignore a stale request from a previous fpasoterm session.
+        let mut last_tile_request =
+            request_timestamp(&tile_request_path()).unwrap_or_else(now_millis);
         let mut last_heartbeat = SystemTime::now();
         // Ignore a close request left by an earlier application session. Only
         // requests created after this process started may close this window.
@@ -2839,6 +2876,34 @@ fn start_arrange_listener(app: AppHandle, marker_path: PathBuf, min_width: u32, 
                     }
                 }
             }
+            if let Ok(text) = fs::read_to_string(tile_request_path()) {
+                if let Ok(request) = serde_json::from_str::<TileRequest>(&text) {
+                    if request.created_at > last_tile_request {
+                        last_tile_request = request.created_at;
+                        if request.coordinator_pid == std::process::id() {
+                            let arrange_app = app.clone();
+                            let result = app.run_on_main_thread(move || {
+                                match window_arrange(arrange_app.clone(), None) {
+                                    Ok(message) => append_diagnostic(
+                                        &arrange_app,
+                                        &format!("CLI Tile coordinator completed: {message}"),
+                                    ),
+                                    Err(error) => append_diagnostic(
+                                        &arrange_app,
+                                        &format!("CLI Tile coordinator failed: {error}"),
+                                    ),
+                                }
+                            });
+                            if let Err(error) = result {
+                                append_diagnostic(
+                                    &app,
+                                    &format!("CLI Tile coordinator dispatch failed: {error}"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(created_at) = request_timestamp(&close_all_request_path()) {
                 if created_at > last_close_request {
                     let close_app = app.clone();
@@ -2892,6 +2957,35 @@ fn request_timestamp(path: &Path) -> Option<u128> {
         .get("createdAt")
         .and_then(serde_json::Value::as_u64)
         .map(u128::from)
+}
+
+// Writes an atomic request for the deterministically first live window to run
+// the existing Tile implementation. A direct CLI process has no native WebView
+// or monitor, so it must never attempt to calculate screen bounds.
+fn broadcast_tile_request() -> Result<String, String> {
+    let mut instances = live_arrange_instances();
+    sort_arrange_instances(&mut instances);
+    let coordinator = instances
+        .first()
+        .ok_or_else(|| "no running fpasoterm windows to tile".to_string())?;
+    let request = TileRequest {
+        created_at: now_millis(),
+        coordinator_pid: coordinator.pid,
+    };
+    let request_text = serde_json::to_string(&request).map_err(|error| error.to_string())?;
+    fs::create_dir_all(cache_dir_path()).map_err(|error| error.to_string())?;
+    let request_path = tile_request_path();
+    let temporary_path =
+        request_path.with_file_name(format!("tile-{}.json.tmp", std::process::id()));
+    fs::write(&temporary_path, request_text).map_err(|error| error.to_string())?;
+    // Windows does not replace an existing destination during rename.
+    let _ = fs::remove_file(&request_path);
+    fs::rename(&temporary_path, &request_path).map_err(|error| error.to_string())?;
+    Ok(format!(
+        "requested Tile for {} running fpasoterm window(s) via pid {}",
+        instances.len(),
+        coordinator.pid
+    ))
 }
 
 #[tauri::command]

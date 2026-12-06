@@ -135,6 +135,7 @@ Options:
       --completion-uninstall <shell>
                                 Remove fpasoterm's persistent command completion.
   -l, --list                    List running fpasoterm windows, then exit.
+      --tile                    Arrange all running fpasoterm windows in a grid, then exit.
   -q, --close <pid|title|all>   Close windows by PID, exact title, or all.
       --broadcast <text>        Send text plus Enter to running local terminal windows.
       --broadcast-target <pid|title>
@@ -477,6 +478,11 @@ function parseArgs(argv) {
       continue;
     }
 
+    if (arg === '--tile') {
+      runtimeArgs.push(arg);
+      continue;
+    }
+
     if (arg === '--close' || arg === '-q') {
       closeTarget = requireValue(argv, index, arg);
       index += 1;
@@ -803,7 +809,7 @@ function isPluginCommandSelector(value) {
 // Rejects unknown options before help/version handling can bypass validation.
 function validateArgs(argv) {
   const flags = new Set([
-    '--help', '-h', '--version', '-v', '--list', '-l', '--dev', '-d', '--foreground', '-F',
+    '--help', '-h', '--version', '-v', '--list', '-l', '--tile', '--dev', '-d', '--foreground', '-F',
     '--console-diagnostics', '-C', '--show-config', '--config-check', '--config-path', '--config-example',
     '--diagnostics', '--doctor', '--open-log-dir', '--copy-diagnostics', '--profile-list', '--plugin-list', '--plugins-list', '--plugin-path', '--plugin-search', '--setup-sync', '--sync-status', '--sync-clean', '--sync-diagnostics', '--self-update',
     '--self-update-checkout', '--update-desktop', '--update-check', '--reset-window-state', '-r', '--reset-config', '-R',

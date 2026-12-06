@@ -99,6 +99,12 @@ fpasoterm-agent-workflow sync-review \
 The review command is `codex review --base main`; it reports findings and does
 not edit the Review worktree.
 
+After the Review window (and optional Test window) opens, the helper runs
+`fpasoterm --tile`. This lays out all currently running fpasoterm application
+windows in the same grid used by the **Tile** menu command; with Develop,
+Review, and Test it is a 2-by-2 grid with one empty cell. Use `--no-tile` when
+you want to keep your existing window placement.
+
 To reopen the most recent interactive Codex session for this workflow:
 
 ```sh
