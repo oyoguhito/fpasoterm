@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.5
+
+- Preserved ANSI SGR foreground and background colors in terminal screenshot
+  capture, including the per-cell color attributes used by the terminal video
+  path. Screenshot PNG output now matches the visible terminal palette.
+
 ## 1.7.4
 
 - Removed orphaned full-pane Kitty image placements when a terminal surface is
