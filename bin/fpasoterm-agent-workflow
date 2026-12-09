@@ -1,0 +1,569 @@
+#!/usr/bin/env node
+
+/*
+ * Launch a small, deliberately safe Codex workflow in independent fpasoterm
+ * windows. This is not a release automation tool: publishing stays in the
+ * repository's reviewed CI/release process.
+ */
+
+const childProcess = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline/promises');
+
+const workflowConfigLines = [
+  '# Managed by fpasoterm-agent-workflow. Existing values are never replaced.',
+  'sandbox_mode = "workspace-write"',
+  'approval_policy = "on-request"',
+  'approvals_reviewer = "auto_review"',
+  '',
+].join('\n');
+const stateFileName = 'fpasoterm-agent-workflow.json';
+
+function usage() {
+  return `Usage: fpasoterm-agent-workflow [guided] | <command> [options]
+
+Interactive beginner mode:
+  Run this command without arguments in a terminal. Choose numbered actions for
+  setup, start, review, resume, and status. Advanced users can use commands below.
+
+Commands:
+  guided        Open the numbered interactive beginner menu.
+  init          Add missing safe Codex defaults to one project's .codex/config.toml.
+  status        Show the project's Codex workflow settings and saved worktrees.
+  start         Create separate Develop and Review Git worktrees and open windows.
+  sync-review   Move the generated Review worktree to the latest clean Develop commit,
+                then open a non-mutating Codex branch review window.
+  resume        Open the Develop window with codex resume --last.
+  restore       Restore the backed-up project config (requires --yes).
+
+Common options:
+  --project <path>       Git repository to configure (default: current directory).
+  --branch <name>        Feature branch used by start, sync-review, or resume.
+  --base <ref>           Comparison base for start and sync-review (default: main).
+  --test <command>       Optional test command opened in its own window after review sync.
+  --terminal <command>   fpasoterm command (default: FPASOTERM_BIN or fpasoterm).
+  --codex <command>      Codex command (default: CODEX_BIN or codex).
+  --no-launch            Create/sync worktrees without opening GUI windows.
+  --no-tile              Do not Tile fpasoterm windows after opening Review/Test.
+  --dry-run              Print the changes and commands without writing anything.
+  --yes                  Confirm restore.
+
+Examples:
+  fpasoterm-agent-workflow init --project ~/src/fpasoterm
+  fpasoterm-agent-workflow start --project ~/src/fpasoterm --branch feat/menu
+  fpasoterm-agent-workflow sync-review --project ~/src/fpasoterm --branch feat/menu --test "npm test"
+  fpasoterm-agent-workflow resume --project ~/src/fpasoterm --branch feat/menu
+
+The launcher creates independent OS windows, not fpasoterm tabs or Herdr panes.
+It never runs npm publish, changes a release branch, or bypasses Codex approvals.`;
+}
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function parseArgs(argv) {
+  const options = { base: 'main', launch: true, tile: true, dryRun: false };
+  const positional = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const item = argv[index];
+    if (item === '--help' || item === '-h') {
+      options.help = true;
+    } else if (item === '--no-launch') {
+      options.launch = false;
+    } else if (item === '--no-tile') {
+      options.tile = false;
+    } else if (item === '--dry-run') {
+      options.dryRun = true;
+    } else if (item === '--yes') {
+      options.yes = true;
+    } else if (['--project', '--branch', '--base', '--test', '--terminal', '--codex'].includes(item)) {
+      const value = argv[index + 1];
+      if (!value || value.startsWith('--')) fail(`${item} requires a value.`);
+      options[item.slice(2)] = value;
+      index += 1;
+    } else if (item.startsWith('-')) {
+      fail(`Unknown option: ${item}`);
+    } else {
+      positional.push(item);
+    }
+  }
+  return { command: positional.shift(), positional, options };
+}
+
+function commandResult(command, args, cwd) {
+  const result = childProcess.spawnSync(command, args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) fail(`Could not run ${command}: ${result.error.message}`);
+  if (result.status !== 0) {
+    const detail = (result.stderr || result.stdout || '').trim();
+    fail(`${command} ${args.join(' ')} failed.${detail ? `\n${detail}` : ''}`);
+  }
+  return (result.stdout || '').trim();
+}
+
+function projectRoot(project) {
+  const candidate = path.resolve(project || process.cwd());
+  return path.resolve(commandResult('git', ['rev-parse', '--show-toplevel'], candidate));
+}
+
+function sha256(value) {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function timestamp() {
+  return new Date().toISOString().replace(/[:.]/g, '-');
+}
+
+function isWithin(parent, child) {
+  const relative = path.relative(parent, child);
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+
+function readJson(filePath, fallback) {
+  if (!fs.existsSync(filePath)) return fallback;
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch (error) {
+    fail(`Cannot read ${filePath}: ${error.message}`);
+  }
+}
+
+function writeFile(filePath, content, dryRun) {
+  if (dryRun) {
+    console.log(`would write ${filePath}`);
+    return;
+  }
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content, 'utf8');
+}
+
+function settingPresent(content, key) {
+  return new RegExp(`^\\s*${key}\\s*=`, 'm').test(content);
+}
+
+function updateWorkflowState(root, update, dryRun) {
+  const filePath = path.join(root, '.codex', stateFileName);
+  const state = readJson(filePath, { version: 1, workflows: {} });
+  const next = update(state);
+  writeFile(filePath, `${JSON.stringify(next, null, 2)}\n`, dryRun);
+  return next;
+}
+
+function ensureWorkflowConfig(root, { dryRun = false } = {}) {
+  const codexDir = path.join(root, '.codex');
+  const filePath = path.join(codexDir, 'config.toml');
+  const existed = fs.existsSync(filePath);
+  const original = existed ? fs.readFileSync(filePath, 'utf8') : '';
+  const missing = ['sandbox_mode', 'approval_policy', 'approvals_reviewer']
+    .filter((key) => !settingPresent(original, key));
+  let content = original;
+  if (!existed) {
+    content = workflowConfigLines;
+  } else if (missing.length > 0) {
+    content = `${original.endsWith('\n') ? original : `${original}\n`}\n# Added by fpasoterm-agent-workflow; existing settings were preserved.\n${missing.map((key) => workflowConfigLines.split('\n').find((line) => line.startsWith(`${key} =`))).join('\n')}\n`;
+  }
+  let backupPath = null;
+  if (content !== original) {
+    if (existed) {
+      backupPath = path.join(codexDir, `config.toml.before-fpasoterm-agent-workflow-${timestamp()}.bak`);
+      writeFile(backupPath, original, dryRun);
+    }
+    writeFile(filePath, content, dryRun);
+  }
+  const state = updateWorkflowState(root, (current) => ({
+    ...current,
+    version: 1,
+    config: {
+      path: filePath,
+      created: content !== original ? !existed : Boolean(current.config?.created),
+      backupPath: backupPath || current.config?.backupPath || null,
+      managedContentSha256: sha256(content),
+      updatedAt: new Date().toISOString(),
+    },
+    workflows: current.workflows || {},
+  }), dryRun);
+  return { filePath, existed, missing, changed: content !== original, state };
+}
+
+function requireBranch(options) {
+  if (!options.branch) fail('--branch is required for this command.');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(options.branch) || options.branch.includes('..')) {
+    fail(`Unsafe Git branch name: ${options.branch}`);
+  }
+  return options.branch;
+}
+
+function workflowKey(branch) {
+  return `${branch.replace(/[^A-Za-z0-9._-]+/g, '-')}-${sha256(branch).slice(0, 8)}`;
+}
+
+function workflowPaths(root, branch) {
+  const key = workflowKey(branch);
+  const container = path.join(path.dirname(root), `.${path.basename(root)}-fpasoterm-worktrees`);
+  const worktreeRoot = path.join(container, key);
+  return {
+    key,
+    worktreeRoot,
+    develop: path.join(worktreeRoot, 'develop'),
+    review: path.join(worktreeRoot, 'review'),
+  };
+}
+
+function refExists(root, ref) {
+  const result = childProcess.spawnSync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+  return result.status === 0;
+}
+
+function localBranchExists(root, branch) {
+  return childProcess.spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: root }).status === 0;
+}
+
+function worktreeRootOf(directory) {
+  return path.resolve(commandResult('git', ['rev-parse', '--show-toplevel'], directory));
+}
+
+function gitCommonDirectory(directory) {
+  const raw = commandResult('git', ['rev-parse', '--git-common-dir'], directory);
+  return path.resolve(directory, raw);
+}
+
+function verifyWorktree(directory, sourceRoot, label) {
+  if (!fs.existsSync(directory)) return false;
+  const actual = worktreeRootOf(directory);
+  if (actual !== path.resolve(directory)) fail(`${label} path is not its own Git worktree: ${directory}`);
+  if (gitCommonDirectory(directory) !== gitCommonDirectory(sourceRoot)) {
+    fail(`${label} belongs to a different Git repository: ${directory}`);
+  }
+  const gitDir = commandResult('git', ['rev-parse', '--git-dir'], directory);
+  if (!gitDir) fail(`${label} is not a valid Git worktree: ${directory}`);
+  return true;
+}
+
+function ensureGeneratedWorktreeConfig(sourceRoot, targetRoot, dryRun) {
+  const source = path.join(sourceRoot, '.codex', 'config.toml');
+  const target = path.join(targetRoot, '.codex', 'config.toml');
+  const content = fs.readFileSync(source, 'utf8');
+  if (fs.existsSync(target)) {
+    const existing = fs.readFileSync(target, 'utf8');
+    if (existing !== content) fail(`Refusing to overwrite existing worktree Codex config: ${target}`);
+  } else {
+    writeFile(target, content, dryRun);
+  }
+  const instructions = path.join(targetRoot, 'AGENTS.md');
+  if (!fs.existsSync(instructions)) {
+    writeFile(instructions, `# Agent workflow worktree\n\nThis generated worktree is isolated for one Codex role. Modify only files under this worktree. Do not edit the source repository, sibling worktrees, global Codex configuration, or release tags. Keep release and publishing actions outside this workflow.\n`, dryRun);
+    const rawExcludePath = commandResult('git', ['rev-parse', '--git-path', 'info/exclude'], targetRoot);
+    const excludePath = path.isAbsolute(rawExcludePath)
+      ? rawExcludePath
+      : path.resolve(targetRoot, rawExcludePath);
+    const existingExcludes = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+    const generatedExcludes = ['/.codex/', '/AGENTS.md'];
+    const knownExcludes = existingExcludes.split(/\r?\n/);
+    const missingExcludes = generatedExcludes.filter((entry) => !knownExcludes.includes(entry));
+    if (missingExcludes.length > 0) {
+      const separator = existingExcludes.endsWith('\n') || !existingExcludes ? '' : '\n';
+      writeFile(excludePath, existingExcludes + separator + missingExcludes.join('\n') + '\n', dryRun);
+    }
+  }
+}
+
+function runGit(root, args, dryRun) {
+  console.log(`git -C ${root} ${args.join(' ')}`);
+  if (!dryRun) commandResult('git', args, root);
+}
+
+function shellQuote(value) {
+  if (process.platform === 'win32') return `'${String(value).replace(/'/g, "''")}'`;
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
+function codexCommand(codex, cwd, action, base) {
+  // Do not exec on Unix: returning to the shell keeps the terminal window
+  // available after Codex exits and matches the Windows PowerShell behavior.
+  const prefix = process.platform === 'win32' ? '& ' : '';
+  // Keep the project's configured approval policy. The workflow must never
+  // silently elevate Codex or bypass a user's approval decision.
+  const pieces = [prefix + shellQuote(codex), '--cd', shellQuote(cwd)];
+  if (action === 'review') pieces.push('review', '--base', shellQuote(base));
+  if (action === 'resume') pieces.push('resume', '--last');
+  return pieces.join(' ');
+}
+
+function terminalCommand(terminal, cwd, title, command, dryRun) {
+  const args = ['--cwd', cwd, '--title', title, '--command', command];
+  console.log(`${terminal} ${args.map(shellQuote).join(' ')}`);
+  if (dryRun) return;
+  const child = childProcess.spawn(terminal, args, { detached: true, stdio: 'ignore' });
+  child.unref();
+}
+
+function pause(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function requestTerminalTile(terminal, dryRun) {
+  console.log(`${terminal} --tile`);
+  if (dryRun) return;
+  // Newly launched windows need enough time to register their marker before
+  // the elected window calculates one shared monitor layout.
+  await pause(1_200);
+  // Keep this short command attached so a launcher does not detach before it
+  // has delivered the Tile request to the elected running window.
+  const result = childProcess.spawnSync(terminal, ['--foreground', '--tile'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  if (result.error) {
+    console.error(`Could not Tile fpasoterm windows: ${result.error.message}`);
+    return;
+  }
+  if (result.status !== 0) {
+    const detail = (result.stderr || result.stdout || '').trim();
+    console.error(`Could not Tile fpasoterm windows.${detail ? ` ${detail}` : ''}`);
+    return;
+  }
+  const message = (result.stdout || '').trim();
+  if (message) console.log(message);
+}
+
+async function openWorkflowWindows(root, workflow, options, action) {
+  const terminal = options.terminal || process.env.FPASOTERM_BIN || 'fpasoterm';
+  const codex = options.codex || process.env.CODEX_BIN || 'codex';
+  const titlePrefix = `${path.basename(root)} ${workflow.branch}`;
+  if (action === 'start') {
+    terminalCommand(terminal, workflow.develop, `${titlePrefix} - Develop`, codexCommand(codex, workflow.develop, 'develop'), options.dryRun);
+    console.log(`Review is ready after a clean commit: fpasoterm-agent-workflow sync-review --project ${shellQuote(root)} --branch ${shellQuote(workflow.branch)}`);
+  } else if (action === 'review') {
+    terminalCommand(terminal, workflow.review, `${titlePrefix} - Review`, codexCommand(codex, workflow.review, 'review', workflow.base), options.dryRun);
+    if (options.test) terminalCommand(terminal, workflow.review, `${titlePrefix} - Test`, options.test, options.dryRun);
+    if (options.tile) await requestTerminalTile(terminal, options.dryRun);
+  } else if (action === 'resume') {
+    terminalCommand(terminal, workflow.develop, `${titlePrefix} - Develop (resumed)`, codexCommand(codex, workflow.develop, 'resume'), options.dryRun);
+  }
+}
+
+function findWorkflow(root, branch) {
+  const statePath = path.join(root, '.codex', stateFileName);
+  const state = readJson(statePath, null);
+  if (!state) fail(`No workflow state exists at ${statePath}. Run start first.`);
+  const workflow = state.workflows?.[workflowKey(branch)];
+  if (!workflow) fail(`No saved workflow for branch ${branch}. Run start first.`);
+  return workflow;
+}
+
+function init(root, options) {
+  const result = ensureWorkflowConfig(root, options);
+  console.log(`${result.changed ? 'updated' : 'kept'} ${result.filePath}`);
+  if (result.missing.length) console.log(`added missing settings: ${result.missing.join(', ')}`);
+  else console.log('all workflow settings already existed; no setting was replaced.');
+}
+
+async function start(root, options) {
+  const branch = requireBranch(options);
+  ensureWorkflowConfig(root, options);
+  if (!refExists(root, options.base)) fail(`Base ref does not resolve to a commit: ${options.base}`);
+  const paths = workflowPaths(root, branch);
+  const workflow = { branch, base: options.base, ...paths, createdAt: new Date().toISOString() };
+  if (!isWithin(path.dirname(root), paths.worktreeRoot)) fail('Internal workflow path escaped the project parent.');
+  if (!fs.existsSync(paths.worktreeRoot)) {
+    console.log(`mkdir -p ${paths.worktreeRoot}`);
+    if (!options.dryRun) fs.mkdirSync(paths.worktreeRoot, { recursive: true });
+  }
+  if (!fs.existsSync(paths.develop)) {
+    const args = localBranchExists(root, branch)
+      ? ['worktree', 'add', paths.develop, branch]
+      : ['worktree', 'add', '-b', branch, paths.develop, options.base];
+    runGit(root, args, options.dryRun);
+  } else {
+    verifyWorktree(paths.develop, root, 'Develop worktree');
+    const actualBranch = commandResult('git', ['symbolic-ref', '--short', '-q', 'HEAD'], paths.develop);
+    if (actualBranch !== branch) fail(`Develop worktree is on ${actualBranch || 'a detached HEAD'}, expected ${branch}.`);
+  }
+  if (!fs.existsSync(paths.review)) {
+    runGit(root, ['worktree', 'add', '--detach', paths.review, options.base], options.dryRun);
+  } else {
+    verifyWorktree(paths.review, root, 'Review worktree');
+  }
+  if (!options.dryRun) {
+    ensureGeneratedWorktreeConfig(root, paths.develop, false);
+    ensureGeneratedWorktreeConfig(root, paths.review, false);
+  }
+  updateWorkflowState(root, (state) => ({
+    ...state,
+    workflows: { ...(state.workflows || {}), [paths.key]: workflow },
+  }), options.dryRun);
+  console.log(`workflow ${paths.key}:`);
+  console.log(`  develop: ${paths.develop}`);
+  console.log(`  review:  ${paths.review}`);
+  if (options.launch) await openWorkflowWindows(root, workflow, options, 'start');
+}
+
+async function syncReview(root, options) {
+  const branch = requireBranch(options);
+  const workflow = findWorkflow(root, branch);
+  if (!refExists(root, workflow.base)) fail(`Saved base ref no longer resolves: ${workflow.base}`);
+  verifyWorktree(workflow.develop, root, 'Develop worktree');
+  verifyWorktree(workflow.review, root, 'Review worktree');
+  const dirty = commandResult('git', ['status', '--porcelain'], workflow.develop);
+  if (dirty) fail('Develop worktree has uncommitted changes. Commit or stash them before sync-review.');
+  runGit(workflow.review, ['checkout', '--detach', branch], options.dryRun);
+  if (!options.dryRun) ensureGeneratedWorktreeConfig(root, workflow.review, false);
+  if (options.launch) await openWorkflowWindows(root, workflow, options, 'review');
+}
+
+function status(root) {
+  const configPath = path.join(root, '.codex', 'config.toml');
+  const content = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
+  console.log(`project: ${root}`);
+  console.log(`config: ${fs.existsSync(configPath) ? configPath : 'missing'}`);
+  for (const key of ['sandbox_mode', 'approval_policy', 'approvals_reviewer']) {
+    const value = content.match(new RegExp(`^\\s*${key}\\s*=\\s*(.+)$`, 'm'))?.[1] || 'missing';
+    console.log(`${key}: ${value}`);
+  }
+  const state = readJson(path.join(root, '.codex', stateFileName), null);
+  if (!state?.workflows || Object.keys(state.workflows).length === 0) {
+    console.log('workflows: none');
+    return;
+  }
+  console.log('workflows:');
+  for (const workflow of Object.values(state.workflows)) {
+    console.log(`  ${workflow.branch} (base ${workflow.base})`);
+    console.log(`    develop: ${workflow.develop}`);
+    console.log(`    review:  ${workflow.review}`);
+  }
+}
+
+async function resume(root, options) {
+  const workflow = findWorkflow(root, requireBranch(options));
+  verifyWorktree(workflow.develop, root, 'Develop worktree');
+  if (options.launch) await openWorkflowWindows(root, workflow, options, 'resume');
+  else console.log(`would resume the latest Codex session from ${workflow.develop}`);
+}
+
+function restore(root, options) {
+  const statePath = path.join(root, '.codex', stateFileName);
+  const state = readJson(statePath, null);
+  if (!state?.config) fail(`No workflow-managed config state exists at ${statePath}.`);
+  if (!options.yes) fail('restore changes local configuration. Re-run with --yes after reviewing the backup path.');
+  const config = state.config;
+  if (config.backupPath) {
+    if (!fs.existsSync(config.backupPath)) fail(`Backup is missing: ${config.backupPath}`);
+    console.log(`restore ${config.path} from ${config.backupPath}`);
+    if (!options.dryRun) fs.copyFileSync(config.backupPath, config.path);
+  } else if (config.created) {
+    const current = fs.existsSync(config.path) ? fs.readFileSync(config.path, 'utf8') : '';
+    if (sha256(current) !== config.managedContentSha256) {
+      fail(`Refusing to remove changed generated config: ${config.path}`);
+    }
+    console.log(`remove generated ${config.path}`);
+    if (!options.dryRun) fs.rmSync(config.path);
+  }
+  if (!options.dryRun) fs.rmSync(statePath);
+}
+
+function isYes(answer) {
+  return ['y', 'yes'].includes(answer.trim().toLowerCase());
+}
+
+async function guided(options = {}) {
+  const terminal = readline.createInterface({ input: process.stdin, output: process.stdout });
+  let lastProject = options.project || process.cwd();
+  try {
+    console.log('\nFpasoterm Codex workflow helper / Codex workflow ヘルパー');
+    console.log('This opens separate Develop and Review windows. It never publishes packages.');
+    console.log('Develop と Review は別 window です。package の公開は行いません。\n');
+    while (true) {
+      console.log('1) Set up a project / プロジェクトを設定');
+      console.log('2) Start a development task / 開発を開始');
+      console.log('3) Review the latest committed work / commit 済みの変更を review');
+      console.log('4) Resume the last Codex task / 前回の Codex を再開');
+      console.log('5) Show workflow status / 状態を表示');
+      console.log('0) Exit / 終了');
+      const choice = (await terminal.question('Choose a number / 番号を選択: ')).trim();
+      if (choice === '0' || choice.toLowerCase() === 'q' || choice.toLowerCase() === 'quit') return;
+      if (!['1', '2', '3', '4', '5'].includes(choice)) {
+        console.log('Please enter 0 through 5. / 0 から 5 を入力してください。\n');
+        continue;
+      }
+      try {
+        const projectInput = (await terminal.question(`Project directory / project directory [${lastProject}]: `)).trim() || lastProject;
+        const root = projectRoot(projectInput);
+        lastProject = root;
+        if (choice === '1') {
+          const confirmed = await terminal.question(`Add safe Codex settings only to ${root}/.codex/config.toml? [y/N]: `);
+          if (isYes(confirmed)) init(root, { dryRun: false });
+          else console.log('Cancelled. / 中止しました。');
+        } else if (choice === '2') {
+          const branch = (await terminal.question('New or existing feature branch (example: feat/example): ')).trim();
+          const base = (await terminal.question('Base branch [main]: ')).trim() || 'main';
+          requireBranch({ branch });
+          const confirmed = await terminal.question(`Create Develop and Review worktrees for ${branch}? [y/N]: `);
+          if (isYes(confirmed)) await start(root, { branch, base, launch: true, tile: true, dryRun: false });
+          else console.log('Cancelled. / 中止しました。');
+        } else if (choice === '3') {
+          const branch = (await terminal.question('Feature branch to review: ')).trim();
+          const test = (await terminal.question('Optional test command (press Enter to skip): ')).trim();
+          requireBranch({ branch });
+          const confirmed = await terminal.question(`Review committed ${branch} changes now? [y/N]: `);
+          if (isYes(confirmed)) await syncReview(root, { branch, test: test || undefined, launch: true, tile: true, dryRun: false });
+          else console.log('Cancelled. / 中止しました。');
+        } else if (choice === '4') {
+          const branch = (await terminal.question('Feature branch to resume: ')).trim();
+          requireBranch({ branch });
+          const confirmed = await terminal.question(`Resume the latest Codex session for ${branch}? [y/N]: `);
+          if (isYes(confirmed)) await resume(root, { branch, launch: true, tile: true, dryRun: false });
+          else console.log('Cancelled. / 中止しました。');
+        } else {
+          status(root);
+        }
+      } catch (error) {
+        console.log(`\nCould not complete that action: ${error.message}\n`);
+      }
+      console.log('');
+    }
+  } finally {
+    terminal.close();
+  }
+}
+
+async function main(argv = process.argv.slice(2)) {
+  const { command, positional, options } = parseArgs(argv);
+  if (options.help || command === 'help') {
+    console.log(usage());
+    return;
+  }
+  if (!command) {
+    if (process.stdin.isTTY && process.stdout.isTTY) return guided(options);
+    console.log(`${usage()}\n\nInteractive beginner mode needs a terminal. Run: fpasoterm-agent-workflow guided`);
+    return;
+  }
+  if (positional.length) fail(`Unexpected argument: ${positional[0]}`);
+  if (command === 'guided') return guided(options);
+  const root = projectRoot(options.project);
+  if (command === 'init') return init(root, options);
+  if (command === 'status') return status(root);
+  if (command === 'start') return start(root, options);
+  if (command === 'sync-review') return syncReview(root, options);
+  if (command === 'resume') return resume(root, options);
+  if (command === 'restore') return restore(root, options);
+  fail(`Unknown command: ${command}`);
+}
+
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(`fpasoterm-agent-workflow: ${error.message}`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { guided, main, workflowKey, workflowPaths };

@@ -48,7 +48,7 @@ npm install -g fpasoterm
 プロジェクトアイコンは `extra/logo/fpasoterm.png` です。
 
 複数の fpasoterm を起動している場合、titlebar の window menu にある
-`Tile (^t)`、または `Ctrl+Shift+t` で格子状に配置できます。Windows と
+`Tile (^t)`、`Ctrl+Shift+t`、または `fpasoterm --tile` で格子状に配置できます。Windows と
 X11 では native placement を使用します。Wayland compositor が位置変更を
 拒否した場合は、diagnostics に要求位置と実際の位置を記録します。
 

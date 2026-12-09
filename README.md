@@ -246,6 +246,17 @@ See [Command Completion](docs/completion.en.md) for persistent installation and
 Windows PowerShell instructions. Reinstall persistent completion after an app
 update only when you want newly added CLI options to appear in Tab completion.
 
+### Independent Codex workflow windows
+
+For first-time Codex login, the first request, planning, resuming, and
+understanding approvals, see the workflow guide below.
+
+`fpasoterm-agent-workflow` creates separate OS windows and separate Git
+worktrees for a Codex development task and its review. It keeps publishing out
+of the workflow: releases continue through the reviewed release branch and CI
+process. Run it with no arguments for the numbered beginner helper. See [Codex workflow windows](docs/codex-workflow.en.md) for setup,
+resume, restore, and Herdr coexistence.
+
 List running fpasoterm windows without opening another window:
 
 ```sh
@@ -646,7 +657,7 @@ start fpasoterm from the icon even when it does not inherit the user's shell
 
 The GTK application id is disabled so multiple fpasoterm processes can run.
 When multiple fpasoterm windows are open, use `Tile (^t)` in the titlebar window
-menu, or press `Ctrl+Shift+t`,
+menu, press `Ctrl+Shift+t`, or run `fpasoterm --tile`,
 to arrange them into a grid on the current monitor. Windows and X11 support
 native placement. Wayland compositors may reject application-controlled
 positions; the terminal remains usable and the diagnostic panel reports the
@@ -715,6 +726,7 @@ Release workflow.
 - [Specification](docs/spec.en.md)
 - [Configuration](docs/config.en.md)
 - [Sync Folder](docs/sync.en.md)
+- [Codex workflow windows](docs/codex-workflow.en.md)
 - [Pull request review](docs/pr-review.en.md)
 - [Debugging guide](docs/debugging.en.md)
 - [Release checklist](docs/release-checklist.en.md)

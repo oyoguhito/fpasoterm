@@ -53,6 +53,7 @@ _fpasoterm() {
     '--completion-install=[install persistent completion]:shell:(bash zsh fish powershell)' \
     '--completion-uninstall=[remove persistent completion]:shell:(bash zsh fish powershell)' \
     '(-l --list)'{-l,--list}'[list running windows]' \
+    '--tile[arrange all running windows in a grid]' \
     '(-q --close)'{-q,--close}'[close a PID, exact title, or all]:target:(all)' \
     '--broadcast=[send text plus Enter to local windows]:text:' \
     '--broadcast-target=[limit Broadcast targets]:PID or title:' \

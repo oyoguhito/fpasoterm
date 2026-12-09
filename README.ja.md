@@ -6,7 +6,7 @@
 
 fpasoterm は Tauri、xterm.js、Rust PTY bridge を使った Terminal アプリです。ChromeOS Linux での日本語入力を重視しつつ、将来的に他 OS へ展開しやすい構成にしています。
 
-screen / tmux / byobu / zellij / herdr などの terminal multiplexer と併用する前提です。fpasoterm 自身では画面分割を行いませんが、titlebar の `Tile` button で複数 window を並べられます。
+screen / tmux / byobu / zellij / herdr などの terminal multiplexer と併用する前提です。fpasoterm 自身では画面分割を行いませんが、titlebar の `Tile` button または `fpasoterm --tile` で複数 window を並べられます。
 
 これは意図した責務境界です。pane / session管理、shell command、job control、multiplexer設定に加え、Vim、Emacs、Fresh、Helix などの TUI editor が提供する編集機能も、原則として再実装しません。これらの workflow は shell、multiplexer、TUI editor へ委ね、fpasoterm は terminal surface、OS integration、local customization hook を担当します。追加すると便利な挙動は、原則として本体を肥大化させず plugin として提供します。一方で、これらの multiplexer と TUI editor を問題なく利用できる互換性の維持・改善は優先します。
 
@@ -85,6 +85,13 @@ source <(fpasoterm --completion bash)
 ```
 
 永続的な導入とWindows PowerShellの手順は[コマンド補完](docs/completion.ja.md)を参照してください。アプリ更新後に新しいCLI optionをTab補完へ反映したい場合だけ、使用するshellに対して永続completionを再導入します。
+
+### Codex の独立 workflow window
+
+初めて Codex を使う場合の login、最初の依頼、計画、再開、承認の読み方も、下記の
+workflow guide にまとめています。
+
+`fpasoterm-agent-workflow` は Codex の開発用と review 用に、別々の OS window と Git worktree を作成します。引数なしで起動すると、初学者向けの番号選択メニューを開きます。公開処理はこの workflow に含めず、review 済みの release branch と CI の手順を維持します。設定、再開、復元、Herdr との併用は[Codex workflow window](docs/codex-workflow.ja.md)を参照してください。
 
 起動せずに version を確認:
 
