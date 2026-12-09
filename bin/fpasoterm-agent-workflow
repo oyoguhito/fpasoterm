@@ -286,7 +286,9 @@ function codexCommand(codex, cwd, action, base) {
   // Do not exec on Unix: returning to the shell keeps the terminal window
   // available after Codex exits and matches the Windows PowerShell behavior.
   const prefix = process.platform === 'win32' ? '& ' : '';
-  const pieces = [prefix + shellQuote(codex), '--cd', shellQuote(cwd), '--approve-for-me'];
+  // Keep the project's configured approval policy. The workflow must never
+  // silently elevate Codex or bypass a user's approval decision.
+  const pieces = [prefix + shellQuote(codex), '--cd', shellQuote(cwd)];
   if (action === 'review') pieces.push('review', '--base', shellQuote(base));
   if (action === 'resume') pieces.push('resume', '--last');
   return pieces.join(' ');

@@ -16,6 +16,61 @@ worktree. Publishing, tagging, and merge actions are intentionally absent.
 Use the repository's release branch, final review, and CI process for those
 operations.
 
+## First time using Codex
+
+fpasoterm is a terminal application that can run the Codex CLI; it is not an
+IDE with an embedded agent. Make the Codex CLI available on PATH and complete
+browser sign-in only if it is required. Neither fpasoterm nor this workflow
+stores or distributes OpenAI credentials.
+
+    codex --version
+    codex login
+
+For a first task, do not start several windows. Open one Develop window in the
+target project instead:
+
+    fpasoterm --cwd ~/src/fpasoterm --title Develop --command "codex"
+
+When Codex opens, use /status to confirm its working directory and permissions.
+Use /debug-config when you need to confirm that the project configuration is
+active. For the first request, ask Codex to explain the repository without
+making changes:
+
+    I am new to this repository.
+    Read AGENTS.md, the README, package.json, and the main directories.
+    Do not make changes. Briefly explain how to build, test, and release it.
+
+For a complex change, type /plan first and review the plan before asking Codex
+to implement it. State the goal, scope, constraints, and done condition in
+each request:
+
+    Goal: improve the Diagnostics panel
+    Scope: Diagnostics-related files only
+    Constraints: preserve existing configuration compatibility; do not push,
+    create a PR, or merge
+    Done when: run relevant tests and report the changes and results
+
+Afterward, read /diff and confirm the reported tests. Commit, push, PR, merge,
+and publish are actions to request explicitly. Beginners should use one Codex
+session per branch/worktree and finish it before opening another session
+against the same files.
+
+To continue the same conversation later, run the command from the same project
+directory:
+
+    cd ~/src/fpasoterm
+    codex resume --last
+
+--last selects the most recent conversation for the current directory. Use
+--all only when you intentionally want to include conversations from other
+projects.
+
+The init command adds approval_policy = "on-request" and
+approvals_reviewer = "auto_review" as safe defaults. auto_review evaluates
+approval requests; it does not grant unconditional permission to publish, tag,
+merge, or send data externally. Read each confirmation and approve only the
+operation you intend.
+
 ## Beginner interactive mode
 
 Run the command with no arguments from an interactive terminal:
@@ -114,7 +169,7 @@ fpasoterm-agent-workflow resume \
 ```
 
 It opens a new Develop window that runs `codex --cd <develop-worktree>
---approve-for-me resume --last`. `--last` therefore resumes in the same
+resume --last`. `--last` therefore resumes in the same
 project worktree instead of accidentally selecting a session from another
 project.
 

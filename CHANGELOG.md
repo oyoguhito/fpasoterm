@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.8.0
+
+- Added the fpasoterm-agent-workflow command, which opens isolated Develop,
+  Review, and optional Test windows with separate Git worktrees for a Codex
+  task.
+- Added beginner-oriented Japanese and English guidance for Codex login, safe
+  first requests, plans, approvals, review, and session resumption.
+- Kept the project's configured Codex approval policy in workflow commands:
+  publishing, tagging, merging, and approval bypasses remain outside the
+  workflow.
+
 ## 1.7.5
 
 - Preserved ANSI SGR foreground and background colors in terminal screenshot

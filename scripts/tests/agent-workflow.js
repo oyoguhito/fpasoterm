@@ -11,6 +11,12 @@ const launcher = path.join(root, 'bin', 'fpasoterm-agent-workflow');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fpasoterm-agent-workflow-'));
 const repository = path.join(temporary, 'project');
 
+assert.doesNotMatch(
+  fs.readFileSync(launcher, 'utf8'),
+  /--approve-for-me/,
+  'the workflow must retain the configured Codex approval policy',
+);
+
 function run(command, args, cwd = temporary) {
   const result = childProcess.spawnSync(command, args, { cwd, encoding: 'utf8' });
   assert.equal(result.status, 0, `${command} ${args.join(' ')}\n${result.stderr}`);

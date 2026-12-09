@@ -16,6 +16,54 @@ workflow は次の二つの Git worktree を使用します。
 この workflow に含めません。これらは repository の release branch、final review、CI の手順で
 実施してください。
 
+## Codex を初めて使う場合
+
+fpasoterm は agent を内蔵した IDE ではなく、Codex CLI を実行できる terminal
+application です。まず Codex CLI を PATH で使えるようにし、必要な場合だけ browser
+sign-in を完了します。fpasoterm やこの workflow が OpenAI の認証情報を保存・配布する
+ことはありません。
+
+    codex --version
+    codex login
+
+初回は複数 window を作らず、対象 project で Develop window を一つだけ開くと理解しやすく
+なります。
+
+    fpasoterm --cwd ~/src/fpasoterm --title Develop --command "codex"
+
+Codex が開いたら、最初に /status で working directory と permission を確認し、
+必要なら /debug-config で project config が有効か確認します。最初の依頼ではまだ変更を
+許可せず、repository の読み方を聞くのが安全です。
+
+    初めてこの repository を扱います。
+    AGENTS.md、README、package.json と主要 directory を読み、
+    変更せずに build、test、release の方法を短く説明してください。
+
+次に、複雑な変更は /plan を入力して計画を先に確認します。依頼には 目的、対象、
+制約、完了条件を含めます。
+
+    目的: Diagnostics panel を改善する
+    対象: Diagnostics 関連の file だけ
+    制約: 既存設定と互換性を維持する。push、PR、merge はしない
+    完了条件: 関連 test を実行し、変更内容と確認結果を報告する
+
+作業後は /diff で差分を読み、agent が報告した test 結果を確認します。commit、push、PR、
+merge、publish は明示して初めて依頼する操作です。初学者は一つの branch / worktree に
+同時に複数の Codex session を置かず、一つの作業を終えてから次の session を始めてください。
+
+終了後に同じ会話を再開する場合は、同じ project directory から実行します。
+
+    cd ~/src/fpasoterm
+    codex resume --last
+
+--last は current directory の最後の会話を選びます。別 project の会話まで含めたい時だけ
+--all を使ってください。
+
+workflow の init が追加する approval_policy = "on-request" と
+approvals_reviewer = "auto_review" は、approval request を安全に扱うための設定です。
+auto_review は agent に publish、tag、merge、外部送信を無条件で許可するものではありません。
+表示された確認内容を読み、意図した操作だけ承認してください。
+
 ## 初学者向けの対話モード
 
 interactive terminal で引数なしで command を実行します。
@@ -107,7 +155,7 @@ fpasoterm-agent-workflow resume \
   --branch feat/example
 ```
 
-新しい Develop window は `codex --cd <develop-worktree> --approve-for-me resume --last` を実行します。
+新しい Develop window は `codex --cd <develop-worktree> resume --last` を実行します。
 そのため `--last` が他 project の session を誤って選ぶことを防げます。
 
 `status` は local workflow config と記録済み worktree path を表示します。GUI window を開かずに
