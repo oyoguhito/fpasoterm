@@ -53,6 +53,13 @@ try {
   assert.equal(run('git', ['branch', '--show-current'], workflow.develop).trim(), 'feat/agent-workflow');
   assert.equal(run('git', ['status', '--porcelain'], workflow.develop), '', 'generated instructions do not dirty the develop worktree');
   assert.equal(run('git', ['status', '--porcelain'], workflow.review), '', 'generated instructions do not dirty the review worktree');
+  for (const worktree of [workflow.develop, workflow.review]) {
+    const rawExcludePath = run('git', ['rev-parse', '--git-path', 'info/exclude'], worktree).trim();
+    const excludePath = path.isAbsolute(rawExcludePath) ? rawExcludePath : path.resolve(worktree, rawExcludePath);
+    const excludes = fs.readFileSync(excludePath, 'utf8');
+    assert.match(excludes, /^\/\.codex\/$/m, 'generated Codex settings stay local to the worktree');
+    assert.match(excludes, /^\/AGENTS\.md$/m, 'generated worktree instructions stay local to the worktree');
+  }
 
   fs.writeFileSync(path.join(workflow.develop, 'feature.txt'), 'review me\n');
   run('git', ['add', 'feature.txt'], workflow.develop);

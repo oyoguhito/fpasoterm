@@ -266,8 +266,12 @@ function ensureGeneratedWorktreeConfig(sourceRoot, targetRoot, dryRun) {
       ? rawExcludePath
       : path.resolve(targetRoot, rawExcludePath);
     const existingExcludes = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
-    if (!existingExcludes.split(/\r?\n/).includes('/AGENTS.md')) {
-      writeFile(excludePath, `${existingExcludes}${existingExcludes.endsWith('\n') || !existingExcludes ? '' : '\n'}/AGENTS.md\n`, dryRun);
+    const generatedExcludes = ['/.codex/', '/AGENTS.md'];
+    const knownExcludes = existingExcludes.split(/\r?\n/);
+    const missingExcludes = generatedExcludes.filter((entry) => !knownExcludes.includes(entry));
+    if (missingExcludes.length > 0) {
+      const separator = existingExcludes.endsWith('\n') || !existingExcludes ? '' : '\n';
+      writeFile(excludePath, existingExcludes + separator + missingExcludes.join('\n') + '\n', dryRun);
     }
   }
 }
