@@ -16,6 +16,41 @@ worktree. Publishing, tagging, and merge actions are intentionally absent.
 Use the repository's release branch, final review, and CI process for those
 operations.
 
+## fpasoterm instance and worktree flow
+
+```mermaid
+flowchart TD
+  Source["Source project<br/>main or selected base"]
+  Start["1. start<br/>creates isolated worktrees"]
+  DevelopWT["Develop worktree<br/>feature branch"]
+  ReviewWT["Review worktree<br/>detached revision starting at base"]
+  DevelopWindow["Develop fpasoterm<br/>Codex edits here"]
+  Changes["Edit and run local tests"]
+  Commit["Clean feature commit"]
+  Sync["2. sync-review<br/>moves Review to the latest commit"]
+  ReviewWindow["Review fpasoterm<br/>codex review --base BASE"]
+  TestWindow["Optional Test fpasoterm<br/>runs the supplied command"]
+  Decision["Human reviews the result"]
+  Release["Release branch / final review / CI<br/>merge, tag, publish"]
+
+  Source --> Start
+  Start --> DevelopWT
+  Start --> ReviewWT
+  DevelopWT -->|--cwd| DevelopWindow
+  DevelopWindow --> Changes --> Commit --> Sync --> ReviewWT
+  ReviewWT -->|--cwd| ReviewWindow
+  ReviewWT -->|--cwd| TestWindow
+  DevelopWT -. resume --last .-> DevelopWindow
+  ReviewWindow --> Decision
+  TestWindow --> Decision
+  Decision -. explicitly outside the workflow .-> Release
+```
+
+Develop and Review never share a checkout. Codex can edit only the Develop
+worktree; Review and Test use only a clean, committed revision. The helper
+does not merge, tag, or publish: a person makes those decisions through the
+existing release process.
+
 ## First time using Codex
 
 fpasoterm is a terminal application that can run the Codex CLI; it is not an

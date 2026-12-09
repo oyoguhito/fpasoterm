@@ -16,6 +16,40 @@ workflow は次の二つの Git worktree を使用します。
 この workflow に含めません。これらは repository の release branch、final review、CI の手順で
 実施してください。
 
+## fpasoterm instance と worktree の関係
+
+```mermaid
+flowchart TD
+  Source["Source project<br/>main または指定 base"]
+  Start["1. start<br/>isolated worktree を作成"]
+  DevelopWT["Develop worktree<br/>feature branch"]
+  ReviewWT["Review worktree<br/>base から開始する detached revision"]
+  DevelopWindow["Develop fpasoterm<br/>Codex が編集する instance"]
+  Changes["編集・local test"]
+  Commit["clean な feature commit"]
+  Sync["2. sync-review<br/>Review を最新 commit へ移動"]
+  ReviewWindow["Review fpasoterm<br/>codex review --base BASE"]
+  TestWindow["任意の Test fpasoterm<br/>指定 command を実行"]
+  Decision["人が review 結果を判断"]
+  Release["release branch / final review / CI<br/>merge・tag・publish"]
+
+  Source --> Start
+  Start --> DevelopWT
+  Start --> ReviewWT
+  DevelopWT -->|--cwd| DevelopWindow
+  DevelopWindow --> Changes --> Commit --> Sync --> ReviewWT
+  ReviewWT -->|--cwd| ReviewWindow
+  ReviewWT -->|--cwd| TestWindow
+  DevelopWT -. resume --last .-> DevelopWindow
+  ReviewWindow --> Decision
+  TestWindow --> Decision
+  Decision -. workflow の外で明示実行 .-> Release
+```
+
+Develop と Review は同じ checkout を共有しません。Codex が書き換えるのは Develop
+worktree だけで、Review と Test は clean で commit 済みの revision だけを扱います。最後の
+merge、tag、publish は window や helper が実行せず、人が既存の release 手順で判断します。
+
 ## Codex を初めて使う場合
 
 fpasoterm は agent を内蔵した IDE ではなく、Codex CLI を実行できる terminal
