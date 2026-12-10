@@ -99,6 +99,12 @@ try {
   const workflow = Object.values(state.workflows).find((item) => item.branch === 'feat/agent-workflow');
   assert.ok(workflow, 'workflow state is saved');
   assert.equal(run('git', ['branch', '--show-current'], workflow.develop).trim(), 'feat/agent-workflow');
+  const { guidedDefaultProject } = require(launcher);
+  assert.equal(
+    guidedDefaultProject(workflow.develop),
+    repository,
+    'guided mode defaults to the source project when started from its generated Develop worktree',
+  );
   assert.equal(run('git', ['status', '--porcelain'], workflow.develop), '', 'generated instructions do not dirty the develop worktree');
   assert.equal(run('git', ['status', '--porcelain'], workflow.review), '', 'generated instructions do not dirty the review worktree');
   for (const worktree of [workflow.develop, workflow.review]) {

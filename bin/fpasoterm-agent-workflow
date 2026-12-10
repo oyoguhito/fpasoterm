@@ -39,7 +39,8 @@ Commands:
   restore       Restore the backed-up project config (requires --yes).
 
 Common options:
-  --project <path>       Git repository to configure (default: current directory).
+  --project <path>       Git repository to configure. Guided mode detects the source
+                         checkout when it is started from one of its generated worktrees.
   --branch <name>        Feature branch used by start, sync-review, or resume.
   --base <ref>           Comparison base for start and sync-review (default: main).
   --test <command>       Optional test command opened in its own window after review sync.
@@ -110,6 +111,46 @@ function commandResult(command, args, cwd) {
 function projectRoot(project) {
   const candidate = path.resolve(project || process.cwd());
   return path.resolve(commandResult('git', ['rev-parse', '--show-toplevel'], candidate));
+}
+
+function registeredWorktrees(root) {
+  const output = commandResult('git', ['worktree', 'list', '--porcelain'], root);
+  return output.split(/\r?\n/)
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => path.resolve(line.slice('worktree '.length)));
+}
+
+function workflowStateReferencesWorktree(root, worktree) {
+  const statePath = path.join(root, '.codex', stateFileName);
+  if (!fs.existsSync(statePath)) return false;
+  try {
+    const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    return Object.values(state?.workflows || {}).some((workflow) => (
+      path.resolve(workflow?.develop || '') === worktree
+      || path.resolve(workflow?.review || '') === worktree
+    ));
+  } catch {
+    // A corrupt state file is reported when the user chooses an action. It
+    // must not prevent the beginner menu itself from opening.
+    return false;
+  }
+}
+
+function guidedDefaultProject(directory = process.cwd()) {
+  let current;
+  try {
+    current = projectRoot(directory);
+  } catch {
+    return path.resolve(directory);
+  }
+  let worktrees;
+  try {
+    worktrees = registeredWorktrees(current);
+  } catch {
+    return current;
+  }
+  const source = worktrees.find((candidate) => workflowStateReferencesWorktree(candidate, current));
+  return source || current;
 }
 
 function sha256(value) {
@@ -553,7 +594,11 @@ function isYes(answer) {
 
 async function guided(options = {}) {
   const terminal = readline.createInterface({ input: process.stdin, output: process.stdout });
-  let lastProject = options.project || process.cwd();
+  // A generated Develop/Review worktree contains the helper under test, but
+  // the original checkout owns .codex/fpasoterm-agent-workflow.json. Prefer
+  // that source checkout so beginners can accept the displayed default.
+  // An explicit --project remains authoritative.
+  let lastProject = options.project ? path.resolve(options.project) : guidedDefaultProject();
   try {
     console.log('\nFpasoterm Codex workflow helper / Codex workflow ヘルパー');
     console.log('This opens separate Develop and Review windows. It never publishes packages.');
@@ -642,4 +687,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { guided, main, workflowKey, workflowPaths };
+module.exports = { guided, guidedDefaultProject, main, workflowKey, workflowPaths };

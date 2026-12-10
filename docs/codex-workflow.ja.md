@@ -229,6 +229,10 @@ cd ~/src/.fpasoterm-fpasoterm-worktrees/<workflow-id>/develop
 mise exec node@22 -- node bin/fpasoterm-agent-workflow guided --project ~/src/fpasoterm
 ```
 
+このケースでは `--project` を省略しても、guided menu は保存済み workflow を調べて source project を
+既定表示します。表示された project directory はそのまま Enter で確定できます。別の project を使う
+場合だけ path を入力するか、明示的に `--project <path>` を指定します。
+
 この区別により、未merge branchのhelperを試しても、保存済み workflow、Develop、Reviewの対応は
 source projectを基準として維持されます。source projectの`bin/`を実行するとmainのhelperが動くため、
 feature branchで追加したguided UIや修正を試す用途には使いません。

@@ -251,6 +251,11 @@ cd ~/src/.fpasoterm-fpasoterm-worktrees/<workflow-id>/develop
 mise exec node@22 -- node bin/fpasoterm-agent-workflow guided --project ~/src/fpasoterm
 ```
 
+In this case, omitting `--project` is also safe: the guided menu finds the
+saved workflow and displays the source project as its default. Press Enter to
+accept it. Enter another path, or pass `--project <path>`, only when using a
+different project.
+
 This lets an unmerged helper use the existing workflow-to-worktree mapping.
 Running `bin/` from the source project instead runs the helper from `main`, so
 it is not appropriate for trying a feature branch's guided UI or fixes.
