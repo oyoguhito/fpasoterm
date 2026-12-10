@@ -188,8 +188,16 @@ fpasoterm-agent-workflow sync-review \
 ```
 
 `sync-review` refuses to use a Develop worktree that has uncommitted changes.
-The review command is `codex review --base main`; it reports findings and does
-not edit the Review worktree.
+When no workflow exists yet, it creates the Develop and Review directories for
+the selected branch and base before synchronizing Review. The review command is
+`codex review --base main`; it reports findings and does not edit the Review
+worktree.
+
+`bin/fpasoterm-agent-workflow` is directly executable in a source checkout
+when Node 22 is on PATH. With Mise, run `mise exec node@22 --
+bin/fpasoterm-agent-workflow ...`. If an archive or an older checkout lost its
+executable permission, use `mise exec node@22 -- node
+bin/fpasoterm-agent-workflow ...` as a temporary workaround.
 
 After the Review window (and optional Test window) opens, the helper runs
 `fpasoterm --tile`. This lays out all currently running fpasoterm application

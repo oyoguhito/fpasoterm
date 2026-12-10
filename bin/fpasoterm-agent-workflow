@@ -387,12 +387,18 @@ async function openWorkflowWindows(root, workflow, options, action) {
   }
 }
 
+function savedWorkflow(root, branch) {
+  const statePath = path.join(root, '.codex', stateFileName);
+  const state = readJson(statePath, null);
+  return state?.workflows?.[workflowKey(branch)] || null;
+}
+
 function findWorkflow(root, branch) {
   const statePath = path.join(root, '.codex', stateFileName);
   const state = readJson(statePath, null);
-  if (!state) fail(`No workflow state exists at ${statePath}. Run start first.`);
-  const workflow = state.workflows?.[workflowKey(branch)];
-  if (!workflow) fail(`No saved workflow for branch ${branch}. Run start first.`);
+  if (!state) fail(`No workflow state exists at ${statePath}. Run start first, or use sync-review to create it automatically.`);
+  const workflow = savedWorkflow(root, branch);
+  if (!workflow) fail(`No saved workflow for branch ${branch}. Run start first, or use sync-review to create it automatically.`);
   return workflow;
 }
 
@@ -445,7 +451,16 @@ async function start(root, options) {
 
 async function syncReview(root, options) {
   const branch = requireBranch(options);
-  const workflow = findWorkflow(root, branch);
+  let workflow = savedWorkflow(root, branch);
+  if (!workflow) {
+    console.log(`No saved workflow for ${branch}; creating Develop and Review worktrees first.`);
+    // A direct sync-review is a useful first command for a committed branch.
+    // Bootstrap the same isolated worktrees as start, but wait to launch any
+    // windows until their Review revision is synchronized below.
+    await start(root, { ...options, launch: false, tile: false });
+    if (options.dryRun) return;
+    workflow = findWorkflow(root, branch);
+  }
   if (!refExists(root, workflow.base)) fail(`Saved base ref no longer resolves: ${workflow.base}`);
   verifyWorktree(workflow.develop, root, 'Develop worktree');
   verifyWorktree(workflow.review, root, 'Review worktree');

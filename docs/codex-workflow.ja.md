@@ -174,8 +174,14 @@ fpasoterm-agent-workflow sync-review \
   --test "npm test"
 ```
 
-`sync-review` は Develop worktree に uncommitted change がある場合には実行を拒否します。review
-command は `codex review --base main` であり、Review worktree を編集しません。
+`sync-review` は Develop worktree に uncommitted change がある場合には実行を拒否します。初回に
+まだ workflow が無い場合は、同じ branch と base で Develop / Review directory を自動作成してから
+Review を同期します。review command は `codex review --base main` であり、Review worktree を編集しません。
+
+source checkout から直接起動する場合も `bin/fpasoterm-agent-workflow` は実行可能です。ただし Node 22 を
+PATHに置く必要があります。Miseを使う環境では `mise exec node@22 -- bin/fpasoterm-agent-workflow ...` を使います。
+実行権限を失った archive や古いcheckoutでは、更新前の回避として
+`mise exec node@22 -- node bin/fpasoterm-agent-workflow ...` を使えます。
 
 Review window（および任意の Test window）を開いた後、helper は `fpasoterm --tile` を実行します。
 これは **Tile** menu command と同じ grid に、現在起動しているすべての fpasoterm application window を

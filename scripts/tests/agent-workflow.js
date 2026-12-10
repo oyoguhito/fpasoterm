@@ -16,6 +16,11 @@ assert.doesNotMatch(
   /--approve-for-me/,
   'the workflow must retain the configured Codex approval policy',
 );
+assert.notEqual(
+  fs.statSync(launcher).mode & 0o111,
+  0,
+  'the workflow launcher is directly executable as bin/fpasoterm-agent-workflow',
+);
 
 function run(command, args, cwd = temporary) {
   const result = childProcess.spawnSync(command, args, { cwd, encoding: 'utf8' });
@@ -67,9 +72,20 @@ try {
   assert.ok(backup, 'the original project config is backed up before it changes');
   assert.equal(fs.readFileSync(path.join(codexDirectory, backup), 'utf8'), originalConfig);
 
+  run(process.execPath, [launcher, 'sync-review', '--project', repository, '--branch', 'fix/auto-review', '--no-launch']);
+  const autoState = JSON.parse(fs.readFileSync(path.join(codexDirectory, 'fpasoterm-agent-workflow.json'), 'utf8'));
+  const autoWorkflow = Object.values(autoState.workflows).find((item) => item.branch === 'fix/auto-review');
+  assert.ok(autoWorkflow, 'sync-review creates its missing workflow state');
+  assert.equal(run('git', ['branch', '--show-current'], autoWorkflow.develop).trim(), 'fix/auto-review');
+  assert.equal(
+    run('git', ['rev-parse', 'HEAD'], autoWorkflow.review).trim(),
+    run('git', ['rev-parse', 'HEAD'], autoWorkflow.develop).trim(),
+    'sync-review creates and immediately synchronizes Review',
+  );
+
   run(process.execPath, [launcher, 'start', '--project', repository, '--branch', 'feat/agent-workflow', '--no-launch']);
   const state = JSON.parse(fs.readFileSync(path.join(codexDirectory, 'fpasoterm-agent-workflow.json'), 'utf8'));
-  const workflow = Object.values(state.workflows)[0];
+  const workflow = Object.values(state.workflows).find((item) => item.branch === 'feat/agent-workflow');
   assert.ok(workflow, 'workflow state is saved');
   assert.equal(run('git', ['branch', '--show-current'], workflow.develop).trim(), 'feat/agent-workflow');
   assert.equal(run('git', ['status', '--porcelain'], workflow.develop), '', 'generated instructions do not dirty the develop worktree');
