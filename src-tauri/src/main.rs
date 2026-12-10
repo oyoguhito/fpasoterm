@@ -1870,6 +1870,11 @@ fn main() {
 // used, so RDP bridge tasks cannot panic when rustls sees multiple providers.
 fn install_default_rustls_crypto_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
+        // Ring remains the deliberate provider for the RDP bridge: aws-lc-rs
+        // emits a macOS x64 compact-unwind linker warning in our supported
+        // toolchain. Rustls marks Ring as deprecated only because it lacks
+        // post-quantum algorithms; it remains the selected non-FIPS provider.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
 }
@@ -7449,6 +7454,14 @@ fn default_config_toml_for_terminal_defaults(
         &format!("fontSize = {font_size}"),
         1,
     );
+    // TOML otherwise serializes a whole f64 such as 1.0 as the integer `1`.
+    // Preserve the value's floating-point shape because lineHeight is a
+    // terminal rendering ratio, including for the default 1.0 value.
+    let line_height = if line_height.fract() == 0.0 {
+        format!("{line_height:.1}")
+    } else {
+        line_height.to_string()
+    };
     let text = text.replacen("lineHeight = 1", &format!("lineHeight = {line_height}"), 1);
     let font_family_line = format!(
         "fontFamily = {}",
@@ -7832,7 +7845,10 @@ impl TerminalOutputDecoder {
     // Converts PTY bytes to Unicode text for xterm.js.
     fn decode(&mut self, bytes: &[u8]) -> String {
         if let Some(decoder) = self.legacy_decoder.as_mut() {
-            let mut result = String::with_capacity(bytes.len());
+            // Shift_JIS and EUC-JP input can expand from two bytes to three
+            // UTF-8 bytes per character. Reserve for that worst case so the
+            // streaming decoder never returns only the prefix on one chunk.
+            let mut result = String::with_capacity(bytes.len().saturating_mul(3));
             // Keep replacement characters visible rather than silently changing bytes.
             // This tells the user that a different decoder may be needed.
             let (_, _, _had_errors) = decoder.decode_to_string(bytes, &mut result, false);
@@ -12111,7 +12127,8 @@ async fn connect_rdp_clean_path_target(
         .map_err(|_| "timed out sending RDP X.224 request".to_string())?
         .map_err(|error| format!("could not send RDP X.224 request: {error}"))?;
     let x224_response = read_rdp_x224_response(&mut stream).await?;
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .ok_or_else(|| "Rustls crypto provider was not initialized".to_string())?;
     let verifier = RdpCleanPathCertificateVerifier {
         supported: provider.signature_verification_algorithms,
     };
