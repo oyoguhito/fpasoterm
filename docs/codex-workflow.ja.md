@@ -136,9 +136,10 @@ fpasoterm-agent-workflow init --project ~/src/fpasoterm
 この command が作成または追記するのは対象 project の Git ignore 済み
 `.codex/config.toml` だけです。既存 key は置換せず、無い場合だけ
 `sandbox_mode = "workspace-write"`、`approval_policy = "on-request"`、
-`approvals_reviewer = "auto_review"` を追加します。既存 config を変更する場合は、同じ
-directory に timestamp 付き backup を作成します。project config は local 専用であり、Git に
-追加しません。
+`approvals_reviewer = "auto_review"` を追加します。TOML に `[section]` がある場合も、不足した
+設定は最初の table header より前の root に追加するため、既存 section の設定にはなりません。
+既存 config を変更する場合は、同じ directory に timestamp 付き backup を作成します。project config
+は local 専用であり、Git に追加しません。
 
 各 project は個別に設定します。
 
@@ -218,7 +219,8 @@ codex mcp list
 fpasoterm-agent-workflow restore --project ~/src/fpasoterm --yes
 ```
 
-workflow により作成された config は、生成時から内容が変わっていない場合だけ削除します。後から
-手作業で変更した config を削除することはありません。`restore` は worktree を削除しません。
+`restore` は workflow が作成・更新した config が setup 時の内容と完全に一致するときだけ実行します。
+後から手作業で変更されていれば config と workflow state を残して中止するため、backup と現在の内容を
+比較して必要な変更を取り込んでから再実行してください。`restore` は worktree を削除しません。
 worktree を削除する場合は、clean であることを確認してから通常の Git worktree command を使用して
 ください。

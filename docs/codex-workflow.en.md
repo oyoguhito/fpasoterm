@@ -146,9 +146,11 @@ fpasoterm-agent-workflow init --project ~/src/fpasoterm
 The command creates or extends only that project's ignored
 `.codex/config.toml`. Existing keys are not replaced. It adds a missing
 `sandbox_mode = "workspace-write"`, `approval_policy = "on-request"`, and
-`approvals_reviewer = "auto_review"`. When it changes an existing config, it
-writes a timestamped backup beside it. The project config is deliberately
-local; it is not added to Git.
+`approvals_reviewer = "auto_review"`. If TOML tables already exist, missing
+settings are placed in the root before the first table header, never inside an
+existing section. When it changes an existing config, it writes a timestamped
+backup beside it. The project config is deliberately local; it is not added to
+Git.
 
 Set up each local project independently:
 
@@ -236,8 +238,9 @@ Review the displayed backup path, then restore it explicitly:
 fpasoterm-agent-workflow restore --project ~/src/fpasoterm --yes
 ```
 
-For a config created by the workflow, restore removes it only when it still
-exactly matches the generated content. It refuses to discard later manual
-changes. `restore` does not delete worktrees; use Git's normal worktree
-inspection and removal commands after confirming that those worktrees are
-clean.
+`restore` runs only when the workflow-created or workflow-updated config still
+exactly matches the content written at setup. If it was edited later, it leaves
+both the config and workflow state untouched; compare the current file with its
+backup, reconcile the intended changes, and then run `restore` again. `restore`
+does not delete worktrees; use Git's normal worktree inspection and removal
+commands after confirming that those worktrees are clean.

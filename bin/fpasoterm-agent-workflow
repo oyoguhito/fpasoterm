@@ -143,8 +143,34 @@ function writeFile(filePath, content, dryRun) {
   fs.writeFileSync(filePath, content, 'utf8');
 }
 
-function settingPresent(content, key) {
-  return new RegExp(`^\\s*${key}\\s*=`, 'm').test(content);
+function firstTomlTableOffset(content) {
+  const match = /^[ \t]*\[\[?[^\]\r\n]+\]\]?[ \t]*(?:#.*)?$/m.exec(content);
+  return match ? match.index : content.length;
+}
+
+function rootSettingPresent(content, key) {
+  const root = content.slice(0, firstTomlTableOffset(content));
+  return new RegExp('^\\s*' + key + '\\s*=', 'm').test(root);
+}
+
+function workflowSettingLine(key) {
+  return workflowConfigLines.split('\n').find((line) => line.startsWith(key + ' ='));
+}
+
+function addMissingRootWorkflowSettings(content, missing) {
+  const offset = firstTomlTableOffset(content);
+  let root = content.slice(0, offset);
+  const tables = content.slice(offset);
+  if (root && !root.endsWith('\n')) root += '\n';
+  if (root && !root.endsWith('\n\n')) root += '\n';
+  const addition = '# Added by fpasoterm-agent-workflow; existing settings were preserved.\n'
+    + missing.map(workflowSettingLine).join('\n') + '\n';
+  return root + addition + tables;
+}
+
+function configChangedSinceWorkflow(config, content) {
+  return Boolean(config?.managedContentSha256)
+    && sha256(content) !== config.managedContentSha256;
 }
 
 function updateWorkflowState(root, update, dryRun) {
@@ -158,19 +184,26 @@ function updateWorkflowState(root, update, dryRun) {
 function ensureWorkflowConfig(root, { dryRun = false } = {}) {
   const codexDir = path.join(root, '.codex');
   const filePath = path.join(codexDir, 'config.toml');
+  const statePath = path.join(codexDir, stateFileName);
+  const previousState = readJson(statePath, { version: 1, workflows: {} });
+  const previousConfig = previousState.config;
   const existed = fs.existsSync(filePath);
   const original = existed ? fs.readFileSync(filePath, 'utf8') : '';
   const missing = ['sandbox_mode', 'approval_policy', 'approvals_reviewer']
-    .filter((key) => !settingPresent(original, key));
+    .filter((key) => !rootSettingPresent(original, key));
+  const manuallyChanged = existed && configChangedSinceWorkflow(previousConfig, original);
+  if (manuallyChanged && missing.length > 0) {
+    fail('Codex config was manually changed after workflow setup. Refusing to add settings; reconcile the config manually so restore can keep your changes safe.');
+  }
   let content = original;
   if (!existed) {
     content = workflowConfigLines;
   } else if (missing.length > 0) {
-    content = `${original.endsWith('\n') ? original : `${original}\n`}\n# Added by fpasoterm-agent-workflow; existing settings were preserved.\n${missing.map((key) => workflowConfigLines.split('\n').find((line) => line.startsWith(`${key} =`))).join('\n')}\n`;
+    content = addMissingRootWorkflowSettings(original, missing);
   }
-  let backupPath = null;
+  let backupPath = previousConfig?.backupPath || null;
   if (content !== original) {
-    if (existed) {
+    if (existed && !backupPath) {
       backupPath = path.join(codexDir, `config.toml.before-fpasoterm-agent-workflow-${timestamp()}.bak`);
       writeFile(backupPath, original, dryRun);
     }
@@ -181,9 +214,11 @@ function ensureWorkflowConfig(root, { dryRun = false } = {}) {
     version: 1,
     config: {
       path: filePath,
-      created: content !== original ? !existed : Boolean(current.config?.created),
+      created: Boolean(current.config?.created) || (!existed && content !== original),
       backupPath: backupPath || current.config?.backupPath || null,
-      managedContentSha256: sha256(content),
+      managedContentSha256: manuallyChanged
+        ? current.config.managedContentSha256
+        : sha256(content),
       updatedAt: new Date().toISOString(),
     },
     workflows: current.workflows || {},
@@ -456,15 +491,15 @@ function restore(root, options) {
   if (!state?.config) fail(`No workflow-managed config state exists at ${statePath}.`);
   if (!options.yes) fail('restore changes local configuration. Re-run with --yes after reviewing the backup path.');
   const config = state.config;
+  const current = fs.existsSync(config.path) ? fs.readFileSync(config.path, 'utf8') : '';
+  if (!config.managedContentSha256 || sha256(current) !== config.managedContentSha256) {
+    fail(`Codex config was modified after workflow setup. Refusing to restore it; the config and workflow state were left unchanged. Compare it with the backup before restoring: ${config.backupPath || '(workflow-created config)'}`);
+  }
   if (config.backupPath) {
     if (!fs.existsSync(config.backupPath)) fail(`Backup is missing: ${config.backupPath}`);
     console.log(`restore ${config.path} from ${config.backupPath}`);
     if (!options.dryRun) fs.copyFileSync(config.backupPath, config.path);
   } else if (config.created) {
-    const current = fs.existsSync(config.path) ? fs.readFileSync(config.path, 'utf8') : '';
-    if (sha256(current) !== config.managedContentSha256) {
-      fail(`Refusing to remove changed generated config: ${config.path}`);
-    }
     console.log(`remove generated ${config.path}`);
     if (!options.dryRun) fs.rmSync(config.path);
   }

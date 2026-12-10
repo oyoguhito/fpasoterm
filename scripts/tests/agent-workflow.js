@@ -23,6 +23,16 @@ function run(command, args, cwd = temporary) {
   return result.stdout;
 }
 
+function runFailure(command, args, cwd = temporary) {
+  const result = childProcess.spawnSync(command, args, { cwd, encoding: 'utf8' });
+  assert.notEqual(result.status, 0, `${command} ${args.join(' ')} unexpectedly succeeded`);
+  return {
+    output: `${result.stdout || ''}${result.stderr || ''}`,
+    status: result.status,
+    signal: result.signal,
+  };
+}
+
 try {
   run('git', ['init', '--initial-branch=main', repository]);
   run('git', ['config', 'user.name', 'fpasoterm test'], repository);
@@ -33,15 +43,26 @@ try {
 
   const codexDirectory = path.join(repository, '.codex');
   fs.mkdirSync(codexDirectory);
-  const originalConfig = 'model = "test-model"\n';
+  const originalConfig = [
+    '# existing project configuration',
+    '',
+    '[model]',
+    'name = "test-model"',
+    '',
+  ].join('\n');
   fs.writeFileSync(path.join(codexDirectory, 'config.toml'), originalConfig);
 
   run(process.execPath, [launcher, 'init', '--project', repository]);
   const configured = fs.readFileSync(path.join(codexDirectory, 'config.toml'), 'utf8');
-  assert.match(configured, /^model = "test-model"$/m);
+  assert.match(configured, /^\[model\]$/m);
+  assert.match(configured, /^name = "test-model"$/m);
   assert.match(configured, /^sandbox_mode = "workspace-write"$/m);
   assert.match(configured, /^approval_policy = "on-request"$/m);
   assert.match(configured, /^approvals_reviewer = "auto_review"$/m);
+  assert.ok(
+    configured.indexOf('sandbox_mode = "workspace-write"') < configured.indexOf('[model]'),
+    'workflow settings are added to the TOML root, before the first table',
+  );
   const backup = fs.readdirSync(codexDirectory).find((name) => name.startsWith('config.toml.before-fpasoterm-agent-workflow-'));
   assert.ok(backup, 'the original project config is backed up before it changes');
   assert.equal(fs.readFileSync(path.join(codexDirectory, backup), 'utf8'), originalConfig);
@@ -68,6 +89,16 @@ try {
   assert.equal(run('git', ['rev-parse', 'HEAD'], workflow.review).trim(), run('git', ['rev-parse', 'HEAD'], workflow.develop).trim());
 
   run(process.execPath, [launcher, 'resume', '--project', repository, '--branch', 'feat/agent-workflow', '--no-launch']);
+
+  const manualConfig = `${configured}# manual edit after workflow setup\n`;
+  fs.writeFileSync(path.join(codexDirectory, 'config.toml'), manualConfig);
+  run(process.execPath, [launcher, 'init', '--project', repository]);
+  assert.equal(fs.readFileSync(path.join(codexDirectory, 'config.toml'), 'utf8'), manualConfig);
+  const restoreFailure = runFailure(process.execPath, [launcher, 'restore', '--project', repository, '--yes']);
+  assert.equal(restoreFailure.status, 1, `restore failed unexpectedly: ${restoreFailure.signal || restoreFailure.output}`);
+  assert.equal(fs.readFileSync(path.join(codexDirectory, 'config.toml'), 'utf8'), manualConfig);
+  assert.equal(fs.existsSync(path.join(codexDirectory, 'fpasoterm-agent-workflow.json')), true);
+  fs.writeFileSync(path.join(codexDirectory, 'config.toml'), configured);
 
   run(process.execPath, [launcher, 'restore', '--project', repository, '--yes']);
   assert.equal(fs.readFileSync(path.join(codexDirectory, 'config.toml'), 'utf8'), originalConfig);
