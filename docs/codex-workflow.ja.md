@@ -208,6 +208,31 @@ fpasoterm-agent-workflow resume \
 worktree 作成・同期だけを行う場合は `--no-launch`、変更せず command を確認する場合は `--dry-run`
 を追加します。
 
+## 未 merge の workflow helper を試す場合
+
+`fpasoterm-agent-workflow` 自体を修正した branch を試す時は、**実行する helper** と
+**workflow state を管理する project** を分けます。source project は通常の
+`~/src/fpasoterm`（mainでもよい）であり、`.codex/fpasoterm-agent-workflow.json` を保持します。
+一方、今回試したい helper は feature branch の Develop worktree にあります。
+
+まず source project から保存済みの Develop path を確認します。
+
+```sh
+mise exec node@22 -- node bin/fpasoterm-agent-workflow status --project ~/src/fpasoterm
+```
+
+表示された `develop:` directory へ移動し、その branch の helper を実行します。ただし
+`--project` は source project のまま指定します。
+
+```sh
+cd ~/src/.fpasoterm-fpasoterm-worktrees/<workflow-id>/develop
+mise exec node@22 -- node bin/fpasoterm-agent-workflow guided --project ~/src/fpasoterm
+```
+
+この区別により、未merge branchのhelperを試しても、保存済み workflow、Develop、Reviewの対応は
+source projectを基準として維持されます。source projectの`bin/`を実行するとmainのhelperが動くため、
+feature branchで追加したguided UIや修正を試す用途には使いません。
+
 ## Herdr と MCP
 
 この workflow は OS window を使うため、Herdr pane の split や input 送信を行いません。既存の

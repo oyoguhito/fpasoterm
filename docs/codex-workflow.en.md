@@ -229,6 +229,32 @@ recorded worktree paths. Add `--no-launch` to create or synchronize worktrees
 without opening GUI windows, or `--dry-run` to inspect a command without
 changing files.
 
+## Testing an unmerged workflow helper
+
+When testing a branch that changes `fpasoterm-agent-workflow` itself, separate
+the **helper being executed** from the **project that owns workflow state**.
+The source project, usually `~/src/fpasoterm` (which can remain on `main`),
+holds `.codex/fpasoterm-agent-workflow.json`. The helper under test lives in
+the feature branch's Develop worktree.
+
+First, ask the source project for its saved Develop path:
+
+```sh
+mise exec node@22 -- node bin/fpasoterm-agent-workflow status --project ~/src/fpasoterm
+```
+
+Change into the reported `develop:` directory and execute the helper from that
+branch, while keeping `--project` pointed at the source project:
+
+```sh
+cd ~/src/.fpasoterm-fpasoterm-worktrees/<workflow-id>/develop
+mise exec node@22 -- node bin/fpasoterm-agent-workflow guided --project ~/src/fpasoterm
+```
+
+This lets an unmerged helper use the existing workflow-to-worktree mapping.
+Running `bin/` from the source project instead runs the helper from `main`, so
+it is not appropriate for trying a feature branch's guided UI or fixes.
+
 ## Herdr and MCP
 
 This workflow deliberately uses OS windows, so it neither splits nor sends
