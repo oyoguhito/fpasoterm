@@ -178,7 +178,8 @@ fpasoterm-agent-workflow start \
 
 Work in the **Develop** window and commit the checkpoint you want reviewed.
 Then sync and review it, optionally starting the project test command in a
-third independent window:
+third independent window. Guided choices **3** (review) and **4** (resume)
+list saved workflows by number, so you do not need to retype a branch name:
 
 ```sh
 fpasoterm-agent-workflow sync-review \
@@ -204,6 +205,11 @@ After the Review window (and optional Test window) opens, the helper runs
 windows in the same grid used by the **Tile** menu command; with Develop,
 Review, and Test it is a 2-by-2 grid with one empty cell. Use `--no-tile` when
 you want to keep your existing window placement.
+
+When the optional test command is empty, a review opens only the current
+terminal and a new Review window. Supplying a test command also opens a Test
+window, making three windows. The Develop window is opened by the initial
+`start`; `sync-review` does not open another Develop window.
 
 To reopen the most recent interactive Codex session for this workflow:
 

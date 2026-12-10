@@ -10,11 +10,22 @@ const root = path.resolve(__dirname, '..', '..');
 const launcher = path.join(root, 'bin', 'fpasoterm-agent-workflow');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fpasoterm-agent-workflow-'));
 const repository = path.join(temporary, 'project');
+const launcherSource = fs.readFileSync(launcher, 'utf8');
 
 assert.doesNotMatch(
-  fs.readFileSync(launcher, 'utf8'),
+  launcherSource,
   /--approve-for-me/,
   'the workflow must retain the configured Codex approval policy',
+);
+assert.match(
+  launcherSource,
+  /Saved workflows \/ 保存済み workflow:/,
+  'guided review and resume list saved workflows before requesting a branch',
+);
+assert.match(
+  launcherSource,
+  /number or exact name/,
+  'guided review and resume accept a saved workflow number',
 );
 assert.notEqual(
   fs.statSync(launcher).mode & 0o111,

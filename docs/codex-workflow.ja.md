@@ -165,7 +165,8 @@ fpasoterm-agent-workflow start \
 ```
 
 **Develop** window で作業して、review する checkpoint を commit します。その後、review を同期し、
-必要であれば三つ目の独立 window で test command を実行します。
+必要であれば三つ目の独立 window で test command を実行します。guided mode の **3**（review）と
+**4**（resume）は、保存済み workflow を番号付きで表示するため、branch 名を再入力する必要はありません。
 
 ```sh
 fpasoterm-agent-workflow sync-review \
@@ -187,6 +188,10 @@ Review window（および任意の Test window）を開いた後、helper は `f
 これは **Tile** menu command と同じ grid に、現在起動しているすべての fpasoterm application window を
 配置します。Develop、Review、Test の三つでは 2 行 2 列（1 枠は空き）の配置になります。既存の window
 位置を維持する場合は `--no-tile` を指定してください。
+
+Test command を空のままにした review は、現在の terminal と新しい Review window の二つだけを開きます。
+Test command を指定すると Test window も開くため、三つになります。Develop window は最初の `start` が開く
+windowであり、`sync-review`が新たに開くものではありません。
 
 この workflow で最後に使用した interactive Codex session を再開するには次を実行します。
 

@@ -393,6 +393,32 @@ function savedWorkflow(root, branch) {
   return state?.workflows?.[workflowKey(branch)] || null;
 }
 
+function savedWorkflows(root) {
+  const state = readJson(path.join(root, '.codex', stateFileName), null);
+  return Object.values(state?.workflows || {})
+    .filter((workflow) => typeof workflow?.branch === 'string' && workflow.branch)
+    .sort((left, right) => left.branch.localeCompare(right.branch));
+}
+
+async function promptSavedWorkflowBranch(terminal, root, action) {
+  const workflows = savedWorkflows(root);
+  if (workflows.length === 0) {
+    fail(`No saved workflows for ${root}. Choose 2 to create one before ${action}.`);
+  }
+  console.log('Saved workflows / 保存済み workflow:');
+  workflows.forEach((workflow, index) => {
+    console.log(`  ${index + 1}) ${workflow.branch} (base ${workflow.base || 'main'})`);
+  });
+  const answer = (await terminal.question(`Feature branch to ${action} (number or exact name): `)).trim();
+  const choice = Number.parseInt(answer, 10);
+  if (/^\d+$/.test(answer) && choice >= 1 && choice <= workflows.length) {
+    return workflows[choice - 1].branch;
+  }
+  const matched = workflows.find((workflow) => workflow.branch === answer);
+  if (matched) return matched.branch;
+  fail(`No saved workflow named ${answer || '(empty)'}. Choose one of the listed numbers, or choose 2 to create a new workflow.`);
+}
+
 function findWorkflow(root, branch) {
   const statePath = path.join(root, '.codex', stateFileName);
   const state = readJson(statePath, null);
@@ -561,14 +587,14 @@ async function guided(options = {}) {
           if (isYes(confirmed)) await start(root, { branch, base, launch: true, tile: true, dryRun: false });
           else console.log('Cancelled. / 中止しました。');
         } else if (choice === '3') {
-          const branch = (await terminal.question('Feature branch to review: ')).trim();
+          const branch = await promptSavedWorkflowBranch(terminal, root, 'review');
           const test = (await terminal.question('Optional test command (press Enter to skip): ')).trim();
           requireBranch({ branch });
           const confirmed = await terminal.question(`Review committed ${branch} changes now? [y/N]: `);
           if (isYes(confirmed)) await syncReview(root, { branch, test: test || undefined, launch: true, tile: true, dryRun: false });
           else console.log('Cancelled. / 中止しました。');
         } else if (choice === '4') {
-          const branch = (await terminal.question('Feature branch to resume: ')).trim();
+          const branch = await promptSavedWorkflowBranch(terminal, root, 'resume');
           requireBranch({ branch });
           const confirmed = await terminal.question(`Resume the latest Codex session for ${branch}? [y/N]: `);
           if (isYes(confirmed)) await resume(root, { branch, launch: true, tile: true, dryRun: false });
