@@ -46,8 +46,19 @@ body {
   -webkit-app-region: drag;
 }
 
-#window-title {
+#window-title-group {
   flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  app-region: drag;
+  -webkit-app-region: drag;
+}
+
+#window-title {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -55,6 +66,25 @@ body {
   pointer-events: none;
   app-region: drag;
   -webkit-app-region: drag;
+}
+
+/* A CSS-only activity mark: it remains legible without a symbol font. */
+#terminal-activity-status {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: 50%;
+  background: #f5c542;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.18);
+}
+
+#terminal-activity-status[data-kind="codex"] {
+  background: #51d6bb;
+}
+
+#terminal-activity-status[hidden] {
+  display: none;
 }
 
 #ime-status {

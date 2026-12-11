@@ -63,6 +63,16 @@ window（必要なら Test window）が開きます。`auto_review` は対象と
 行い、commit監視、window作成、review開始を自動実行する機能ではありません。headless/remote agent も割り当てられた
 worktreeで作業できますが、そのGUIが手元のdesktopに表示されることは前提にできません。
 
+## titlebar の動作中マーク
+
+workflow window で terminal job が動作中の場合、fpasoterm は title の直後に小さな丸印を表示します。
+緑は Codex、黄はそれ以外の command が動作中であることを示します。shell の prompt に戻ると消えます。
+丸印は icon 文字ではなく CSS で描画するため、追加 font には依存しません。
+
+Linux と macOS では PTY の foreground process group を確認します。ConPTY から foreground
+process group を取得できない Windows では terminal shell の descendant を確認します。renderer に渡すのは
+動作中かどうかと Codex/それ以外の区分だけで、command 名、引数、path、PID は表示も log 記録もしません。
+
 ## Codex を初めて使う場合
 
 fpasoterm は agent を内蔵した IDE ではなく、Codex CLI を実行できる terminal

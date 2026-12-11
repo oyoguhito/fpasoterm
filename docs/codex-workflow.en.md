@@ -68,6 +68,20 @@ approval requests; it does not watch commits, create windows, or start a
 review automatically. A headless/remote agent can still work in its assigned
 worktree, but its GUI cannot be assumed to be visible on your desktop.
 
+## Titlebar activity mark
+
+While a workflow window has an active terminal job, fpasoterm shows a small
+round mark immediately after its title. Green means the active job is Codex;
+yellow means another command is running. It disappears when the shell is back
+at its prompt. The mark uses CSS rather than an icon character, so it does not
+depend on an extra font.
+
+On Linux and macOS this follows the PTY foreground process group. On Windows,
+where the foreground process group is not exposed by ConPTY, it follows a
+descendant of the terminal shell. Only the two-state result and the Codex/non-
+Codex category reach the renderer: command names, arguments, paths, and PIDs
+are not displayed or logged.
+
 ## First time using Codex
 
 fpasoterm is a terminal application that can run the Codex CLI; it is not an

@@ -984,6 +984,31 @@ struct TerminalExit {
     exit_code: Option<i32>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+// Minimal activity state for the titlebar. Process names and command lines are
+// intentionally not exposed to the renderer or diagnostics.
+struct TerminalActivityStatus {
+    active: bool,
+    kind: String,
+}
+
+impl TerminalActivityStatus {
+    fn idle() -> Self {
+        Self {
+            active: false,
+            kind: "idle".to_string(),
+        }
+    }
+
+    fn running(kind: &str) -> Self {
+        Self {
+            active: true,
+            kind: kind.to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 // Optional window bounds requested by the renderer.
@@ -1799,6 +1824,7 @@ fn main() {
             terminal_start,
             terminal_write,
             terminal_kill,
+            terminal_activity_status,
             terminal_broadcast,
             terminal_broadcast_targets,
             terminal_resize,
@@ -8569,6 +8595,86 @@ fn terminal_write(state: State<AppState>, data: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+// Reports only whether the terminal is busy. It never returns a command line,
+// working directory, process ID, or other process metadata to the renderer.
+fn terminal_activity_status(state: State<AppState>) -> Result<TerminalActivityStatus, String> {
+    let terminal = state.terminal.lock().map_err(|error| error.to_string())?;
+    let Some(session) = terminal.as_ref() else {
+        return Ok(TerminalActivityStatus::idle());
+    };
+
+    #[cfg(unix)]
+    {
+        let Some(foreground_group) = session.master.process_group_leader() else {
+            return Ok(TerminalActivityStatus::idle());
+        };
+        if session.shell_pid == Some(foreground_group as u32) {
+            return Ok(TerminalActivityStatus::idle());
+        }
+        return Ok(TerminalActivityStatus::running(
+            if foreground_process_is_codex(foreground_group) {
+                "codex"
+            } else {
+                "command"
+            },
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let shell_pid = match session.shell_pid {
+            Some(pid) => pid,
+            None => return Ok(TerminalActivityStatus::idle()),
+        };
+        drop(terminal);
+        let descendants = windows_shell_descendants(shell_pid)?;
+        if descendants.is_empty() {
+            return Ok(TerminalActivityStatus::idle());
+        }
+        return Ok(TerminalActivityStatus::running(
+            if descendants
+                .iter()
+                .any(|(_, executable)| is_codex_process_name(executable))
+            {
+                "codex"
+            } else {
+                "command"
+            },
+        ));
+    }
+
+    #[cfg(all(not(unix), not(target_os = "windows")))]
+    {
+        let _ = session;
+        Ok(TerminalActivityStatus::idle())
+    }
+}
+
+fn is_codex_process_name(process_name: &str) -> bool {
+    let executable = process_name
+        .trim()
+        .rsplit(|character| character == '/' || character == '\\')
+        .next()
+        .unwrap_or_default();
+    executable
+        .strip_suffix(".exe")
+        .unwrap_or(executable)
+        .eq_ignore_ascii_case("codex")
+}
+
+#[cfg(target_os = "linux")]
+fn foreground_process_is_codex(process_group_leader: i32) -> bool {
+    fs::read_to_string(format!("/proc/{process_group_leader}/comm"))
+        .map(|name| is_codex_process_name(&name))
+        .unwrap_or(false)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn foreground_process_is_codex(_process_group_leader: i32) -> bool {
+    false
+}
+
+#[tauri::command]
 // Reports the environment that fpasoterm provides to its PTY and documents the
 // renderer-mediated terminal capabilities exposed by the diagnostics panel.
 fn terminal_capabilities() -> serde_json::Value {
@@ -8663,8 +8769,10 @@ fn restore_terminal_after_kill(_session: &TerminalSession) -> Result<(), String>
 }
 
 #[cfg(target_os = "windows")]
-// Terminates all descendants of the terminal shell while leaving the shell alive.
-fn kill_windows_shell_descendants(shell_pid: u32) -> Result<(), String> {
+// Lists descendants of the terminal shell without exposing their names outside
+// the native process. The caller chooses whether to terminate them or only use
+// their presence for the titlebar activity indicator.
+fn windows_shell_descendants(shell_pid: u32) -> Result<Vec<(u32, String)>, String> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error().to_string());
@@ -8678,7 +8786,16 @@ fn kill_windows_shell_descendants(shell_pid: u32) -> Result<(), String> {
     unsafe {
         if Process32FirstW(snapshot, &mut entry) != 0 {
             loop {
-                parent_pairs.push((entry.th32ParentProcessID, entry.th32ProcessID));
+                let executable_length = entry
+                    .szExeFile
+                    .iter()
+                    .position(|character| *character == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                parent_pairs.push((
+                    entry.th32ParentProcessID,
+                    entry.th32ProcessID,
+                    String::from_utf16_lossy(&entry.szExeFile[..executable_length]),
+                ));
                 entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
                 if Process32NextW(snapshot, &mut entry) == 0 {
                     break;
@@ -8692,9 +8809,9 @@ fn kill_windows_shell_descendants(shell_pid: u32) -> Result<(), String> {
     let mut known = HashSet::from([shell_pid]);
     loop {
         let mut found = false;
-        for (parent_pid, process_pid) in &parent_pairs {
+        for (parent_pid, process_pid, executable) in &parent_pairs {
             if known.contains(parent_pid) && known.insert(*process_pid) {
-                descendants.push(*process_pid);
+                descendants.push((*process_pid, executable.clone()));
                 found = true;
             }
         }
@@ -8702,12 +8819,19 @@ fn kill_windows_shell_descendants(shell_pid: u32) -> Result<(), String> {
             break;
         }
     }
+    Ok(descendants)
+}
+
+#[cfg(target_os = "windows")]
+// Terminates all descendants of the terminal shell while leaving the shell alive.
+fn kill_windows_shell_descendants(shell_pid: u32) -> Result<(), String> {
+    let descendants = windows_shell_descendants(shell_pid)?;
     if descendants.is_empty() {
         return Err("no command process is running under the terminal shell".to_string());
     }
 
     let mut terminated = 0;
-    for process_pid in descendants.iter().rev() {
+    for (process_pid, _) in descendants.iter().rev() {
         unsafe {
             let process = OpenProcess(
                 PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -13278,6 +13402,15 @@ fn window_set_bounds(app: AppHandle, bounds: WindowBoundsRequest) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifies_codex_process_names_without_returning_them_to_the_renderer() {
+        assert!(is_codex_process_name("codex"));
+        assert!(is_codex_process_name("/usr/local/bin/codex"));
+        assert!(is_codex_process_name("C:\\Program Files\\Codex\\codex.exe"));
+        assert!(!is_codex_process_name("bash"));
+        assert!(!is_codex_process_name("codex-helper"));
+    }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]

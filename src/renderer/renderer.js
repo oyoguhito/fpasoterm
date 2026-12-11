@@ -124,6 +124,7 @@ const terminalUrlCopyButton = document.getElementById('terminal-url-copy');
 const terminalUrlOpenButton = document.getElementById('terminal-url-open');
 const terminalUrlCancelButton = document.getElementById('terminal-url-cancel');
 const windowTitleElement = document.getElementById('window-title');
+const terminalActivityStatusElement = document.getElementById('terminal-activity-status');
 const terminalMirrorElement = document.getElementById('terminal-mirror');
 const terminalMirrorTextElement = document.getElementById('terminal-mirror-text');
 const closeTerminalMirrorButton = document.getElementById('close-terminal-mirror');
@@ -390,6 +391,9 @@ let terminalModeSequenceTail = '';
 let windowStateSaveTimer = null;
 let terminalResizeTimer = null;
 let terminalDeferredResizeTimer = null;
+let terminalActivityStatusTimer = null;
+let terminalActivityStatus = { active: false, kind: 'idle' };
+let terminalActivityStatusAvailable = true;
 let xtermOverlayObserver = null;
 let pendingOscData = '';
 let pendingTerminalUrl = '';
@@ -677,6 +681,8 @@ function menuText() {
       help: 'ヘルプ',
       kill: '停止',
       reset: '表示をリセット',
+      codexWorking: 'Codex が動作中',
+      commandWorking: 'コマンドが動作中',
     };
   }
   return {
@@ -701,6 +707,8 @@ function menuText() {
     help: 'Help',
     kill: 'Kill',
     reset: 'Display Reset',
+    codexWorking: 'Codex is working',
+    commandWorking: 'A command is running',
   };
 }
 
@@ -727,6 +735,7 @@ function applyUiLocale() {
   if (uiLocaleEnButton) uiLocaleEnButton.setAttribute('aria-checked', String(configured === 'en'));
   if (uiLocaleJaButton) uiLocaleJaButton.setAttribute('aria-checked', String(configured === 'ja'));
   applyKeybindingLabels();
+  renderTerminalActivityStatus(terminalActivityStatus);
 }
 
 // Keeps menu labels and accessibility metadata aligned with config.toml.
@@ -779,6 +788,7 @@ function installTauriApiAdapter() {
     startTerminal: (size) => invoke('terminal_start', { size }),
     writeTerminal: (data) => invoke('terminal_write', { data }),
     killTerminal: () => invoke('terminal_kill'),
+    terminalActivityStatus: () => invoke('terminal_activity_status'),
     broadcastTerminal: (text, includeSync, targetInstanceIds, keyEvent) => invoke('terminal_broadcast', {
       request: { text, includeSync, targetInstanceIds, keyEvent },
     }),
@@ -4212,6 +4222,55 @@ async function refreshTerminalLogControl() {
     : (effectiveUiLocale() === 'ja' ? 'ログを開始' : 'Log Start');
   terminalLogToggleButton.dataset.active = status.active ? 'true' : 'false';
   terminalLogStatusElement.hidden = !status.active;
+}
+
+// Shows a small titlebar marker while a foreground terminal job is running.
+// The marker has no glyph, so it stays readable on hosts without icon fonts.
+function renderTerminalActivityStatus(status) {
+  terminalActivityStatus = {
+    active: status?.active === true,
+    kind: status?.kind === 'codex' ? 'codex' : 'command',
+  };
+  if (!terminalActivityStatusElement) {
+    return;
+  }
+  const labels = menuText();
+  const active = terminalActivityStatus.active;
+  terminalActivityStatusElement.hidden = !active;
+  terminalActivityStatusElement.dataset.kind = terminalActivityStatus.kind;
+  const label = terminalActivityStatus.kind === 'codex'
+    ? labels.codexWorking
+    : labels.commandWorking;
+  terminalActivityStatusElement.setAttribute('aria-label', active ? label : '');
+  terminalActivityStatusElement.title = active ? label : '';
+}
+
+async function refreshTerminalActivityStatus() {
+  if (!terminalActivityStatusAvailable || !window.fpasoterm?.terminalActivityStatus) {
+    return;
+  }
+  try {
+    renderTerminalActivityStatus(await window.fpasoterm.terminalActivityStatus());
+  } catch (_) {
+    // A renderer from a newer bundle may briefly run against an older native
+    // binary during an upgrade. Keep the titlebar quiet rather than logging a
+    // repeated error every second.
+    terminalActivityStatusAvailable = false;
+    renderTerminalActivityStatus({ active: false, kind: 'idle' });
+    if (terminalActivityStatusTimer !== null) {
+      window.clearInterval(terminalActivityStatusTimer);
+      terminalActivityStatusTimer = null;
+    }
+  }
+}
+
+function startTerminalActivityStatusPolling() {
+  if (terminalActivityStatusTimer !== null) {
+    window.clearInterval(terminalActivityStatusTimer);
+  }
+  terminalActivityStatusAvailable = true;
+  refreshTerminalActivityStatus();
+  terminalActivityStatusTimer = window.setInterval(refreshTerminalActivityStatus, 1000);
 }
 
 // Returns nested menu sections with their disclosure control and child actions.
@@ -8356,6 +8415,7 @@ Promise.resolve(window.fpasoterm.onTerminalBroadcastKey((keyEvent) => {
   try {
     await window.fpasoterm.startTerminal(terminalPtySize());
     await refreshTerminalLogControl();
+    startTerminalActivityStatusPolling();
     await afterNextPaint();
     fitAndResize();
   } catch (error) {
