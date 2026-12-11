@@ -20,6 +20,9 @@ const workflowConfigLines = [
   '',
 ].join('\n');
 const stateFileName = 'fpasoterm-agent-workflow.json';
+const instanceHeartbeatTimeoutMs = 3_000;
+const workflowTileRegistrationTimeoutMs = 30_000;
+const workflowTilePollIntervalMs = 200;
 
 function usage() {
   return `Usage: fpasoterm-agent-workflow [guided] | <command> [options]
@@ -437,12 +440,73 @@ function pause(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function requestTerminalTile(terminal, dryRun) {
+// Reads the same short-lived per-window markers used by `fpasoterm --tile`.
+// Polling these files avoids repeatedly launching the Node/Tauri CLI while a
+// newly requested window is still starting.
+function fpasotermInstanceDirectory() {
+  const cacheHome = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
+  return path.join(cacheHome, 'fpasoterm', 'instances');
+}
+
+function instanceMarkerIsLive(pid, markerPath) {
+  try {
+    if (Date.now() - fs.statSync(markerPath).mtimeMs > instanceHeartbeatTimeoutMs) return false;
+  } catch {
+    return false;
+  }
+  if (process.platform === 'linux') return fs.existsSync(`/proc/${pid}`);
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
+function liveFpasotermWindowCount(directory = fpasotermInstanceDirectory()) {
+  try {
+    return fs.readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && /^\d+\.pid$/.test(entry.name))
+      .filter((entry) => instanceMarkerIsLive(Number.parseInt(entry.name, 10), path.join(directory, entry.name)))
+      .length;
+  } catch {
+    return 0;
+  }
+}
+
+async function waitForTerminalWindows(expectedCount, dryRun) {
+  if (dryRun) return { count: expectedCount, ready: true };
+  const deadline = Date.now() + workflowTileRegistrationTimeoutMs;
+  let count = liveFpasotermWindowCount();
+  while (count < expectedCount && Date.now() < deadline) {
+    await pause(workflowTilePollIntervalMs);
+    count = liveFpasotermWindowCount();
+  }
+  return { count, ready: count >= expectedCount };
+}
+
+async function requestTerminalTile(terminal, { dryRun, expectedCount = 0, locale = 'en' } = {}) {
+  if (dryRun) {
+    console.log(`${terminal} --tile`);
+    return;
+  }
+  // The native application registers a marker during setup. Wait until every
+  // Review/Test window is present before asking the elected existing window to
+  // calculate the shared grid; a fixed delay was too short on busy hosts.
+  if (expectedCount > 0) {
+    console.log(text(locale,
+      `Waiting for ${expectedCount} fpasoterm window(s) before Tile...`,
+      `Tile の前に ${expectedCount} 個の fpasoterm window を待機しています...`,
+    ));
+    const registration = await waitForTerminalWindows(expectedCount, false);
+    if (!registration.ready) {
+      console.error(text(locale,
+        `Timed out waiting for all new windows (${registration.count}/${expectedCount}); Tile will include the windows that are ready.`,
+        `新規 window の起動待機が timeout しました（${registration.count}/${expectedCount}）。起動済み window を Tile します。`,
+      ));
+    }
+  }
   console.log(`${terminal} --tile`);
-  if (dryRun) return;
-  // Newly launched windows need enough time to register their marker before
-  // the elected window calculates one shared monitor layout.
-  await pause(1_200);
   // Keep this short command attached so a launcher does not detach before it
   // has delivered the Tile request to the elected running window.
   const result = childProcess.spawnSync(terminal, ['--foreground', '--tile'], {
@@ -468,13 +532,25 @@ async function openWorkflowWindows(root, workflow, options, action) {
   const codex = options.codex || process.env.CODEX_BIN || 'codex';
   const locale = effectiveLocale(root, options.locale);
   const titlePrefix = `${path.basename(root)} ${workflow.branch}`;
+  // Count before opening Review/Test. Tile must wait for this baseline plus
+  // every window requested below; otherwise a slow native launch can miss the
+  // fixed-delay Tile broadcast and keep its default startup size.
+  const tileBaseline = action === 'review' && options.tile
+    ? liveFpasotermWindowCount()
+    : 0;
   if (action === 'start') {
     terminalCommand(terminal, workflow.develop, `${titlePrefix} - Develop`, codexCommand(codex, workflow.develop, 'develop', undefined, locale), options.dryRun);
     console.log(`Review is ready after a clean commit: fpasoterm-agent-workflow sync-review --project ${shellQuote(root)} --branch ${shellQuote(workflow.branch)}`);
   } else if (action === 'review') {
     terminalCommand(terminal, workflow.review, `${titlePrefix} - Review`, codexCommand(codex, workflow.review, 'review', workflow.base, locale), options.dryRun);
     if (options.test) terminalCommand(terminal, workflow.review, `${titlePrefix} - Test`, options.test, options.dryRun);
-    if (options.tile) await requestTerminalTile(terminal, options.dryRun);
+    if (options.tile) {
+      await requestTerminalTile(terminal, {
+        dryRun: options.dryRun,
+        expectedCount: tileBaseline + 1 + (options.test ? 1 : 0),
+        locale,
+      });
+    }
   } else if (action === 'resume') {
     terminalCommand(terminal, workflow.develop, `${titlePrefix} - Develop (resumed)`, codexCommand(codex, workflow.develop, 'resume', undefined, locale), options.dryRun);
   }
@@ -788,6 +864,7 @@ if (require.main === module) {
 module.exports = {
   codexCommand,
   effectiveLocale,
+  liveFpasotermWindowCount,
   guided,
   guidedDefaultProject,
   main,

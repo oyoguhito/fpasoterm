@@ -190,7 +190,8 @@ PATHに置く必要があります。Miseを使う環境では `mise exec node@2
 実行権限を失った archive や古いcheckoutでは、更新前の回避として
 `mise exec node@22 -- node bin/fpasoterm-agent-workflow ...` を使えます。
 
-Review window（および任意の Test window）を開いた後、helper は `fpasoterm --tile` を実行します。
+Review window（および任意の Test window）のinstance登録後、helper は `fpasoterm --tile` を実行します。
+高負荷時に遅れて起動したwindowだけが通常sizeのまま残らないよう、要求したwindowの登録を最大30秒待ちます。
 これは **Tile** menu command と同じ grid に、現在起動しているすべての fpasoterm application window を
 配置します。Develop、Review、Test の三つでは 2 行 2 列（1 枠は空き）の配置になります。既存の window
 位置を維持する場合は `--no-tile` を指定してください。

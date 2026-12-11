@@ -207,11 +207,13 @@ bin/fpasoterm-agent-workflow ...`. If an archive or an older checkout lost its
 executable permission, use `mise exec node@22 -- node
 bin/fpasoterm-agent-workflow ...` as a temporary workaround.
 
-After the Review window (and optional Test window) opens, the helper runs
-`fpasoterm --tile`. This lays out all currently running fpasoterm application
-windows in the same grid used by the **Tile** menu command; with Develop,
-Review, and Test it is a 2-by-2 grid with one empty cell. Use `--no-tile` when
-you want to keep your existing window placement.
+After the Review window (and optional Test window) registers, the helper runs
+`fpasoterm --tile`. It waits for the requested windows to register for up to
+30 seconds before arranging them, so a busy machine does not leave a late
+window at its normal startup size. This lays out all currently running
+fpasoterm application windows in the same grid used by the **Tile** menu
+command; with Develop, Review, and Test it is a 2-by-2 grid with one empty
+cell. Use `--no-tile` when you want to keep your existing window placement.
 
 When the optional test command is empty, a review opens only the current
 terminal and a new Review window. Supplying a test command also opens a Test

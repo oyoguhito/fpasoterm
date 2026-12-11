@@ -37,7 +37,7 @@ assert.notEqual(
   0,
   'the workflow launcher is directly executable as bin/fpasoterm-agent-workflow',
 );
-const { codexCommand, normalizeLocale } = require(launcher);
+const { codexCommand, liveFpasotermWindowCount, normalizeLocale } = require(launcher);
 assert.equal(normalizeLocale('ja-JP'), 'ja');
 assert.equal(normalizeLocale('en_US'), 'en');
 assert.equal(normalizeLocale('auto'), 'auto');
@@ -50,6 +50,21 @@ assert.doesNotMatch(
   codexCommand('codex', '/tmp/review', 'review', 'main', 'en'),
   /developer_instructions/,
   'English review launches keep the normal Codex configuration',
+);
+const instanceMarkers = path.join(temporary, 'instances');
+fs.mkdirSync(instanceMarkers);
+const ownMarker = path.join(instanceMarkers, `${process.pid}.pid`);
+fs.writeFileSync(ownMarker, '{}');
+assert.equal(
+  liveFpasotermWindowCount(instanceMarkers),
+  1,
+  'a fresh marker for the current process is counted before workflow Tile',
+);
+fs.utimesSync(ownMarker, new Date(Date.now() - 5_000), new Date(Date.now() - 5_000));
+assert.equal(
+  liveFpasotermWindowCount(instanceMarkers),
+  0,
+  'stale marker files do not make workflow Tile wait for exited windows',
 );
 
 function run(command, args, cwd = temporary) {
