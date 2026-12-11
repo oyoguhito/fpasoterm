@@ -19,6 +19,11 @@ assert.doesNotMatch(
 );
 assert.match(
   launcherSource,
+  /const os = require\('node:os'\);/,
+  'the Tile marker lookup imports Node OS helpers before using os.homedir()',
+);
+assert.match(
+  launcherSource,
   /Saved workflows:/,
   'guided review and resume list saved workflows before requesting a branch',
 );
@@ -38,6 +43,10 @@ assert.notEqual(
   'the workflow launcher is directly executable as bin/fpasoterm-agent-workflow',
 );
 const { codexCommand, defaultWorkflowBranch, liveFpasotermWindowCount, normalizeLocale } = require(launcher);
+assert.doesNotThrow(
+  () => liveFpasotermWindowCount(),
+  'the default Tile marker directory lookup can resolve the current home directory',
+);
 assert.equal(
   defaultWorkflowBranch(new Date('2026-12-11T12:34:56.789Z')),
   'wip/codex-20261211-123456789',
