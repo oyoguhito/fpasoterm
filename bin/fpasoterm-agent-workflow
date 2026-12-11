@@ -205,6 +205,13 @@ function timestamp() {
   return new Date().toISOString().replace(/[:.]/g, '-');
 }
 
+// Gives the beginner menu a collision-resistant branch when the task has not
+// been named yet. Scripted use keeps --branch mandatory for reproducibility.
+function defaultWorkflowBranch(now = new Date()) {
+  const compact = now.toISOString().replace(/\D/g, '');
+  return `wip/codex-${compact.slice(0, 8)}-${compact.slice(8)}`;
+}
+
 function isWithin(parent, child) {
   const relative = path.relative(parent, child);
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
@@ -775,12 +782,19 @@ async function guided(options = {}) {
           if (isYes(confirmed)) init(root, { dryRun: false });
           else console.log(text(locale, 'Cancelled.', '中止しました。'));
         } else if (choice === '2') {
+          const suggestedBranch = defaultWorkflowBranch();
           const branch = (await terminal.question(text(locale,
-            'New or existing feature branch (example: feat/example): ',
-            '新規または既存の feature branch（例: feat/example）: ',
-          ))).trim();
+            `New or existing feature branch [Enter: ${suggestedBranch}]: `,
+            `新規または既存の feature branch（Enterで自動生成: ${suggestedBranch}）: `,
+          ))).trim() || suggestedBranch;
           const base = (await terminal.question(text(locale, 'Base branch [main]: ', 'base branch [main]: '))).trim() || 'main';
           requireBranch({ branch });
+          if (branch === suggestedBranch) {
+            console.log(text(locale,
+              `Using generated branch: ${branch}`,
+              `自動生成した branch を使用します: ${branch}`,
+            ));
+          }
           const confirmed = await terminal.question(text(locale,
             `Create Develop and Review worktrees for ${branch}? [y/N]: `,
             `${branch} 用の Develop と Review worktree を作成しますか? [y/N]: `,
@@ -863,6 +877,7 @@ if (require.main === module) {
 
 module.exports = {
   codexCommand,
+  defaultWorkflowBranch,
   effectiveLocale,
   liveFpasotermWindowCount,
   guided,

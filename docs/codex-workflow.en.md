@@ -135,7 +135,7 @@ It opens a numbered helper instead of requiring you to remember commands. The
 menu asks for a project directory and then offers:
 
 1. Set up the project's safe Codex configuration.
-2. Create a feature branch, two isolated worktrees, and a Develop window.
+2. Create a feature branch, two isolated worktrees, and a Develop window. Press Enter at the branch prompt when the task has no name yet; it creates a timestamped `wip/codex-...` branch.
 3. Review the latest committed work and optionally run tests.
 4. Resume the latest Codex task for that feature branch.
 5. Show the saved workflow paths and configuration.
@@ -199,6 +199,12 @@ fpasoterm-agent-workflow start \
   --branch feat/example \
   --base main
 ```
+
+The command form requires an explicit `--branch`, which keeps scripts and CI
+reproducible. In guided choice **2**, leave the branch answer empty when a task
+name has not been decided; it proposes and creates a unique
+`wip/codex-YYYYMMDD-HHMMSSmmm` branch. That branch is safe to keep through the
+review and PR; it does not need to be renamed before work starts.
 
 Work in the **Develop** window and commit the checkpoint you want reviewed.
 Then sync and review it, optionally starting the project test command in a

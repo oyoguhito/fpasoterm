@@ -122,7 +122,7 @@ fpasoterm-agent-workflow
 command を覚えていなくても番号を選んで進められます。project directory を入力後、次を選択できます。
 
 1. project の安全な Codex 設定を追加する。
-2. feature branch、二つの独立 worktree、Develop window を作成する。
+2. feature branch、二つの独立 worktree、Develop window を作成する。task名が未定ならbranch入力でEnterを押すと、日時付きの`wip/codex-...` branchを自動作成する。
 3. 最新の commit 済み変更を review し、必要なら test を実行する。
 4. その feature branch で最後に使った Codex task を再開する。
 5. 保存済み workflow path と設定を表示する。
@@ -182,6 +182,10 @@ fpasoterm-agent-workflow start \
   --branch feat/example \
   --base main
 ```
+
+command形式ではscript/CIの再現性のため`--branch`を明示指定します。guided の **2** ではtask名が未定なら
+branch入力を空のままEnterにしてください。`wip/codex-YYYYMMDD-HHMMSSmmm`形式の重複しにくいbranchを提案・作成します。
+このbranchはreviewやPRまでそのまま使用でき、作業開始前にrenameする必要はありません。
 
 **Develop** window で作業して、review する checkpoint を commit します。その後、review を同期し、
 必要であれば三つ目の独立 window で test command を実行します。guided mode の **3**（review）と

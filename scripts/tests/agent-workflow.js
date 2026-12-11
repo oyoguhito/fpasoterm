@@ -37,7 +37,12 @@ assert.notEqual(
   0,
   'the workflow launcher is directly executable as bin/fpasoterm-agent-workflow',
 );
-const { codexCommand, liveFpasotermWindowCount, normalizeLocale } = require(launcher);
+const { codexCommand, defaultWorkflowBranch, liveFpasotermWindowCount, normalizeLocale } = require(launcher);
+assert.equal(
+  defaultWorkflowBranch(new Date('2026-12-11T12:34:56.789Z')),
+  'wip/codex-20261211-123456789',
+  'guided start suggests a safe timestamped branch when no task name exists yet',
+);
 assert.equal(normalizeLocale('ja-JP'), 'ja');
 assert.equal(normalizeLocale('en_US'), 'en');
 assert.equal(normalizeLocale('auto'), 'auto');
