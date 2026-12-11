@@ -841,6 +841,7 @@ struct PluginCommandRequest {
 // User-facing configuration grouped by the TOML sections.
 struct Config {
     window: WindowConfig,
+    ui: serde_json::Value,
     terminal: serde_json::Value,
     ime: serde_json::Value,
     keybindings: serde_json::Value,
@@ -1840,6 +1841,7 @@ fn main() {
             config_get,
             config_apply_path,
             config_set_terminal_encoding,
+            config_set_ui_locale,
             sync_status,
             sync_clean,
             sync_write_diagnostics,
@@ -4440,6 +4442,25 @@ fn terminal_encoding_name(encoding: TerminalEncoding) -> &'static str {
     }
 }
 
+// Normalizes the small supported UI locale set. The renderer can refine auto
+// using navigator.language, while terminal children receive the explicit
+// choice so workflow helpers have a stable locale without browser APIs.
+fn configured_ui_locale(config: &Config) -> &'static str {
+    match config
+        .ui
+        .get("locale")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("auto")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "ja" | "ja-jp" | "ja_jp" => "ja",
+        "en" | "en-us" | "en_us" => "en",
+        _ => "auto",
+    }
+}
+
 // Uses a UTF-8 locale for modern terminal output when the launcher inherited a
 // non-UTF-8 locale. This prevents macOS utilities from replacing path bytes with '?'.
 fn configure_utf8_terminal_locale(command: &mut CommandBuilder, encoding: TerminalEncoding) {
@@ -4666,6 +4687,7 @@ fn default_runtime_config() -> RuntimeConfig {
     RuntimeConfig {
         config: Config {
             window,
+            ui: serde_json::json!({ "locale": "auto" }),
             terminal: serde_json::json!({
                 "allowTransparency": true,
                 "cursorBlink": true,
@@ -8382,6 +8404,7 @@ fn terminal_start(
     // xterm-256color terminfo entry so TUI applications choose their truecolor path.
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "fpasoterm");
+    command.env("FPASOTERM_LOCALE", configured_ui_locale(&config.config));
     // Windows ConPTY discards Kitty's APC graphics stream before xterm.js can
     // parse it. Give child applications a per-terminal authenticated loopback
     // capability, rather than relying on another escape-sequence envelope.
@@ -12678,6 +12701,47 @@ fn config_set_terminal_encoding(app: AppHandle, encoding: String) -> Result<Stri
     append_diagnostic(
         &app,
         &format!("saved terminal encoding {normalized} to {config_path}"),
+    );
+    Ok(config_path)
+}
+
+#[tauri::command]
+// Persists the titlebar/workflow language choice. Existing config sections and
+// unrelated user settings remain untouched.
+fn config_set_ui_locale(app: AppHandle, locale: String) -> Result<String, String> {
+    let normalized = match locale
+        .trim()
+        .to_ascii_lowercase()
+        .replace('_', "-")
+        .as_str()
+    {
+        "auto" => "auto",
+        "en" | "en-us" => "en",
+        "ja" | "ja-jp" => "ja",
+        _ => return Err("unsupported locale; choose auto, en, or ja".to_string()),
+    };
+    let runtime = runtime_config();
+    let config_path = runtime.config_path;
+    let mut config = read_toml_config_or_empty(&config_path)?;
+    let root = config
+        .as_table_mut()
+        .ok_or_else(|| "config root must be a TOML table".to_string())?;
+    let ui = root
+        .entry("ui".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+        .as_table_mut()
+        .ok_or_else(|| "ui must be a TOML table".to_string())?;
+    ui.insert(
+        "locale".to_string(),
+        toml::Value::String(normalized.to_string()),
+    );
+    if let Some(parent) = Path::new(&config_path).parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    write_toml_config(&config_path, &config)?;
+    append_diagnostic(
+        &app,
+        &format!("saved UI locale {normalized} to {config_path}"),
     );
     Ok(config_path)
 }

@@ -122,11 +122,18 @@ menu asks for a project directory and then offers:
 3. Review the latest committed work and optionally run tests.
 4. Resume the latest Codex task for that feature branch.
 5. Show the saved workflow paths and configuration.
+6. Choose Automatic, English, or Japanese for the display language.
 
 Each operation that writes configuration or creates worktrees asks for `y`
 first. Enter `0` to leave the helper. The menu needs a real terminal; scripts
 and CI should use the commands in the rest of this document. You can also
 start it explicitly with `fpasoterm-agent-workflow guided`.
+
+When launched inside `fpasoterm`, the titlebar **Language** menu supplies its
+`ui.locale` choice to the shell as `FPASOTERM_LOCALE`. With `ja`, the guided
+menu and Codex review summaries/findings are written in Japanese. Outside
+fpasoterm, option **6) Language** saves the equivalent local preference for
+the project. `auto` follows the OS locale; `en` and `ja` are explicit.
 
 ## First-time setup
 

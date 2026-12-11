@@ -113,10 +113,16 @@ command を覚えていなくても番号を選んで進められます。projec
 3. 最新の commit 済み変更を review し、必要なら test を実行する。
 4. その feature branch で最後に使った Codex task を再開する。
 5. 保存済み workflow path と設定を表示する。
+6. 表示言語を Automatic / English / 日本語から選ぶ。
 
 設定変更・worktree 作成の前には `y` の確認を表示します。`0` で終了します。対話モードには実際の
 terminal が必要です。script や CI では以降に記載する command を使用してください。明示的に起動する
 場合は `fpasoterm-agent-workflow guided` を実行します。
+
+`fpasoterm` 内から起動する場合はtitlebar menuの **Language** で選んだ`ui.locale`が
+`FPASOTERM_LOCALE`としてshellへ渡されます。`ja`ではguided menuとCodex reviewのsummary/findingを
+日本語で表示します。terminal外から起動した場合も、menuの **6) 表示言語** でprojectごとのlocal設定を
+保存できます。`auto`はOS localeを使い、`en`/`ja`は明示指定です。
 
 ## 初回設定
 

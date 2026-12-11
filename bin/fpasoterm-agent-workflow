@@ -43,6 +43,7 @@ Common options:
                          checkout when it is started from one of its generated worktrees.
   --branch <name>        Feature branch used by start, sync-review, or resume.
   --base <ref>           Comparison base for start and sync-review (default: main).
+  --locale <auto|en|ja>  Guided-menu language and review-report language (default: saved or system).
   --test <command>       Optional test command opened in its own window after review sync.
   --terminal <command>   fpasoterm command (default: FPASOTERM_BIN or fpasoterm).
   --codex <command>      Codex command (default: CODEX_BIN or codex).
@@ -80,7 +81,7 @@ function parseArgs(argv) {
       options.dryRun = true;
     } else if (item === '--yes') {
       options.yes = true;
-    } else if (['--project', '--branch', '--base', '--test', '--terminal', '--codex'].includes(item)) {
+    } else if (['--project', '--branch', '--base', '--test', '--terminal', '--codex', '--locale'].includes(item)) {
       const value = argv[index + 1];
       if (!value || value.startsWith('--')) fail(`${item} requires a value.`);
       options[item.slice(2)] = value;
@@ -151,6 +152,46 @@ function guidedDefaultProject(directory = process.cwd()) {
   }
   const source = worktrees.find((candidate) => workflowStateReferencesWorktree(candidate, current));
   return source || current;
+}
+
+function normalizeLocale(value) {
+  const normalized = String(value || '').trim().toLowerCase().replace('_', '-');
+  if (!normalized || normalized === 'auto') return 'auto';
+  if (normalized === 'ja' || normalized.startsWith('ja-')) return 'ja';
+  if (normalized === 'en' || normalized.startsWith('en-')) return 'en';
+  fail(`Unsupported locale: ${value}. Choose auto, en, or ja.`);
+}
+
+function detectedLocale() {
+  const system = [process.env.LC_ALL, process.env.LC_MESSAGES, process.env.LC_CTYPE, process.env.LANG]
+    .find((value) => String(value || '').trim());
+  return String(system || '').toLowerCase().replace('_', '-').startsWith('ja') ? 'ja' : 'en';
+}
+
+function savedLocale(root) {
+  const state = readJson(path.join(root, '.codex', stateFileName), null);
+  return state?.locale ? normalizeLocale(state.locale) : 'auto';
+}
+
+function effectiveLocale(root, requested) {
+  if (requested !== undefined) {
+    const normalized = normalizeLocale(requested);
+    return normalized === 'auto' ? detectedLocale() : normalized;
+  }
+  const fromTerminal = process.env.FPASOTERM_LOCALE;
+  if (fromTerminal && normalizeLocale(fromTerminal) !== 'auto') return normalizeLocale(fromTerminal);
+  const saved = savedLocale(root);
+  return saved === 'auto' ? detectedLocale() : saved;
+}
+
+function saveLocale(root, locale) {
+  const normalized = normalizeLocale(locale);
+  updateWorkflowState(root, (state) => ({ ...state, version: 1, locale: normalized }), false);
+  return normalized;
+}
+
+function text(locale, english, japanese) {
+  return locale === 'ja' ? japanese : english;
 }
 
 function sha256(value) {
@@ -362,14 +403,24 @@ function shellQuote(value) {
   return `'${String(value).replace(/'/g, "'\\''")}'`;
 }
 
-function codexCommand(codex, cwd, action, base) {
+function codexCommand(codex, cwd, action, base, locale = 'en') {
   // Do not exec on Unix: returning to the shell keeps the terminal window
   // available after Codex exits and matches the Windows PowerShell behavior.
   const prefix = process.platform === 'win32' ? '& ' : '';
   // Keep the project's configured approval policy. The workflow must never
   // silently elevate Codex or bypass a user's approval decision.
   const pieces = [prefix + shellQuote(codex), '--cd', shellQuote(cwd)];
-  if (action === 'review') pieces.push('review', '--base', shellQuote(base));
+  if (action === 'review') {
+    // --base and a custom review prompt conflict in Codex CLI. A per-run
+    // developer instruction preserves the branch comparison while making the
+    // report language explicit, without changing normal Develop sessions.
+    if (locale === 'ja') {
+      pieces.push('--config', shellQuote(
+        'developer_instructions = "Write the review summary, every finding, and the final recommendation in Japanese. Keep code identifiers and exact source text unchanged."',
+      ));
+    }
+    pieces.push('review', '--base', shellQuote(base));
+  }
   if (action === 'resume') pieces.push('resume', '--last');
   return pieces.join(' ');
 }
@@ -415,16 +466,17 @@ async function requestTerminalTile(terminal, dryRun) {
 async function openWorkflowWindows(root, workflow, options, action) {
   const terminal = options.terminal || process.env.FPASOTERM_BIN || 'fpasoterm';
   const codex = options.codex || process.env.CODEX_BIN || 'codex';
+  const locale = effectiveLocale(root, options.locale);
   const titlePrefix = `${path.basename(root)} ${workflow.branch}`;
   if (action === 'start') {
-    terminalCommand(terminal, workflow.develop, `${titlePrefix} - Develop`, codexCommand(codex, workflow.develop, 'develop'), options.dryRun);
+    terminalCommand(terminal, workflow.develop, `${titlePrefix} - Develop`, codexCommand(codex, workflow.develop, 'develop', undefined, locale), options.dryRun);
     console.log(`Review is ready after a clean commit: fpasoterm-agent-workflow sync-review --project ${shellQuote(root)} --branch ${shellQuote(workflow.branch)}`);
   } else if (action === 'review') {
-    terminalCommand(terminal, workflow.review, `${titlePrefix} - Review`, codexCommand(codex, workflow.review, 'review', workflow.base), options.dryRun);
+    terminalCommand(terminal, workflow.review, `${titlePrefix} - Review`, codexCommand(codex, workflow.review, 'review', workflow.base, locale), options.dryRun);
     if (options.test) terminalCommand(terminal, workflow.review, `${titlePrefix} - Test`, options.test, options.dryRun);
     if (options.tile) await requestTerminalTile(terminal, options.dryRun);
   } else if (action === 'resume') {
-    terminalCommand(terminal, workflow.develop, `${titlePrefix} - Develop (resumed)`, codexCommand(codex, workflow.develop, 'resume'), options.dryRun);
+    terminalCommand(terminal, workflow.develop, `${titlePrefix} - Develop (resumed)`, codexCommand(codex, workflow.develop, 'resume', undefined, locale), options.dryRun);
   }
 }
 
@@ -441,23 +493,32 @@ function savedWorkflows(root) {
     .sort((left, right) => left.branch.localeCompare(right.branch));
 }
 
-async function promptSavedWorkflowBranch(terminal, root, action) {
+async function promptSavedWorkflowBranch(terminal, root, action, locale = 'en') {
   const workflows = savedWorkflows(root);
   if (workflows.length === 0) {
-    fail(`No saved workflows for ${root}. Choose 2 to create one before ${action}.`);
+    fail(text(locale,
+      `No saved workflows for ${root}. Choose 2 to create one before ${action}.`,
+      `${root} に保存済み workflow がありません。${action === 'review' ? '2' : '2'} を選んで最初に作成してください。`,
+    ));
   }
-  console.log('Saved workflows / 保存済み workflow:');
+  console.log(text(locale, 'Saved workflows:', '保存済み workflow:'));
   workflows.forEach((workflow, index) => {
     console.log(`  ${index + 1}) ${workflow.branch} (base ${workflow.base || 'main'})`);
   });
-  const answer = (await terminal.question(`Feature branch to ${action} (number or exact name): `)).trim();
+  const answer = (await terminal.question(text(locale,
+    `Feature branch to ${action} (number or exact name): `,
+    `${action === 'review' ? 'review' : '再開'} する feature branch（番号または正確な名前）: `,
+  ))).trim();
   const choice = Number.parseInt(answer, 10);
   if (/^\d+$/.test(answer) && choice >= 1 && choice <= workflows.length) {
     return workflows[choice - 1].branch;
   }
   const matched = workflows.find((workflow) => workflow.branch === answer);
   if (matched) return matched.branch;
-  fail(`No saved workflow named ${answer || '(empty)'}. Choose one of the listed numbers, or choose 2 to create a new workflow.`);
+  fail(text(locale,
+    `No saved workflow named ${answer || '(empty)'}. Choose one of the listed numbers, or choose 2 to create a new workflow.`,
+    `${answer || '（未入力）'} という保存済み workflow はありません。一覧の番号を選ぶか、2 を選んで新しい workflow を作成してください。`,
+  ));
 }
 
 function findWorkflow(root, branch) {
@@ -538,11 +599,12 @@ async function syncReview(root, options) {
   if (options.launch) await openWorkflowWindows(root, workflow, options, 'review');
 }
 
-function status(root) {
+function status(root, options = {}) {
   const configPath = path.join(root, '.codex', 'config.toml');
   const content = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
   console.log(`project: ${root}`);
   console.log(`config: ${fs.existsSync(configPath) ? configPath : 'missing'}`);
+  console.log(`locale: ${effectiveLocale(root, options.locale)} (saved: ${savedLocale(root)})`);
   for (const key of ['sandbox_mode', 'approval_policy', 'approvals_reviewer']) {
     const value = content.match(new RegExp(`^\\s*${key}\\s*=\\s*(.+)$`, 'm'))?.[1] || 'missing';
     console.log(`${key}: ${value}`);
@@ -599,58 +661,94 @@ async function guided(options = {}) {
   // that source checkout so beginners can accept the displayed default.
   // An explicit --project remains authoritative.
   let lastProject = options.project ? path.resolve(options.project) : guidedDefaultProject();
+  let locale = effectiveLocale(lastProject, options.locale);
   try {
-    console.log('\nFpasoterm Codex workflow helper / Codex workflow ヘルパー');
-    console.log('This opens separate Develop and Review windows. It never publishes packages.');
-    console.log('Develop と Review は別 window です。package の公開は行いません。\n');
+    console.log(`\n${text(locale, 'Fpasoterm Codex workflow helper', 'Fpasoterm Codex workflow ヘルパー')}`);
+    console.log(text(locale,
+      'This opens separate Develop and Review windows. It never publishes packages.',
+      'Develop と Review は別 window で開きます。package の公開は行いません。',
+    ));
     while (true) {
-      console.log('1) Set up a project / プロジェクトを設定');
-      console.log('2) Start a development task / 開発を開始');
-      console.log('3) Review the latest committed work / commit 済みの変更を review');
-      console.log('4) Resume the last Codex task / 前回の Codex を再開');
-      console.log('5) Show workflow status / 状態を表示');
-      console.log('0) Exit / 終了');
-      const choice = (await terminal.question('Choose a number / 番号を選択: ')).trim();
+      console.log('');
+      console.log(text(locale, '1) Set up a project', '1) プロジェクトを設定'));
+      console.log(text(locale, '2) Start a development task', '2) 開発を開始'));
+      console.log(text(locale, '3) Review the latest committed work', '3) commit 済みの変更を review'));
+      console.log(text(locale, '4) Resume the last Codex task', '4) 前回の Codex を再開'));
+      console.log(text(locale, '5) Show workflow status', '5) 状態を表示'));
+      console.log(text(locale, '6) Language', '6) 表示言語'));
+      console.log(text(locale, '0) Exit', '0) 終了'));
+      const choice = (await terminal.question(text(locale, 'Choose a number: ', '番号を選択: '))).trim();
       if (choice === '0' || choice.toLowerCase() === 'q' || choice.toLowerCase() === 'quit') return;
-      if (!['1', '2', '3', '4', '5'].includes(choice)) {
-        console.log('Please enter 0 through 5. / 0 から 5 を入力してください。\n');
+      if (!['1', '2', '3', '4', '5', '6'].includes(choice)) {
+        console.log(text(locale, 'Please enter 0 through 6.', '0 から 6 を入力してください。'));
         continue;
       }
       try {
-        const projectInput = (await terminal.question(`Project directory / project directory [${lastProject}]: `)).trim() || lastProject;
+        const projectInput = (await terminal.question(text(locale,
+          `Project directory [${lastProject}]: `,
+          `プロジェクト directory [${lastProject}]: `,
+        ))).trim() || lastProject;
         const root = projectRoot(projectInput);
         lastProject = root;
+        if (choice !== '6') locale = effectiveLocale(root, options.locale);
         if (choice === '1') {
-          const confirmed = await terminal.question(`Add safe Codex settings only to ${root}/.codex/config.toml? [y/N]: `);
+          const confirmed = await terminal.question(text(locale,
+            `Add safe Codex settings only to ${root}/.codex/config.toml? [y/N]: `,
+            `${root}/.codex/config.toml に安全な Codex 設定だけを追加しますか? [y/N]: `,
+          ));
           if (isYes(confirmed)) init(root, { dryRun: false });
-          else console.log('Cancelled. / 中止しました。');
+          else console.log(text(locale, 'Cancelled.', '中止しました。'));
         } else if (choice === '2') {
-          const branch = (await terminal.question('New or existing feature branch (example: feat/example): ')).trim();
-          const base = (await terminal.question('Base branch [main]: ')).trim() || 'main';
+          const branch = (await terminal.question(text(locale,
+            'New or existing feature branch (example: feat/example): ',
+            '新規または既存の feature branch（例: feat/example）: ',
+          ))).trim();
+          const base = (await terminal.question(text(locale, 'Base branch [main]: ', 'base branch [main]: '))).trim() || 'main';
           requireBranch({ branch });
-          const confirmed = await terminal.question(`Create Develop and Review worktrees for ${branch}? [y/N]: `);
-          if (isYes(confirmed)) await start(root, { branch, base, launch: true, tile: true, dryRun: false });
-          else console.log('Cancelled. / 中止しました。');
+          const confirmed = await terminal.question(text(locale,
+            `Create Develop and Review worktrees for ${branch}? [y/N]: `,
+            `${branch} 用の Develop と Review worktree を作成しますか? [y/N]: `,
+          ));
+          if (isYes(confirmed)) await start(root, { branch, base, locale, launch: true, tile: true, dryRun: false });
+          else console.log(text(locale, 'Cancelled.', '中止しました。'));
         } else if (choice === '3') {
-          const branch = await promptSavedWorkflowBranch(terminal, root, 'review');
-          const test = (await terminal.question('Optional test command (press Enter to skip): ')).trim();
+          const branch = await promptSavedWorkflowBranch(terminal, root, 'review', locale);
+          const test = (await terminal.question(text(locale,
+            'Optional test command (press Enter to skip): ',
+            '任意の test command（Enter で省略）: ',
+          ))).trim();
           requireBranch({ branch });
-          const confirmed = await terminal.question(`Review committed ${branch} changes now? [y/N]: `);
-          if (isYes(confirmed)) await syncReview(root, { branch, test: test || undefined, launch: true, tile: true, dryRun: false });
-          else console.log('Cancelled. / 中止しました。');
+          const confirmed = await terminal.question(text(locale,
+            `Review committed ${branch} changes now? [y/N]: `,
+            `${branch} の commit 済み変更を review しますか? [y/N]: `,
+          ));
+          if (isYes(confirmed)) await syncReview(root, { branch, test: test || undefined, locale, launch: true, tile: true, dryRun: false });
+          else console.log(text(locale, 'Cancelled.', '中止しました。'));
         } else if (choice === '4') {
-          const branch = await promptSavedWorkflowBranch(terminal, root, 'resume');
+          const branch = await promptSavedWorkflowBranch(terminal, root, 'resume', locale);
           requireBranch({ branch });
-          const confirmed = await terminal.question(`Resume the latest Codex session for ${branch}? [y/N]: `);
-          if (isYes(confirmed)) await resume(root, { branch, launch: true, tile: true, dryRun: false });
-          else console.log('Cancelled. / 中止しました。');
+          const confirmed = await terminal.question(text(locale,
+            `Resume the latest Codex session for ${branch}? [y/N]: `,
+            `${branch} の最新 Codex session を再開しますか? [y/N]: `,
+          ));
+          if (isYes(confirmed)) await resume(root, { branch, locale, launch: true, tile: true, dryRun: false });
+          else console.log(text(locale, 'Cancelled.', '中止しました。'));
+        } else if (choice === '5') {
+          status(root, { locale });
         } else {
-          status(root);
+          console.log(text(locale,
+            '1) Automatic (system locale)\n2) English\n3) Japanese',
+            '1) 自動（system locale）\n2) English\n3) 日本語',
+          ));
+          const answer = (await terminal.question(text(locale, 'Language: ', '表示言語: '))).trim();
+          const selected = { 1: 'auto', 2: 'en', 3: 'ja' }[answer] || normalizeLocale(answer);
+          saveLocale(root, selected);
+          locale = effectiveLocale(root, selected);
+          console.log(text(locale, `Language saved: ${selected}.`, `表示言語を ${selected} に保存しました。`));
         }
       } catch (error) {
-        console.log(`\nCould not complete that action: ${error.message}\n`);
+        console.log(`\n${text(locale, 'Could not complete that action:', '操作を完了できませんでした:')} ${error.message}`);
       }
-      console.log('');
     }
   } finally {
     terminal.close();
@@ -672,7 +770,7 @@ async function main(argv = process.argv.slice(2)) {
   if (command === 'guided') return guided(options);
   const root = projectRoot(options.project);
   if (command === 'init') return init(root, options);
-  if (command === 'status') return status(root);
+  if (command === 'status') return status(root, options);
   if (command === 'start') return start(root, options);
   if (command === 'sync-review') return syncReview(root, options);
   if (command === 'resume') return resume(root, options);
@@ -687,4 +785,13 @@ if (require.main === module) {
   });
 }
 
-module.exports = { guided, guidedDefaultProject, main, workflowKey, workflowPaths };
+module.exports = {
+  codexCommand,
+  effectiveLocale,
+  guided,
+  guidedDefaultProject,
+  main,
+  normalizeLocale,
+  workflowKey,
+  workflowPaths,
+};

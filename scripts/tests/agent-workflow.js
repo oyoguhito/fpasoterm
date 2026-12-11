@@ -19,8 +19,13 @@ assert.doesNotMatch(
 );
 assert.match(
   launcherSource,
-  /Saved workflows \/ 保存済み workflow:/,
+  /Saved workflows:/,
   'guided review and resume list saved workflows before requesting a branch',
+);
+assert.match(
+  launcherSource,
+  /保存済み workflow:/,
+  'guided review and resume provide a Japanese saved-workflow label',
 );
 assert.match(
   launcherSource,
@@ -31,6 +36,20 @@ assert.notEqual(
   fs.statSync(launcher).mode & 0o111,
   0,
   'the workflow launcher is directly executable as bin/fpasoterm-agent-workflow',
+);
+const { codexCommand, normalizeLocale } = require(launcher);
+assert.equal(normalizeLocale('ja-JP'), 'ja');
+assert.equal(normalizeLocale('en_US'), 'en');
+assert.equal(normalizeLocale('auto'), 'auto');
+assert.match(
+  codexCommand('codex', '/tmp/review', 'review', 'main', 'ja'),
+  /developer_instructions = "Write the review summary/,
+  'Japanese review launches use a per-run developer instruction without changing Develop sessions',
+);
+assert.doesNotMatch(
+  codexCommand('codex', '/tmp/review', 'review', 'main', 'en'),
+  /developer_instructions/,
+  'English review launches keep the normal Codex configuration',
 );
 
 function run(command, args, cwd = temporary) {
