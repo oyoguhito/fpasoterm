@@ -50,6 +50,19 @@ Develop と Review は同じ checkout を共有しません。Codex が書き換
 worktree だけで、Review と Test は clean で commit 済みの revision だけを扱います。最後の
 merge、tag、publish は window や helper が実行せず、人が既存の release 手順で判断します。
 
+## window 表示と自動化の境界
+
+表示される fpasoterm window を開くのは、local desktop session から `--no-launch` を付けずに
+`start`、`sync-review`、`resume`（guided の **2**、**3**、**4**）を実行した場合だけです。helper は
+Develop window で `codex`、Review window で `codex review` を開始しますが、background daemon ではありません。
+別の Codex/API/remote agent session が file を編集しただけでは、desktop window は自動で作成・表示されません。
+
+fpasoterm 上で見える状態で agent-assisted task を進める場合は、最初に local で guided の **2** を実行し、
+作成された Develop window の Codex へ task を渡します。commit 後に guided の **3** を実行すると、Review
+window（必要なら Test window）が開きます。`auto_review` は対象となる Codex approval request の自動審査だけを
+行い、commit監視、window作成、review開始を自動実行する機能ではありません。headless/remote agent も割り当てられた
+worktreeで作業できますが、そのGUIが手元のdesktopに表示されることは前提にできません。
+
 ## Codex を初めて使う場合
 
 fpasoterm は agent を内蔵した IDE ではなく、Codex CLI を実行できる terminal

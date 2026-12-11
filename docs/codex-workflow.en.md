@@ -51,6 +51,23 @@ worktree; Review and Test use only a clean, committed revision. The helper
 does not merge, tag, or publish: a person makes those decisions through the
 existing release process.
 
+## Window and automation boundary
+
+Visible fpasoterm windows are opened only when a local desktop session runs
+`start`, `sync-review`, or `resume` (or guided choices **2**, **3**, or **4**)
+without `--no-launch`. The helper starts `codex` in the Develop window and
+starts `codex review` in the Review window, but it is not a background daemon:
+editing files in another Codex/API/remote-agent session does not itself open or
+surface a desktop window.
+
+For an agent-assisted task that should be visible in fpasoterm, first run
+guided choice **2** locally, give the task to Codex in the resulting Develop
+window, commit the result, then use guided choice **3** to open the Review
+window (and optional Test window). `auto_review` only handles eligible Codex
+approval requests; it does not watch commits, create windows, or start a
+review automatically. A headless/remote agent can still work in its assigned
+worktree, but its GUI cannot be assumed to be visible on your desktop.
+
 ## First time using Codex
 
 fpasoterm is a terminal application that can run the Codex CLI; it is not an
