@@ -5,6 +5,7 @@ const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { parse: parseToml } = require('smol-toml');
 
 const root = path.resolve(__dirname, '..', '..');
 const launcher = path.join(root, 'bin', 'fpasoterm-agent-workflow');
@@ -52,6 +53,11 @@ assert.match(
   /wait-review-handoff/,
   'handoff opens a separate feedback waiting command',
 );
+assert.match(
+  launcherSource,
+  /You can close this Review window/,
+  'completed Reviews tell the user that their window can be closed',
+);
 assert.notEqual(
   fs.statSync(launcher).mode & 0o111,
   0,
@@ -72,6 +78,7 @@ const {
   reviewArtifactPaths,
   reviewFeedbackPrompt,
   uninstallWorkflowCompletion,
+  updateWorkflowPowerShellProfile,
   workflowCompletionFile,
 } = require(launcher);
 for (const [shell, fileName, expected] of workflowCompletionFiles) {
@@ -101,6 +108,34 @@ try {
 assert.equal(fs.existsSync(installedWorkflowCompletion), false, 'workflow Bash completion uninstall removes only its user file');
 if (originalWorkflowCompletionDataHome === undefined) delete process.env.XDG_DATA_HOME;
 else process.env.XDG_DATA_HOME = originalWorkflowCompletionDataHome;
+const powerShellProfilePath = path.join(temporary, 'Microsoft.PowerShell_profile.ps1');
+const powerShellProfileContent = "$env:FPASOTERM_TEST = 'existing'\r\n";
+const utf16leBom = Buffer.from([0xff, 0xfe]);
+fs.writeFileSync(powerShellProfilePath, Buffer.concat([utf16leBom, Buffer.from(powerShellProfileContent, 'utf16le')]));
+const powerShellCompletionPath = 'C:\\Users\\Ada\\AppData\\Roaming\\fpasoterm\\User\\completions\\fpasoterm-agent-workflow.ps1';
+updateWorkflowPowerShellProfile(powerShellProfilePath, powerShellCompletionPath);
+const installedPowerShellProfile = fs.readFileSync(powerShellProfilePath);
+assert.deepEqual(installedPowerShellProfile.subarray(0, 2), utf16leBom, 'PowerShell profile installation preserves its UTF-16LE BOM');
+assert.equal(
+  installedPowerShellProfile.subarray(2).toString('utf16le'),
+  [
+    "$env:FPASOTERM_TEST = 'existing'",
+    '',
+    '# >>> fpasoterm-agent-workflow completion >>>',
+    `. '${powerShellCompletionPath}'`,
+    '# <<< fpasoterm-agent-workflow completion <<<',
+    '',
+  ].join('\n'),
+  'PowerShell profile installation preserves UTF-16LE content while adding the managed block',
+);
+updateWorkflowPowerShellProfile(powerShellProfilePath, null);
+const uninstalledPowerShellProfile = fs.readFileSync(powerShellProfilePath);
+assert.deepEqual(uninstalledPowerShellProfile.subarray(0, 2), utf16leBom, 'PowerShell profile removal preserves its UTF-16LE BOM');
+assert.equal(
+  uninstalledPowerShellProfile.subarray(2).toString('utf16le'),
+  "$env:FPASOTERM_TEST = 'existing'\n",
+  'PowerShell profile removal preserves UTF-16LE content after removing the managed block',
+);
 assert.doesNotThrow(
   () => liveFpasotermWindowCount(),
   'the default Tile marker directory lookup can resolve the current home directory',
@@ -168,6 +203,20 @@ try {
   const originalConfig = [
     '# existing project configuration',
     '',
+    'sample_arrays = [',
+    '  ["not a table"]',
+    ']',
+    '',
+    'developer_instructions = """',
+    '[Example]',
+    'This table-looking line is part of the instruction text.',
+    '"""',
+    '',
+    "release_notes = '''",
+    '[[NotAnArray]]',
+    'This table-looking line is part of a literal string.',
+    "'''",
+    '',
     '[model]',
     'name = "test-model"',
     '',
@@ -181,9 +230,19 @@ try {
   assert.match(configured, /^sandbox_mode = "workspace-write"$/m);
   assert.match(configured, /^approval_policy = "on-request"$/m);
   assert.match(configured, /^approvals_reviewer = "auto_review"$/m);
+  assert.doesNotThrow(() => parseToml(configured), 'workflow settings preserve valid TOML syntax');
   assert.ok(
     configured.indexOf('sandbox_mode = "workspace-write"') < configured.indexOf('[model]'),
     'workflow settings are added to the TOML root, before the first table',
+  );
+  assert.ok(
+    configured.indexOf('sandbox_mode = "workspace-write"') > configured.indexOf("'''"),
+    'workflow settings are added after table-looking lines inside TOML multiline strings',
+  );
+  assert.match(
+    configured,
+    /sample_arrays = \[\n  \["not a table"\]\n\]\n\ndeveloper_instructions = """\n\[Example\]\nThis table-looking line is part of the instruction text\.\n"""\n\nrelease_notes = '''\n\[\[NotAnArray\]\]\nThis table-looking line is part of a literal string\.\n'''/,
+    'workflow settings preserve TOML arrays and basic and literal multiline strings',
   );
   const backup = fs.readdirSync(codexDirectory).find((name) => name.startsWith('config.toml.before-fpasoterm-agent-workflow-'));
   assert.ok(backup, 'the original project config is backed up before it changes');

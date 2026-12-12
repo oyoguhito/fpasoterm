@@ -237,6 +237,9 @@ Review が失敗した場合、feedback window はCodexを再開せず、確認�
 `--handoff` を指定するとfeedback windowもTileの対象になります。既にDevelop windowがある場合、Reviewと
 feedbackでworkflow windowは三つです（Testを指定した場合はさらに一つ増えます）。
 
+すべてのReviewはtranscriptをlocalに保存し、完了時に **Review** windowを閉じてよいことを明示表示します。
+`--handoff` を指定した場合、Developの再開を待つ間も動作を続けるのは、別の **Review feedback** windowだけです。
+
 source checkout から直接起動する場合も `bin/fpasoterm-agent-workflow` は実行可能です。ただし Node 22 を
 PATHに置く必要があります。Miseを使う環境では `mise exec node@22 -- bin/fpasoterm-agent-workflow ...` を使います。
 実行権限を失った archive や古いcheckoutでは、更新前の回避として

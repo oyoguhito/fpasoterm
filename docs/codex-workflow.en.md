@@ -268,6 +268,10 @@ transcript path visible for inspection. `--handoff` adds the feedback window
 to Tile; with an existing Develop window, Review and feedback make three
 workflow windows (plus Test if one was requested).
 
+Every completed Review saves its transcript locally and ends with an explicit
+message that the **Review** window can be closed. With `--handoff`, only the
+separate **Review feedback** window remains active while it resumes Develop.
+
 `bin/fpasoterm-agent-workflow` is directly executable in a source checkout
 when Node 22 is on PATH. With Mise, run `mise exec node@22 --
 bin/fpasoterm-agent-workflow ...`. If an archive or an older checkout lost its
