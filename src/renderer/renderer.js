@@ -643,9 +643,16 @@ function keybindingPrefixLabel() {
   return prefix.replace(/\bMod\b/g, navigator.platform.toLowerCase().includes('mac') ? 'Cmd' : 'Ctrl');
 }
 
+function normalizeUiLocale(value) {
+  const locale = String(value || 'auto').trim().toLowerCase().replace('_', '-');
+  if (!locale || locale === 'auto') return 'auto';
+  if (locale === 'ja' || locale.startsWith('ja-')) return 'ja';
+  if (locale === 'en' || locale.startsWith('en-')) return 'en';
+  return 'auto';
+}
+
 function configuredUiLocale() {
-  const locale = String(appConfig?.ui?.locale || 'auto').trim().toLowerCase().replace('_', '-');
-  return ['auto', 'en', 'ja'].includes(locale) ? locale : 'auto';
+  return normalizeUiLocale(appConfig?.ui?.locale);
 }
 
 function effectiveUiLocale() {

@@ -3070,6 +3070,16 @@ assert.match(read('README.md'), /Log → Screenshot/);
 assert.match(read('README.ja.md'), /Log → Screenshot/);
 const rendererSource = read('src/renderer/renderer.js');
 const terminalBufferColorsSource = read('src/renderer/terminal-buffer-colors.js');
+const normalizeUiLocaleSource = rendererSource.slice(
+  rendererSource.indexOf('function normalizeUiLocale'),
+  rendererSource.indexOf('function configuredUiLocale'),
+);
+assert.match(normalizeUiLocaleSource, /function normalizeUiLocale/);
+const normalizeUiLocale = vm.runInNewContext(`${normalizeUiLocaleSource}; normalizeUiLocale`);
+assert.equal(normalizeUiLocale('ja-JP'), 'ja');
+assert.equal(normalizeUiLocale('ja_JP'), 'ja');
+assert.equal(normalizeUiLocale('en-GB'), 'en');
+assert.equal(normalizeUiLocale('fr-FR'), 'auto');
 assert.match(rendererSource, /saveScreenScreenshot/);
 assert.match(rendererSource, /listScreenScreenshots/);
 assert.match(rendererSource, /showScreenScreenshot/);

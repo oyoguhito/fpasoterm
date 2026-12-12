@@ -4468,23 +4468,30 @@ fn terminal_encoding_name(encoding: TerminalEncoding) -> &'static str {
     }
 }
 
-// Normalizes the small supported UI locale set. The renderer can refine auto
-// using navigator.language, while terminal children receive the explicit
-// choice so workflow helpers have a stable locale without browser APIs.
+// Normalizes the supported UI languages and their regional variants. The
+// renderer can refine auto using navigator.language, while terminal children
+// receive an explicit choice so workflow helpers have a stable locale without
+// browser APIs.
+fn normalize_ui_locale(value: &str) -> Option<&'static str> {
+    let normalized = value.trim().to_ascii_lowercase().replace('_', "-");
+    if normalized.is_empty() || normalized == "auto" {
+        Some("auto")
+    } else if normalized == "ja" || normalized.starts_with("ja-") {
+        Some("ja")
+    } else if normalized == "en" || normalized.starts_with("en-") {
+        Some("en")
+    } else {
+        None
+    }
+}
+
 fn configured_ui_locale(config: &Config) -> &'static str {
-    match config
+    config
         .ui
         .get("locale")
         .and_then(serde_json::Value::as_str)
+        .and_then(normalize_ui_locale)
         .unwrap_or("auto")
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "ja" | "ja-jp" | "ja_jp" => "ja",
-        "en" | "en-us" | "en_us" => "en",
-        _ => "auto",
-    }
 }
 
 // Uses a UTF-8 locale for modern terminal output when the launcher inherited a
@@ -12833,32 +12840,12 @@ fn config_set_terminal_encoding(app: AppHandle, encoding: String) -> Result<Stri
 // Persists the titlebar/workflow language choice. Existing config sections and
 // unrelated user settings remain untouched.
 fn config_set_ui_locale(app: AppHandle, locale: String) -> Result<String, String> {
-    let normalized = match locale
-        .trim()
-        .to_ascii_lowercase()
-        .replace('_', "-")
-        .as_str()
-    {
-        "auto" => "auto",
-        "en" | "en-us" => "en",
-        "ja" | "ja-jp" => "ja",
-        _ => return Err("unsupported locale; choose auto, en, or ja".to_string()),
-    };
+    let normalized = normalize_ui_locale(&locale)
+        .ok_or_else(|| "unsupported locale; choose auto, en, or ja".to_string())?;
     let runtime = runtime_config();
     let config_path = runtime.config_path;
     let mut config = read_toml_config_or_empty(&config_path)?;
-    let root = config
-        .as_table_mut()
-        .ok_or_else(|| "config root must be a TOML table".to_string())?;
-    let ui = root
-        .entry("ui".to_string())
-        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
-        .as_table_mut()
-        .ok_or_else(|| "ui must be a TOML table".to_string())?;
-    ui.insert(
-        "locale".to_string(),
-        toml::Value::String(normalized.to_string()),
-    );
+    set_toml_ui_locale(&mut config, &runtime.active_profile, normalized)?;
     if let Some(parent) = Path::new(&config_path).parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
@@ -12868,6 +12855,39 @@ fn config_set_ui_locale(app: AppHandle, locale: String) -> Result<String, String
         &format!("saved UI locale {normalized} to {config_path}"),
     );
     Ok(config_path)
+}
+
+// Updates root [ui] normally, or the selected [profiles.<name>.ui] overlay so
+// the saved value remains effective after the profile is reloaded.
+fn set_toml_ui_locale(
+    config: &mut toml::Value,
+    active_profile: &str,
+    locale: &str,
+) -> Result<(), String> {
+    let root = config
+        .as_table_mut()
+        .ok_or_else(|| "config root must be a TOML table".to_string())?;
+    let target = if active_profile.is_empty() {
+        root
+    } else {
+        root
+            .get_mut("profiles")
+            .and_then(toml::Value::as_table_mut)
+            .ok_or_else(|| "profiles must be a TOML table when a profile is active".to_string())?
+            .get_mut(active_profile)
+            .and_then(toml::Value::as_table_mut)
+            .ok_or_else(|| format!("active profile '{active_profile}' must be a TOML table"))?
+    };
+    let ui = target
+        .entry("ui".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+        .as_table_mut()
+        .ok_or_else(|| "ui must be a TOML table".to_string())?;
+    ui.insert(
+        "locale".to_string(),
+        toml::Value::String(locale.to_string()),
+    );
+    Ok(())
 }
 
 // Resolved sync-folder paths for the active channel.
@@ -13402,6 +13422,37 @@ fn window_set_bounds(app: AppHandle, bounds: WindowBoundsRequest) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_locale_normalizes_regional_language_tags() {
+        assert_eq!(normalize_ui_locale("auto"), Some("auto"));
+        assert_eq!(normalize_ui_locale("ja-JP"), Some("ja"));
+        assert_eq!(normalize_ui_locale("ja_JP"), Some("ja"));
+        assert_eq!(normalize_ui_locale("en-GB"), Some("en"));
+        assert_eq!(normalize_ui_locale("fr-FR"), None);
+    }
+
+    #[test]
+    fn active_profile_ui_locale_is_persisted_to_its_overlay() {
+        let mut config: toml::Value = toml::from_str(
+            r#"
+[ui]
+locale = "en"
+
+[profiles.japanese.ui]
+locale = "en"
+"#,
+        )
+        .expect("parse profile fixture");
+
+        set_toml_ui_locale(&mut config, "japanese", "ja").expect("save profile locale");
+
+        assert_eq!(config["ui"]["locale"].as_str(), Some("en"));
+        assert_eq!(config["profiles"]["japanese"]["ui"]["locale"].as_str(), Some("ja"));
+        let reloaded: toml::Value = toml::from_str(&toml::to_string(&config).expect("serialize profile fixture"))
+            .expect("reload profile fixture");
+        assert_eq!(reloaded["profiles"]["japanese"]["ui"]["locale"].as_str(), Some("ja"));
+    }
 
     #[test]
     fn identifies_codex_process_names_without_returning_them_to_the_renderer() {

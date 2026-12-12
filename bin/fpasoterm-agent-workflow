@@ -315,9 +315,16 @@ function normalizeLocale(value) {
   fail(`Unsupported locale: ${value}. Choose auto, en, or ja.`);
 }
 
-function detectedLocale() {
-  const system = [process.env.LC_ALL, process.env.LC_MESSAGES, process.env.LC_CTYPE, process.env.LANG]
+function detectedLocale(environment = process.env, systemLocale = () => Intl.DateTimeFormat().resolvedOptions().locale) {
+  let system = [environment.LC_ALL, environment.LC_MESSAGES, environment.LC_CTYPE, environment.LANG]
     .find((value) => String(value || '').trim());
+  if (!system) {
+    try {
+      system = systemLocale();
+    } catch {
+      system = '';
+    }
+  }
   return String(system || '').toLowerCase().replace('_', '-').startsWith('ja') ? 'ja' : 'en';
 }
 
@@ -1367,6 +1374,7 @@ module.exports = {
   codexCommand,
   codexArguments,
   defaultWorkflowBranch,
+  detectedLocale,
   effectiveLocale,
   installWorkflowCompletion,
   liveFpasotermWindowCount,

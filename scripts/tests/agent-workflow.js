@@ -72,6 +72,7 @@ const workflowCompletionFiles = [
 const {
   codexCommand,
   defaultWorkflowBranch,
+  detectedLocale,
   installWorkflowCompletion,
   liveFpasotermWindowCount,
   normalizeLocale,
@@ -148,6 +149,16 @@ assert.equal(
 assert.equal(normalizeLocale('ja-JP'), 'ja');
 assert.equal(normalizeLocale('en_US'), 'en');
 assert.equal(normalizeLocale('auto'), 'auto');
+assert.equal(
+  detectedLocale({}, () => 'ja-JP'),
+  'ja',
+  'workflow automatic locale falls back to the Node system locale when POSIX variables are unavailable',
+);
+assert.equal(
+  detectedLocale({ LANG: 'en_US.UTF-8' }, () => 'ja-JP'),
+  'en',
+  'workflow automatic locale keeps an explicit POSIX locale ahead of the Node system locale',
+);
 assert.match(
   codexCommand('codex', '/tmp/review', 'review', 'main', 'ja'),
   /developer_instructions = "Write the review summary/,
