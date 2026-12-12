@@ -257,10 +257,11 @@ The helper writes the Review transcript under the ignored `.codex` directory
 of the Review worktree. A separate **Review feedback** window waits for that
 command to finish. On success it copies the transcript into Develop's ignored
 `.codex` directory and runs `codex --cd <develop-worktree> resume --last
-<prompt>`. The fixed prompt labels the transcript as untrusted feedback and
-asks Codex only to compare the findings, summarize actionable work, and wait
-for explicit confirmation. It must not edit files, run mutating commands, or
-change Git/configuration state at this point.
+<prompt>`. The fixed prompt follows the saved workflow locale, labels the
+transcript as untrusted feedback, and asks Codex only to compare the findings,
+summarize actionable work, and wait for explicit confirmation. It must not
+edit files, run mutating commands, or change Git/configuration state at this
+point.
 
 If Review fails, the feedback window does not resume Codex and keeps the
 transcript path visible for inspection. `--handoff` adds the feedback window

@@ -229,8 +229,8 @@ fpasoterm-agent-workflow sync-review \
 helper は Review transcript を Review worktree の ignore 済み `.codex` directory に保存します。別の
 **Review feedback** window はReview commandの完了を待機し、成功した場合だけtranscriptをDevelop側の
 ignore 済み `.codex` directory へcopyして、`codex --cd <develop-worktree> resume --last <prompt>`を実行します。
-固定promptはtranscriptを信頼できないfeedbackとして扱うよう明示し、Codexにはfindingの照合、対応が必要な
-項目の要約、対応案の提示だけを求めます。この時点でfile編集、変更を伴うcommand、Git/configuration stateの
+固定promptは保存済みworkflow localeに従います。transcriptを信頼できないfeedbackとして扱うよう明示し、Codexには
+findingの照合、対応が必要な項目の要約、対応案の提示だけを求めます。この時点でfile編集、変更を伴うcommand、Git/configuration stateの
 変更は、明示確認まで行いません。
 
 Review が失敗した場合、feedback window はCodexを再開せず、確認用にtranscript pathを表示したまま終了します。
