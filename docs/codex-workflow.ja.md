@@ -29,6 +29,7 @@ flowchart TD
   Commit["clean な feature commit"]
   Sync["2. sync-review<br/>Review を最新 commit へ移動"]
   ReviewWindow["Review fpasoterm<br/>codex review --base BASE"]
+  FeedbackWindow["任意の Review feedback fpasoterm<br/>resume --last; 計画のみ"]
   TestWindow["任意の Test fpasoterm<br/>指定 command を実行"]
   Decision["人が review 結果を判断"]
   Release["release branch / final review / CI<br/>merge・tag・publish"]
@@ -39,6 +40,8 @@ flowchart TD
   DevelopWT -->|--cwd| DevelopWindow
   DevelopWindow --> Changes --> Commit --> Sync --> ReviewWT
   ReviewWT -->|--cwd| ReviewWindow
+  ReviewWindow -->|--handoff 成功後| FeedbackWindow
+  FeedbackWindow -->|--cwd| DevelopWT
   ReviewWT -->|--cwd| TestWindow
   DevelopWT -. resume --last .-> DevelopWindow
   ReviewWindow --> Decision
@@ -211,6 +214,28 @@ fpasoterm-agent-workflow sync-review \
 `sync-review` は Develop worktree に uncommitted change がある場合には実行を拒否します。初回に
 まだ workflow が無い場合は、同じ branch と base で Develop / Review directory を自動作成してから
 Review を同期します。review command は `codex review --base main` であり、Review worktree を編集しません。
+
+### Review の結果を Develop へ戻す
+
+成功した Review の結果を最新の Develop Codex session へ引き継ぐ場合は、`--handoff` を追加します。
+
+```sh
+fpasoterm-agent-workflow sync-review \
+  --project ~/src/fpasoterm \
+  --branch feat/example \
+  --handoff
+```
+
+helper は Review transcript を Review worktree の ignore 済み `.codex` directory に保存します。別の
+**Review feedback** window はReview commandの完了を待機し、成功した場合だけtranscriptをDevelop側の
+ignore 済み `.codex` directory へcopyして、`codex --cd <develop-worktree> resume --last <prompt>`を実行します。
+固定promptはtranscriptを信頼できないfeedbackとして扱うよう明示し、Codexにはfindingの照合、対応が必要な
+項目の要約、対応案の提示だけを求めます。この時点でfile編集、変更を伴うcommand、Git/configuration stateの
+変更は、明示確認まで行いません。
+
+Review が失敗した場合、feedback window はCodexを再開せず、確認用にtranscript pathを表示したまま終了します。
+`--handoff` を指定するとfeedback windowもTileの対象になります。既にDevelop windowがある場合、Reviewと
+feedbackでworkflow windowは三つです（Testを指定した場合はさらに一つ増えます）。
 
 source checkout から直接起動する場合も `bin/fpasoterm-agent-workflow` は実行可能です。ただし Node 22 を
 PATHに置く必要があります。Miseを使う環境では `mise exec node@22 -- bin/fpasoterm-agent-workflow ...` を使います。

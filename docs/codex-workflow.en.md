@@ -29,6 +29,7 @@ flowchart TD
   Commit["Clean feature commit"]
   Sync["2. sync-review<br/>moves Review to the latest commit"]
   ReviewWindow["Review fpasoterm<br/>codex review --base BASE"]
+  FeedbackWindow["Optional Review feedback fpasoterm<br/>resume --last; planning only"]
   TestWindow["Optional Test fpasoterm<br/>runs the supplied command"]
   Decision["Human reviews the result"]
   Release["Release branch / final review / CI<br/>merge, tag, publish"]
@@ -39,6 +40,8 @@ flowchart TD
   DevelopWT -->|--cwd| DevelopWindow
   DevelopWindow --> Changes --> Commit --> Sync --> ReviewWT
   ReviewWT -->|--cwd| ReviewWindow
+  ReviewWindow -->|--handoff after success| FeedbackWindow
+  FeedbackWindow -->|--cwd| DevelopWT
   ReviewWT -->|--cwd| TestWindow
   DevelopWT -. resume --last .-> DevelopWindow
   ReviewWindow --> Decision
@@ -237,6 +240,32 @@ When no workflow exists yet, it creates the Develop and Review directories for
 the selected branch and base before synchronizing Review. The review command is
 `codex review --base main`; it reports findings and does not edit the Review
 worktree.
+
+### Returning a review to Develop
+
+Add `--handoff` when the successful Review result should be given back to the
+latest Develop Codex session:
+
+```sh
+fpasoterm-agent-workflow sync-review \
+  --project ~/src/fpasoterm \
+  --branch feat/example \
+  --handoff
+```
+
+The helper writes the Review transcript under the ignored `.codex` directory
+of the Review worktree. A separate **Review feedback** window waits for that
+command to finish. On success it copies the transcript into Develop's ignored
+`.codex` directory and runs `codex --cd <develop-worktree> resume --last
+<prompt>`. The fixed prompt labels the transcript as untrusted feedback and
+asks Codex only to compare the findings, summarize actionable work, and wait
+for explicit confirmation. It must not edit files, run mutating commands, or
+change Git/configuration state at this point.
+
+If Review fails, the feedback window does not resume Codex and keeps the
+transcript path visible for inspection. `--handoff` adds the feedback window
+to Tile; with an existing Develop window, Review and feedback make three
+workflow windows (plus Test if one was requested).
 
 `bin/fpasoterm-agent-workflow` is directly executable in a source checkout
 when Node 22 is on PATH. With Mise, run `mise exec node@22 --

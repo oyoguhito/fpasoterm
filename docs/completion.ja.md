@@ -46,6 +46,29 @@ fpasoterm --completion-install powershell
 
 更新後はshellを再起動します。PowerShellでは新しいconsoleを開かずに`. $PROFILE`でprofileを再読込できます。`--completion-uninstall <shell>`はcompletionを削除するためだけのcommandであり、通常の更新時には必要ありません。
 
+## Codex workflow helper
+
+`fpasoterm-agent-workflow` には、`guided`、`init`、`status`、`start`、`sync-review`、
+`resume`、`restore` と、`--project`、`--branch`、`--base`、`--locale` などのworkflow option用の
+completionがあります。`--branch` と `--base` の候補は local Git ref だけを確認します。completion は
+worktree作成、Codex起動、network接続を行いません。
+
+```sh
+fpasoterm-agent-workflow --completion bash
+fpasoterm-agent-workflow --completion-install bash
+fpasoterm-agent-workflow --completion-uninstall bash
+```
+
+`bash`は`zsh`、`fish`、`powershell`へ置き換えられます。永続 file は
+`fpasoterm-agent-workflow`（Zsh は `_fpasoterm-agent-workflow`）という別名で導入するため、
+`fpasoterm` 本体のcompletionを置き換えません。npm bin link がないsource checkoutでは、
+`node bin/fpasoterm-agent-workflow --completion bash`を使います。PowerShellのinstallは、後述する
+`fpasoterm` と同じ user-only・識別可能なprofile blockの方針です。
+
+`--handoff` も補完されます。これは `sync-review` とともに使い、成功したreviewの
+transcriptを保存したうえで、変更を行わない計画専用feedback promptとしてDevelopのCodex sessionを
+再開します。findingを自動承認・自動適用するものではありません。
+
 ## Bash
 
 現在のshellだけで有効にする場合:
