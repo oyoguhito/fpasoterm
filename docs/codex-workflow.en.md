@@ -60,7 +60,7 @@ existing release process.
 ## Window and automation boundary
 
 Visible fpasoterm windows are opened only when a local desktop session runs
-`start`, `sync-review`, `resume-review`, or `resume` (or guided choices **2**, **3**, **4**, or **5**)
+`start`, `sync-review`, `resume-review`, `resume-feedback`, or `resume` (or guided choices **2** through **6**)
 without `--no-launch`. The helper starts `codex` in the Develop window and
 starts `codex exec review` in the Review window, but it is not a background daemon:
 editing files in another Codex/API/remote-agent session does not itself open or
@@ -159,8 +159,9 @@ menu asks for a project directory and then offers:
 3. Review the latest committed work and optionally run tests.
 4. Resume the latest Codex task for that feature branch.
 5. Resume the latest interrupted Review after usage becomes available again.
-6. Show the saved workflow paths and configuration.
-7. Choose Automatic, English, or Japanese for the display language.
+6. Re-send the latest saved Review feedback when its first prompt did not run.
+7. Show the saved workflow paths and configuration.
+8. Choose Automatic, English, or Japanese for the display language.
 
 Each operation that writes configuration or creates worktrees asks for `y`
 first. Enter `0` to leave the helper. The menu needs a real terminal; scripts
@@ -170,7 +171,7 @@ start it explicitly with `fpasoterm-agent-workflow guided`.
 When launched inside `fpasoterm`, the titlebar **Language** menu supplies its
 `ui.locale` choice to the shell as `FPASOTERM_LOCALE`. With `ja`, the guided
 menu and Codex review summaries/findings are written in Japanese. Outside
-fpasoterm, option **7) Language** saves the equivalent local preference for
+fpasoterm, option **8) Language** saves the equivalent local preference for
 the project. `auto` follows the OS locale; `en` and `ja` are explicit.
 
 ## First-time setup
@@ -307,13 +308,29 @@ This is different from a limit reached **after** Review succeeds. With
 `--handoff`, the Review feedback window resumes a Develop Codex conversation.
 If that Develop/feedback conversation reaches its limit, the Review has
 already finished; use guided choice **4** or the ordinary `resume` command,
-not `resume-review`:
+not `resume-review`, when the saved feedback prompt had already been sent:
 
 ```sh
 fpasoterm-agent-workflow resume \
   --project ~/src/fpasoterm \
   --branch feat/example
 ```
+
+If the Review feedback window stopped before its first summary appears, or the
+prompt was never submitted, use guided choice **6** or `resume-feedback`
+instead. It finds the latest saved `.codex/.../review-feedback/*.md` file and
+re-sends the fixed, non-mutating feedback prompt automatically; you do not
+need to copy the transcript path or reconstruct the prompt.
+
+```sh
+fpasoterm-agent-workflow resume-feedback \
+  --project ~/src/fpasoterm \
+  --branch feat/example
+```
+
+Use `resume-feedback` only for a feedback handoff whose initial prompt did not
+run. It deliberately repeats the saved feedback prompt, so using it after a
+completed feedback summary would ask Codex to review the same findings again.
 
 Every completed Review saves its transcript locally and ends with an explicit
 message that the **Review** window can be closed. With `--handoff`, only the

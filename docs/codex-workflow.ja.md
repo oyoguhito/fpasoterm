@@ -59,7 +59,7 @@ merge、tag、publish は window や helper が実行せず、人が既存の re
 ## window 表示と自動化の境界
 
 表示される fpasoterm window を開くのは、local desktop session から `--no-launch` を付けずに
-`start`、`sync-review`、`resume-review`、`resume`（guided の **2**、**3**、**4**、**5**）を実行した場合だけです。helper は
+`start`、`sync-review`、`resume-review`、`resume-feedback`、`resume`（guided の **2**から**6**）を実行した場合だけです。helper は
 Develop window で `codex`、Review window で `codex exec review` を開始しますが、background daemon ではありません。
 別の Codex/API/remote agent session が file を編集しただけでは、desktop window は自動で作成・表示されません。
 
@@ -142,8 +142,9 @@ command を覚えていなくても番号を選んで進められます。projec
 3. 最新の commit 済み変更を review し、必要なら test を実行する。
 4. その feature branch で最後に使った Codex task を再開する。
 5. usage が再び利用可能になった後、中断した Review を再開する。
-6. 保存済み workflow path と設定を表示する。
-7. 表示言語を Automatic / English / 日本語から選ぶ。
+6. 最初のpromptが実行されなかった保存済み Review feedback を再送する。
+7. 保存済み workflow path と設定を表示する。
+8. 表示言語を Automatic / English / 日本語から選ぶ。
 
 設定変更・worktree 作成の前には `y` の確認を表示します。`0` で終了します。対話モードには実際の
 terminal が必要です。script や CI では以降に記載する command を使用してください。明示的に起動する
@@ -151,7 +152,7 @@ terminal が必要です。script や CI では以降に記載する command を
 
 `fpasoterm` 内から起動する場合はtitlebar menuの **Language** で選んだ`ui.locale`が
 `FPASOTERM_LOCALE`としてshellへ渡されます。`ja`ではguided menuとCodex reviewのsummary/findingを
-日本語で表示します。terminal外から起動した場合も、menuの **7) 表示言語** でprojectごとのlocal設定を
+日本語で表示します。terminal外から起動した場合も、menuの **8) 表示言語** でprojectごとのlocal設定を
 保存できます。`auto`はOS localeを使い、`en`/`ja`は明示指定です。
 
 ## 初回設定
@@ -267,13 +268,26 @@ review runを作成します。新しいcheckpointを独立してreviewしたい
 
 これは **Review成功後** にlimitへ達した場合とは異なります。`--handoff`使用時、Review feedback windowはDevelop側の
 Codex conversationを再開します。そのDevelop / feedback conversationがlimitへ達した場合、Reviewはすでに完了しているため、
-`resume-review`ではなくguided の **4** または通常の`resume`を使います。
+feedback用promptが送信済みであれば、`resume-review`ではなくguided の **4** または通常の`resume`を使います。
 
 ```sh
 fpasoterm-agent-workflow resume \
   --project ~/src/fpasoterm \
   --branch feat/example
 ```
+
+Review feedback windowで最初のsummaryが表示される前に停止した、またはprompt自体が送信されなかった場合は、guided の **6** または
+`resume-feedback`を使います。最新の`.codex/.../review-feedback/*.md`を見つけ、固定された変更を行わないfeedback promptを自動で
+再送するため、transcript pathやprompt内容をcopyして作り直す必要はありません。
+
+```sh
+fpasoterm-agent-workflow resume-feedback \
+  --project ~/src/fpasoterm \
+  --branch feat/example
+```
+
+`resume-feedback`は最初のfeedback promptが実行されなかった場合だけ使用してください。保存済みfeedback promptを意図的に再送するため、
+既にfeedbackのsummaryが完了した後に使うと、同じfindingを再確認するようCodexへ依頼することになります。
 
 すべてのReviewはtranscriptをlocalに保存し、完了時に **Review** windowを閉じてよいことを明示表示します。
 `--handoff` を指定した場合、Developの再開を待つ間も動作を続けるのは、別の **Review feedback** windowだけです。

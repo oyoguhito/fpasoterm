@@ -49,7 +49,7 @@ _fpasoterm_agent_workflow() {
   esac
 
   if [[ "$COMP_CWORD" -eq 1 ]]; then
-    COMPREPLY=( $(compgen -W 'guided init status start sync-review resume-review resume restore help' -- "$cur") )
+    COMPREPLY=( $(compgen -W 'guided init status start sync-review resume-review resume-feedback resume restore help' -- "$cur") )
     return
   fi
   COMPREPLY=( $(compgen -W "$options" -- "$cur") )

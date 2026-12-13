@@ -49,7 +49,7 @@ fpasoterm --completion-install powershell
 ## Codex workflow helper
 
 `fpasoterm-agent-workflow` には、`guided`、`init`、`status`、`start`、`sync-review`、
-`resume-review`、`resume`、`restore` と、`--project`、`--branch`、`--base`、`--locale` などのworkflow option用の
+`resume-review`、`resume-feedback`、`resume`、`restore` と、`--project`、`--branch`、`--base`、`--locale` などのworkflow option用の
 completionがあります。`--branch` と `--base` の候補は local Git ref だけを確認します。completion は
 worktree作成、Codex起動、network接続を行いません。
 
@@ -70,6 +70,7 @@ transcriptを保存したうえで、変更を行わない計画専用feedback p
 再開します。findingを自動承認・自動適用するものではありません。
 usage / rate limitで保存済みReviewが停止した場合は、`resume-review`で新しいreviewを作成せずに
 同じReview sessionを継続します。
+成功したReviewのfeedback promptがDevelopへ送信されなかった場合だけ、`resume-feedback`で最新の保存済みfeedbackを安全に再送します。
 
 ## Bash
 

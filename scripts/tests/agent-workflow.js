@@ -60,6 +60,11 @@ assert.match(
 );
 assert.match(
   launcherSource,
+  /resume-feedback/,
+  'the workflow helper can re-send a saved feedback prompt after an interrupted handoff',
+);
+assert.match(
+  launcherSource,
   /You can close this Review window/,
   'completed Reviews tell the user that their window can be closed',
 );
@@ -94,6 +99,7 @@ for (const [shell, fileName, expected] of workflowCompletionFiles) {
   const completion = fs.readFileSync(path.join(root, 'completions', fileName), 'utf8');
   assert.match(completion, expected, `workflow ${shell} completion content`);
   assert.match(completion, /resume-review/, `workflow ${shell} completion includes interrupted Review recovery`);
+  assert.match(completion, /resume-feedback/, `workflow ${shell} completion includes feedback handoff recovery`);
 }
 assert.throws(() => workflowCompletionFile('invalid'), /unsupported completion shell/);
 const workflowCompletionDataHome = path.join(temporary, 'workflow-completion-data');
@@ -356,10 +362,24 @@ try {
     /would continue the saved Review/,
     'resume-review selects the saved interrupted Review without creating a new review run',
   );
+  const feedbackDirectory = path.join(workflow.develop, '.codex', 'fpasoterm-agent-workflow', 'review-feedback');
+  const feedbackFile = path.join(feedbackDirectory, 'review-test-interrupted-feedback.md');
+  fs.mkdirSync(feedbackDirectory, { recursive: true });
+  fs.writeFileSync(feedbackFile, '# Review feedback handoff\n\npartial transcript\n');
+  assert.match(
+    run(process.execPath, [launcher, 'resume-feedback', '--project', repository, '--branch', 'feat/agent-workflow', '--no-launch']),
+    /would resume Develop with saved Review feedback/,
+    'resume-feedback finds the latest saved feedback without making the user reconstruct its prompt',
+  );
   assert.match(
     run(process.execPath, [launcher, 'status', '--project', repository]),
     /(?:continue|継続): fpasoterm-agent-workflow resume-review/,
     'workflow status exposes a safe continuation command for an interrupted Review',
+  );
+  assert.match(
+    run(process.execPath, [launcher, 'status', '--project', repository]),
+    /(?:re-send|再送): fpasoterm-agent-workflow resume-feedback/,
+    'workflow status exposes a safe feedback re-send command',
   );
 
   run(process.execPath, [launcher, 'resume', '--project', repository, '--branch', 'feat/agent-workflow', '--no-launch']);

@@ -59,7 +59,7 @@ only to remove completion; it is not needed for a normal update.
 ## Codex workflow helper
 
 `fpasoterm-agent-workflow` has its own completion for `guided`, `init`,
-`status`, `start`, `sync-review`, `resume-review`, `resume`, and `restore`, together with the
+`status`, `start`, `sync-review`, `resume-review`, `resume-feedback`, `resume`, and `restore`, together with the
 workflow options such as `--project`, `--branch`, `--base`, and `--locale`.
 `--branch` and `--base` query local Git refs only; completion does not create
 worktrees, start Codex, or access the network.
@@ -82,6 +82,8 @@ successful review transcript and resume the Develop Codex session with a
 planning-only feedback prompt; it does not approve or apply the findings.
 Use `resume-review` after a saved Review stopped at a usage or rate limit; it
 continues the saved Review session rather than starting another review.
+Use `resume-feedback` only when a successful Review's feedback prompt was not
+submitted to Develop; it re-sends the latest saved feedback safely.
 
 ## Bash
 

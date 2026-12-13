@@ -10,6 +10,7 @@ complete -c fpasoterm-agent-workflow -n '__fish_use_subcommand' -a status -d 'Sh
 complete -c fpasoterm-agent-workflow -n '__fish_use_subcommand' -a start -d 'Create Develop and Review worktrees'
 complete -c fpasoterm-agent-workflow -n '__fish_use_subcommand' -a sync-review -d 'Review committed changes'
 complete -c fpasoterm-agent-workflow -n '__fish_use_subcommand' -a resume-review -d 'Continue the latest interrupted Review session'
+complete -c fpasoterm-agent-workflow -n '__fish_use_subcommand' -a resume-feedback -d 'Re-send the latest saved Review feedback to Develop'
 complete -c fpasoterm-agent-workflow -n '__fish_use_subcommand' -a resume -d 'Resume the latest Develop Codex session'
 complete -c fpasoterm-agent-workflow -n '__fish_use_subcommand' -a restore -d 'Restore the saved project configuration'
 complete -c fpasoterm-agent-workflow -n '__fish_use_subcommand' -a help -d 'Show help'

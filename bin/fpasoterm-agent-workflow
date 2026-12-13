@@ -40,6 +40,7 @@ Commands:
   sync-review   Move the generated Review worktree to the latest clean Develop commit,
                 then open a non-mutating Codex branch review window.
   resume-review Continue the latest interrupted Review in its saved Codex session.
+  resume-feedback Re-send the latest saved Review feedback prompt to Develop.
   resume        Open the Develop window with codex resume --last.
   restore       Restore the backed-up project config (requires --yes).
 
@@ -70,6 +71,7 @@ Examples:
   fpasoterm-agent-workflow sync-review --project ~/src/fpasoterm --branch feat/menu --test "npm test"
   fpasoterm-agent-workflow sync-review --project ~/src/fpasoterm --branch feat/menu --handoff
   fpasoterm-agent-workflow resume-review --project ~/src/fpasoterm --branch feat/menu --handoff
+  fpasoterm-agent-workflow resume-feedback --project ~/src/fpasoterm --branch feat/menu
   fpasoterm-agent-workflow resume --project ~/src/fpasoterm --branch feat/menu
   fpasoterm-agent-workflow --completion bash
 
@@ -582,6 +584,19 @@ function reviewFeedbackDirectory(workflow) {
   return path.join(workflow.develop, '.codex', 'fpasoterm-agent-workflow', 'review-feedback');
 }
 
+function latestReviewFeedback(workflow) {
+  const directory = reviewFeedbackDirectory(workflow);
+  if (!fs.existsSync(directory)) return null;
+  const candidates = fs.readdirSync(directory, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /^review-.+-feedback\.md$/.test(entry.name))
+    .map((entry) => {
+      const feedback = path.join(directory, entry.name);
+      return { feedback, modifiedAt: fs.statSync(feedback).mtimeMs };
+    })
+    .sort((left, right) => right.modifiedAt - left.modifiedAt);
+  return candidates[0]?.feedback || null;
+}
+
 function reviewArtifactFromPaths(workflow, reportPath, statusPath) {
   if (!reportPath || !statusPath) fail('Review artifacts require both a report and a status path.');
   const directory = reviewArtifactDirectory(workflow);
@@ -622,6 +637,15 @@ function developResumeCommand(root, workflow) {
   return [
     'fpasoterm-agent-workflow',
     'resume',
+    '--project', shellQuote(root),
+    '--branch', shellQuote(workflow.branch),
+  ].join(' ');
+}
+
+function feedbackResumeCommand(root, workflow) {
+  return [
+    'fpasoterm-agent-workflow',
+    'resume-feedback',
     '--project', shellQuote(root),
     '--branch', shellQuote(workflow.branch),
   ].join(' ');
@@ -966,6 +990,16 @@ async function openWorkflowWindows(root, workflow, options, action, savedArtifac
     }
   } else if (action === 'resume') {
     terminalCommand(terminal, workflow.develop, `${titlePrefix} - Develop (resumed)`, codexCommand(codex, workflow.develop, 'resume', undefined, locale), options.dryRun);
+  } else if (action === 'resume-feedback') {
+    const feedbackPath = savedArtifacts;
+    const relativeFeedbackPath = path.relative(workflow.develop, feedbackPath);
+    terminalCommand(
+      terminal,
+      workflow.develop,
+      `${titlePrefix} - Review feedback (resumed)`,
+      codexCommand(codex, workflow.develop, 'resume', undefined, locale, reviewFeedbackPrompt(relativeFeedbackPath, locale)),
+      options.dryRun,
+    );
   }
 }
 
@@ -1122,6 +1156,23 @@ async function resumeReview(root, options) {
   }
   const artifacts = prepareReviewContinuation(workflow, interrupted);
   await openWorkflowWindows(root, workflow, resumeOptions, 'resume-review', artifacts);
+}
+
+async function resumeFeedback(root, options) {
+  const workflow = findWorkflow(root, requireBranch(options));
+  verifyWorktree(workflow.develop, root, 'Develop worktree');
+  const feedbackPath = latestReviewFeedback(workflow);
+  if (!feedbackPath) {
+    fail('No saved Review feedback was found. Run sync-review with --handoff first.');
+  }
+  if (!isWithin(reviewFeedbackDirectory(workflow), feedbackPath)) {
+    fail('Saved Review feedback must remain inside the generated Develop worktree.');
+  }
+  if (!options.launch || options.dryRun) {
+    console.log(`would resume Develop with saved Review feedback from ${feedbackPath}`);
+    return;
+  }
+  await openWorkflowWindows(root, workflow, options, 'resume-feedback', feedbackPath);
 }
 
 function writeJsonAtomically(filePath, value) {
@@ -1355,6 +1406,17 @@ function status(root, options = {}) {
         `    継続: ${reviewResumeCommand(root, workflow, Boolean(latest.metadata.handoff))}`,
       ));
     }
+    const feedbackPath = latestReviewFeedback(workflow);
+    if (feedbackPath) {
+      console.log(text(locale,
+        `    feedback: saved (${feedbackPath})`,
+        `    feedback: 保存済み (${feedbackPath})`,
+      ));
+      console.log(text(locale,
+        `    re-send: ${feedbackResumeCommand(root, workflow)}`,
+        `    再送: ${feedbackResumeCommand(root, workflow)}`,
+      ));
+    }
   }
 }
 
@@ -1411,13 +1473,14 @@ async function guided(options = {}) {
       console.log(text(locale, '3) Review the latest committed work', '3) commit 済みの変更を review'));
       console.log(text(locale, '4) Resume the last Codex task', '4) 前回の Codex を再開'));
       console.log(text(locale, '5) Resume an interrupted Review', '5) 中断した Review を再開'));
-      console.log(text(locale, '6) Show workflow status', '6) 状態を表示'));
-      console.log(text(locale, '7) Language', '7) 表示言語'));
+      console.log(text(locale, '6) Re-send saved Review feedback', '6) 保存済み Review feedback を再送'));
+      console.log(text(locale, '7) Show workflow status', '7) 状態を表示'));
+      console.log(text(locale, '8) Language', '8) 表示言語'));
       console.log(text(locale, '0) Exit', '0) 終了'));
       const choice = (await terminal.question(text(locale, 'Choose a number: ', '番号を選択: '))).trim();
       if (choice === '0' || choice.toLowerCase() === 'q' || choice.toLowerCase() === 'quit') return;
-      if (!['1', '2', '3', '4', '5', '6', '7'].includes(choice)) {
-        console.log(text(locale, 'Please enter 0 through 7.', '0 から 7 を入力してください。'));
+      if (!['1', '2', '3', '4', '5', '6', '7', '8'].includes(choice)) {
+        console.log(text(locale, 'Please enter 0 through 8.', '0 から 8 を入力してください。'));
         continue;
       }
       try {
@@ -1427,7 +1490,7 @@ async function guided(options = {}) {
         ))).trim() || lastProject;
         const root = projectRoot(projectInput);
         lastProject = root;
-        if (choice !== '7') locale = effectiveLocale(root, options.locale);
+        if (choice !== '8') locale = effectiveLocale(root, options.locale);
         if (choice === '1') {
           const confirmed = await terminal.question(text(locale,
             `Add safe Codex settings only to ${root}/.codex/config.toml? [y/N]: `,
@@ -1509,6 +1572,14 @@ async function guided(options = {}) {
           });
           else console.log(text(locale, 'Cancelled.', '中止しました。'));
         } else if (choice === '6') {
+          const branch = await promptSavedWorkflowBranch(terminal, root, 'resume feedback', locale);
+          const confirmed = await terminal.question(text(locale,
+            `Re-send the latest saved Review feedback to ${branch}'s Develop session? [y/N]: `,
+            `${branch} のDevelop sessionへ最新の保存済みReview feedbackを再送しますか? [y/N]: `,
+          ));
+          if (isYes(confirmed)) await resumeFeedback(root, { branch, locale, launch: true, tile: true, dryRun: false });
+          else console.log(text(locale, 'Cancelled.', '中止しました。'));
+        } else if (choice === '7') {
           status(root, { locale });
         } else {
           console.log(text(locale,
@@ -1552,6 +1623,7 @@ async function main(argv = process.argv.slice(2)) {
   if (command === 'start') return start(root, options);
   if (command === 'sync-review') return syncReview(root, options);
   if (command === 'resume-review') return resumeReview(root, options);
+  if (command === 'resume-feedback') return resumeFeedback(root, options);
   if (command === 'resume') return resume(root, options);
   if (command === 'capture-review') return captureReview(root, options);
   if (command === 'wait-review-handoff') return waitReviewHandoff(root, options);
@@ -1584,6 +1656,7 @@ module.exports = {
   reviewArtifactPaths,
   reviewFeedbackPrompt,
   reviewResumePrompt,
+  resumeFeedback,
   resumeReview,
   uninstallWorkflowCompletion,
   updateWorkflowPowerShellProfile,
