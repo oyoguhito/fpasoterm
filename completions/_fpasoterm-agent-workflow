@@ -14,6 +14,7 @@ _fpasoterm_agent_workflow() {
     'status:show saved workflow state'
     'start:create Develop and Review worktrees'
     'sync-review:sync Review to the latest committed Develop revision'
+    'resume-review:continue the latest interrupted Review session'
     'resume:resume the latest Develop Codex session'
     'restore:restore the saved project configuration'
     'help:show help'

@@ -8,7 +8,7 @@ workflow は次の二つの Git worktree を使用します。
 
 - **Develop** は feature branch を checkout する通常の worktree です。Codex が
   編集する範囲はここだけです。
-- **Review** は別の detached worktree です。`codex review --base <base>` の直前に、
+- **Review** は別の detached worktree です。`codex exec review --base <base>` の直前に、
   Develop の clean かつ commit 済み revision へ移動します。
 
 これにより reviewer は開発中の working tree を変更できません。任意の **Test** window
@@ -28,7 +28,9 @@ flowchart TD
   Changes["編集・local test"]
   Commit["clean な feature commit"]
   Sync["2. sync-review<br/>Review を最新 commit へ移動"]
-  ReviewWindow["Review fpasoterm<br/>codex review --base BASE"]
+  ReviewWindow["Review fpasoterm<br/>codex exec review --base BASE"]
+  PausedReview["partial transcript を保存<br/>usage/rate limit 等で中断"]
+  ResumeReview["resume-review<br/>codex exec resume --last"]
   FeedbackWindow["任意の Review feedback fpasoterm<br/>resume --last; 計画のみ"]
   TestWindow["任意の Test fpasoterm<br/>指定 command を実行"]
   Decision["人が review 結果を判断"]
@@ -41,6 +43,7 @@ flowchart TD
   DevelopWindow --> Changes --> Commit --> Sync --> ReviewWT
   ReviewWT -->|--cwd| ReviewWindow
   ReviewWindow -->|--handoff 成功後| FeedbackWindow
+  ReviewWindow -->|中断| PausedReview --> ResumeReview --> ReviewWindow
   FeedbackWindow -->|--cwd| DevelopWT
   ReviewWT -->|--cwd| TestWindow
   DevelopWT -. resume --last .-> DevelopWindow
@@ -56,8 +59,8 @@ merge、tag、publish は window や helper が実行せず、人が既存の re
 ## window 表示と自動化の境界
 
 表示される fpasoterm window を開くのは、local desktop session から `--no-launch` を付けずに
-`start`、`sync-review`、`resume`（guided の **2**、**3**、**4**）を実行した場合だけです。helper は
-Develop window で `codex`、Review window で `codex review` を開始しますが、background daemon ではありません。
+`start`、`sync-review`、`resume-review`、`resume`（guided の **2**、**3**、**4**、**5**）を実行した場合だけです。helper は
+Develop window で `codex`、Review window で `codex exec review` を開始しますが、background daemon ではありません。
 別の Codex/API/remote agent session が file を編集しただけでは、desktop window は自動で作成・表示されません。
 
 fpasoterm 上で見える状態で agent-assisted task を進める場合は、最初に local で guided の **2** を実行し、
@@ -138,8 +141,9 @@ command を覚えていなくても番号を選んで進められます。projec
 2. feature branch、二つの独立 worktree、Develop window を作成する。task名が未定ならbranch入力でEnterを押すと、日時付きの`wip/codex-...` branchを自動作成する。
 3. 最新の commit 済み変更を review し、必要なら test を実行する。
 4. その feature branch で最後に使った Codex task を再開する。
-5. 保存済み workflow path と設定を表示する。
-6. 表示言語を Automatic / English / 日本語から選ぶ。
+5. usage が再び利用可能になった後、中断した Review を再開する。
+6. 保存済み workflow path と設定を表示する。
+7. 表示言語を Automatic / English / 日本語から選ぶ。
 
 設定変更・worktree 作成の前には `y` の確認を表示します。`0` で終了します。対話モードには実際の
 terminal が必要です。script や CI では以降に記載する command を使用してください。明示的に起動する
@@ -147,7 +151,7 @@ terminal が必要です。script や CI では以降に記載する command を
 
 `fpasoterm` 内から起動する場合はtitlebar menuの **Language** で選んだ`ui.locale`が
 `FPASOTERM_LOCALE`としてshellへ渡されます。`ja`ではguided menuとCodex reviewのsummary/findingを
-日本語で表示します。terminal外から起動した場合も、menuの **6) 表示言語** でprojectごとのlocal設定を
+日本語で表示します。terminal外から起動した場合も、menuの **7) 表示言語** でprojectごとのlocal設定を
 保存できます。`auto`はOS localeを使い、`en`/`ja`は明示指定です。
 
 ## 初回設定
@@ -213,7 +217,7 @@ fpasoterm-agent-workflow sync-review \
 
 `sync-review` は Develop worktree に uncommitted change がある場合には実行を拒否します。初回に
 まだ workflow が無い場合は、同じ branch と base で Develop / Review directory を自動作成してから
-Review を同期します。review command は `codex review --base main` であり、Review worktree を編集しません。
+Review を同期します。review command は `codex exec review --base main` であり、Review worktree を編集しません。
 
 ### Review の結果を Develop へ戻す
 
@@ -236,6 +240,30 @@ findingの照合、対応が必要な項目の要約、対応案の提示だけ�
 Review が失敗した場合、feedback window はCodexを再開せず、確認用にtranscript pathを表示したまま終了します。
 `--handoff` を指定するとfeedback windowもTileの対象になります。既にDevelop windowがある場合、Reviewと
 feedbackでworkflow windowは三つです（Testを指定した場合はさらに一つ増えます）。
+
+### usage / rate limit で Review が中断した場合
+
+Codex が usage または rate limit に達すると、Review window はnon-zeroで終了します。partial transcript と
+status は Review worktree の ignore 済み `.codex/fpasoterm-agent-workflow/reviews/` に残るため、削除しないでください。
+Codex が表示するreset時刻を過ぎるか、account が再び利用可能になってから、同じ保存済み Codex review session を再開します。
+
+```sh
+fpasoterm-agent-workflow resume-review \
+  --project ~/src/fpasoterm \
+  --branch feat/example \
+  --handoff
+```
+
+`resume-review` は新しい commit へ同期せず、Develop worktree を編集しません。既存 transcript の末尾へ
+継続結果を追加し、同じ Review worktree から `codex exec resume --last` を実行するため、`--last` の対象はそのReview sessionに
+限定されます。以前の `--handoff` 指定は保持されますが、上記のように明示指定しても安全です。継続が成功すると、`--handoff`指定時だけ結合済みtranscriptを
+使って通常どおりfeedback handoffが一度だけ動作します。Review worktree のrevisionが変化した、または中断したtranscriptが無い場合は、
+安全に停止して新しい`sync-review`を案内します。
+
+中断したReviewを続けるために`sync-review`を使わないでください。`sync-review`は最新のcleanなDevelop commitに対する新しい
+review runを作成します。新しいcheckpointを独立してreviewしたい時だけ使用します。
+
+`fpasoterm-agent-workflow status --project ~/src/fpasoterm`でも、最後に中断したReviewと安全な継続commandを表示できます。
 
 すべてのReviewはtranscriptをlocalに保存し、完了時に **Review** windowを閉じてよいことを明示表示します。
 `--handoff` を指定した場合、Developの再開を待つ間も動作を続けるのは、別の **Review feedback** windowだけです。

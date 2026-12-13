@@ -39,6 +39,7 @@ Commands:
   start         Create separate Develop and Review Git worktrees and open windows.
   sync-review   Move the generated Review worktree to the latest clean Develop commit,
                 then open a non-mutating Codex branch review window.
+  resume-review Continue the latest interrupted Review in its saved Codex session.
   resume        Open the Develop window with codex resume --last.
   restore       Restore the backed-up project config (requires --yes).
 
@@ -68,6 +69,7 @@ Examples:
   fpasoterm-agent-workflow start --project ~/src/fpasoterm --branch feat/menu
   fpasoterm-agent-workflow sync-review --project ~/src/fpasoterm --branch feat/menu --test "npm test"
   fpasoterm-agent-workflow sync-review --project ~/src/fpasoterm --branch feat/menu --handoff
+  fpasoterm-agent-workflow resume-review --project ~/src/fpasoterm --branch feat/menu --handoff
   fpasoterm-agent-workflow resume --project ~/src/fpasoterm --branch feat/menu
   fpasoterm-agent-workflow --completion bash
 
@@ -96,6 +98,9 @@ function parseArgs(argv) {
       options.yes = true;
     } else if (item === '--handoff') {
       options.handoff = true;
+    } else if (item === '--resume-review') {
+      // Internal flag used only by the generated Review terminal command.
+      options.resumeReview = true;
     } else if (['--project', '--branch', '--base', '--test', '--terminal', '--codex', '--locale', '--completion', '--completion-install', '--completion-uninstall', '--review-report', '--review-status'].includes(item)) {
       const value = argv[index + 1];
       if (!value || value.startsWith('--')) fail(`${item} requires a value.`);
@@ -577,17 +582,59 @@ function reviewFeedbackDirectory(workflow) {
   return path.join(workflow.develop, '.codex', 'fpasoterm-agent-workflow', 'review-feedback');
 }
 
-function reviewArtifactFromOptions(workflow, options) {
-  if (!options.reviewReport || !options.reviewStatus) {
-    fail('Internal review capture requires --review-report and --review-status.');
-  }
+function reviewArtifactFromPaths(workflow, reportPath, statusPath) {
+  if (!reportPath || !statusPath) fail('Review artifacts require both a report and a status path.');
   const directory = reviewArtifactDirectory(workflow);
-  const report = path.resolve(options.reviewReport);
-  const status = path.resolve(options.reviewStatus);
+  const report = path.resolve(reportPath);
+  const status = path.resolve(statusPath);
   if (!isWithin(directory, report) || !isWithin(directory, status)) {
     fail('Review artifacts must remain inside the generated Review worktree.');
   }
   return { directory, report, status };
+}
+
+function reviewArtifactFromOptions(workflow, options) {
+  if (!options.reviewReport || !options.reviewStatus) {
+    fail('Internal review capture requires --review-report and --review-status.');
+  }
+  return reviewArtifactFromPaths(workflow, options.reviewReport, options.reviewStatus);
+}
+
+function latestReviewArtifact(workflow) {
+  const directory = reviewArtifactDirectory(workflow);
+  if (!fs.existsSync(directory)) return null;
+  const candidates = fs.readdirSync(directory, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /^review-.+\.json$/.test(entry.name))
+    .map((entry) => {
+      const status = path.join(directory, entry.name);
+      const metadata = readJson(status, null);
+      if (!metadata?.report) return null;
+      const artifacts = reviewArtifactFromPaths(workflow, metadata.report, status);
+      if (metadata.report !== artifacts.report) return null;
+      return { artifacts, metadata, modifiedAt: fs.statSync(status).mtimeMs };
+    })
+    .filter(Boolean)
+    .sort((left, right) => right.modifiedAt - left.modifiedAt);
+  return candidates[0] || null;
+}
+
+function interruptedReviewArtifact(workflow) {
+  const latest = latestReviewArtifact(workflow);
+  if (!latest) fail('No saved Review transcript was found. Start a new sync-review first.');
+  if (latest.metadata.inProgress) fail(`The latest Review is still running: ${latest.artifacts.report}`);
+  if (latest.metadata.succeeded) fail(`The latest Review already completed successfully: ${latest.artifacts.report}. Start sync-review for a new review.`);
+  return latest;
+}
+
+function reviewResumeCommand(root, workflow, handoff) {
+  const pieces = [
+    'fpasoterm-agent-workflow',
+    'resume-review',
+    '--project', shellQuote(root),
+    '--branch', shellQuote(workflow.branch),
+  ];
+  if (handoff) pieces.push('--handoff');
+  return pieces.join(' ');
 }
 
 function reviewFeedbackPrompt(feedbackPath, locale = 'en') {
@@ -606,6 +653,21 @@ function reviewFeedbackPrompt(feedbackPath, locale = 'en') {
     'Read it and compare each finding with the current Develop worktree.',
     'Summarize actionable findings and a proposed response.',
     'Do not edit files, run mutating commands, change Git state, or change configuration until I explicitly confirm.',
+  ].join(' ');
+}
+
+function reviewResumePrompt(locale = 'en') {
+  if (locale === 'ja') {
+    return [
+      '先行する、変更を行わない code review は使用量またはrate limitにより中断しました。',
+      '同じcommitに対するreviewを中断地点から継続し、残りのfindingと最終recommendationを日本語で報告してください。',
+      'fileを編集せず、変更を伴うcommand、Git state、configurationの変更も行わないでください。',
+    ].join(' ');
+  }
+  return [
+    'The preceding non-mutating code review was interrupted by a usage or rate limit.',
+    'Continue reviewing the same commit from where it stopped and report the remaining findings and final recommendation.',
+    'Do not edit files, run mutating commands, or change Git state or configuration.',
   ].join(' ');
 }
 
@@ -693,7 +755,12 @@ function codexArguments(cwd, action, base, locale = 'en', prompt) {
         'developer_instructions = "Write the review summary, every finding, and the final recommendation in Japanese. Keep code identifiers and exact source text unchanged."',
       );
     }
-    pieces.push('review', '--base', base);
+    pieces.push('exec', 'review', '--base', base);
+  }
+  if (action === 'review-resume') {
+    // `exec resume` is non-interactive, so the surrounding capture process can
+    // append the continuation to the original transcript and notify handoff.
+    pieces.push('exec', 'resume', '--last', reviewResumePrompt(locale));
   }
   if (action === 'resume') {
     pieces.push('resume', '--last');
@@ -714,7 +781,7 @@ function workflowHelperCommand(args) {
   return [shellQuote(process.execPath), shellQuote(__filename), ...args.map((item) => shellQuote(item))].join(' ');
 }
 
-function capturedReviewCommand(root, workflow, options, artifacts, codex, locale) {
+function capturedReviewCommand(root, workflow, options, artifacts, codex, locale, resumeReview = false) {
   const args = [
     'capture-review',
     '--project', root,
@@ -725,6 +792,7 @@ function capturedReviewCommand(root, workflow, options, artifacts, codex, locale
     '--locale', locale,
   ];
   if (options.handoff) args.push('--handoff');
+  if (resumeReview) args.push('--resume-review');
   return workflowHelperCommand(args);
 }
 
@@ -839,7 +907,7 @@ async function requestTerminalTile(terminal, { dryRun, expectedCount = 0, locale
   if (message) console.log(message);
 }
 
-async function openWorkflowWindows(root, workflow, options, action) {
+async function openWorkflowWindows(root, workflow, options, action, savedArtifacts = null) {
   const terminal = options.terminal || process.env.FPASOTERM_BIN || 'fpasoterm';
   const codex = options.codex || process.env.CODEX_BIN || 'codex';
   const locale = effectiveLocale(root, options.locale);
@@ -853,12 +921,13 @@ async function openWorkflowWindows(root, workflow, options, action) {
   if (action === 'start') {
     terminalCommand(terminal, workflow.develop, `${titlePrefix} - Develop`, codexCommand(codex, workflow.develop, 'develop', undefined, locale), options.dryRun);
     console.log(`Review is ready after a clean commit: fpasoterm-agent-workflow sync-review --project ${shellQuote(root)} --branch ${shellQuote(workflow.branch)}`);
-  } else if (action === 'review') {
+  } else if (action === 'review' || action === 'resume-review') {
     // Every Review gets a local transcript and an explicit completion message.
     // The optional handoff only adds the second window which waits for it.
-    const artifacts = reviewArtifactPaths(workflow);
-    const reviewCommand = capturedReviewCommand(root, workflow, options, artifacts, codex, locale);
-    terminalCommand(terminal, workflow.review, `${titlePrefix} - Review`, reviewCommand, options.dryRun);
+    const resuming = action === 'resume-review';
+    const artifacts = savedArtifacts || reviewArtifactPaths(workflow);
+    const reviewCommand = capturedReviewCommand(root, workflow, options, artifacts, codex, locale, resuming);
+    terminalCommand(terminal, workflow.review, `${titlePrefix} - Review${resuming ? ' (resumed)' : ''}`, reviewCommand, options.dryRun);
     if (options.handoff) {
       terminalCommand(
         terminal,
@@ -1004,6 +1073,41 @@ async function syncReview(root, options) {
   if (options.launch) await openWorkflowWindows(root, workflow, options, 'review');
 }
 
+function prepareReviewContinuation(workflow, interrupted) {
+  const { artifacts, metadata } = interrupted;
+  const reviewCommit = commandResult('git', ['rev-parse', 'HEAD'], workflow.review);
+  if (metadata.reviewCommit && metadata.reviewCommit !== reviewCommit) {
+    fail('Review worktree revision changed after the interruption. Start a new sync-review instead.');
+  }
+  const next = {
+    ...metadata,
+    version: 2,
+    report: artifacts.report,
+    branch: workflow.branch,
+    base: workflow.base,
+    reviewCommit,
+    attempt: Number.isInteger(metadata.attempt) ? metadata.attempt + 1 : 2,
+    inProgress: true,
+    resumedAt: new Date().toISOString(),
+  };
+  writeJsonAtomically(artifacts.status, next);
+  return artifacts;
+}
+
+async function resumeReview(root, options) {
+  const workflow = findWorkflow(root, requireBranch(options));
+  verifyWorktree(workflow.review, root, 'Review worktree');
+  const interrupted = interruptedReviewArtifact(workflow);
+  const handoff = Boolean(options.handoff || interrupted.metadata.handoff);
+  const resumeOptions = { ...options, handoff };
+  if (!options.launch || options.dryRun) {
+    console.log(`would continue the saved Review at ${interrupted.artifacts.report}`);
+    return;
+  }
+  const artifacts = prepareReviewContinuation(workflow, interrupted);
+  await openWorkflowWindows(root, workflow, resumeOptions, 'resume-review', artifacts);
+}
+
 function writeJsonAtomically(filePath, value) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const temporary = path.join(
@@ -1014,9 +1118,12 @@ function writeJsonAtomically(filePath, value) {
   fs.renameSync(temporary, filePath);
 }
 
-function captureCodexReview(codex, workflow, locale, reportPath) {
+function captureCodexReview(codex, workflow, locale, reportPath, { resume = false } = {}) {
   return new Promise((resolve) => {
-    const report = fs.openSync(reportPath, 'wx');
+    const report = fs.openSync(reportPath, resume ? 'a' : 'wx');
+    if (resume) {
+      fs.writeSync(report, `\n\n===== Review continuation ${new Date().toISOString()} =====\n`);
+    }
     let settled = false;
     const settle = (result) => {
       if (settled) return;
@@ -1026,7 +1133,12 @@ function captureCodexReview(codex, workflow, locale, reportPath) {
     };
     let child;
     try {
-      child = childProcess.spawn(codex, codexArguments(workflow.review, 'review', workflow.base, locale), {
+      child = childProcess.spawn(codex, codexArguments(
+        workflow.review,
+        resume ? 'review-resume' : 'review',
+        workflow.base,
+        locale,
+      ), {
         cwd: workflow.review,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
@@ -1057,20 +1169,44 @@ async function captureReview(root, options) {
   const workflow = findWorkflow(root, requireBranch(options));
   verifyWorktree(workflow.review, root, 'Review worktree');
   const artifacts = reviewArtifactFromOptions(workflow, options);
-  if (fs.existsSync(artifacts.report) || fs.existsSync(artifacts.status)) {
+  const resumeReview = options.resumeReview === true;
+  if (!resumeReview && (fs.existsSync(artifacts.report) || fs.existsSync(artifacts.status))) {
     fail('Refusing to overwrite an existing review artifact. Start sync-review again.');
+  }
+  if (resumeReview && (!fs.existsSync(artifacts.report) || !fs.existsSync(artifacts.status))) {
+    fail('Cannot resume Review because its saved transcript or status is missing. Start a new sync-review instead.');
   }
   fs.mkdirSync(artifacts.directory, { recursive: true });
   const locale = effectiveLocale(root, options.locale);
   const codex = options.codex || process.env.CODEX_BIN || 'codex';
+  const prior = resumeReview ? readJson(artifacts.status, null) : null;
+  if (resumeReview && (!prior || prior.succeeded || !prior.inProgress)) {
+    fail('Review continuation was not prepared. Run resume-review instead of capture-review directly.');
+  }
+  const reviewCommit = commandResult('git', ['rev-parse', 'HEAD'], workflow.review);
+  if (prior?.reviewCommit && prior.reviewCommit !== reviewCommit) {
+    fail('Review worktree revision changed after the interruption. Start a new sync-review instead.');
+  }
+  const attempt = prior?.attempt || 1;
   console.log(text(locale,
-    `Saving this Review transcript to ${artifacts.report}`,
-    `このReview transcriptを ${artifacts.report} に保存します`,
+    resumeReview
+      ? `Continuing this Review transcript at ${artifacts.report}`
+      : `Saving this Review transcript to ${artifacts.report}`,
+    resumeReview
+      ? `このReview transcriptを ${artifacts.report} で継続します`
+      : `このReview transcriptを ${artifacts.report} に保存します`,
   ));
-  const result = await captureCodexReview(codex, workflow, locale, artifacts.report);
+  const result = await captureCodexReview(codex, workflow, locale, artifacts.report, { resume: resumeReview });
   const status = {
-    version: 1,
+    ...(prior || {}),
+    version: 2,
     report: artifacts.report,
+    branch: workflow.branch,
+    base: workflow.base,
+    reviewCommit,
+    attempt,
+    handoff: Boolean(options.handoff || prior?.handoff),
+    inProgress: false,
     completedAt: new Date().toISOString(),
     exitCode: result.exitCode,
     signal: result.signal || null,
@@ -1079,7 +1215,11 @@ async function captureReview(root, options) {
   };
   writeJsonAtomically(artifacts.status, status);
   if (!status.succeeded) {
-    fail(`Codex review did not complete successfully; the transcript was kept at ${artifacts.report}.`);
+    const resumeCommand = reviewResumeCommand(root, workflow, status.handoff);
+    fail(text(locale,
+      `Codex review did not complete successfully; the transcript was kept at ${artifacts.report}. If it stopped because of a usage or rate limit, wait until access is available, then run:\n${resumeCommand}`,
+      `Codex review は正常終了しませんでした。transcript は ${artifacts.report} に保存されています。使用量またはrate limitで停止した場合は、利用可能になるまで待ってから次を実行してください:\n${resumeCommand}`,
+    ));
   }
   console.log(text(locale,
     `Review completed. Transcript: ${artifacts.report}\nYou can close this Review window.${options.handoff ? ' The Review feedback window will continue with Develop.' : ''}`,
@@ -1090,7 +1230,10 @@ async function captureReview(root, options) {
 async function waitForReviewStatus(statusPath, timeoutMs = 6 * 60 * 60 * 1_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (fs.existsSync(statusPath)) return readJson(statusPath, null);
+    if (fs.existsSync(statusPath)) {
+      const status = readJson(statusPath, null);
+      if (status && !status.inProgress) return status;
+    }
     await pause(500);
   }
   fail(`Timed out waiting for review completion: ${statusPath}`);
@@ -1162,9 +1305,10 @@ async function waitReviewHandoff(root, options) {
 function status(root, options = {}) {
   const configPath = path.join(root, '.codex', 'config.toml');
   const content = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
+  const locale = effectiveLocale(root, options.locale);
   console.log(`project: ${root}`);
   console.log(`config: ${fs.existsSync(configPath) ? configPath : 'missing'}`);
-  console.log(`locale: ${effectiveLocale(root, options.locale)} (saved: ${savedLocale(root)})`);
+  console.log(`locale: ${locale} (saved: ${savedLocale(root)})`);
   for (const key of ['sandbox_mode', 'approval_policy', 'approvals_reviewer']) {
     const value = content.match(new RegExp(`^\\s*${key}\\s*=\\s*(.+)$`, 'm'))?.[1] || 'missing';
     console.log(`${key}: ${value}`);
@@ -1179,6 +1323,22 @@ function status(root, options = {}) {
     console.log(`  ${workflow.branch} (base ${workflow.base})`);
     console.log(`    develop: ${workflow.develop}`);
     console.log(`    review:  ${workflow.review}`);
+    const latest = latestReviewArtifact(workflow);
+    if (latest?.metadata.inProgress) {
+      console.log(text(locale,
+        `    review:  in progress (${latest.artifacts.report})`,
+        `    review:  実行中 (${latest.artifacts.report})`,
+      ));
+    } else if (latest && !latest.metadata.succeeded) {
+      console.log(text(locale,
+        `    review:  interrupted (${latest.artifacts.report})`,
+        `    review:  中断 (${latest.artifacts.report})`,
+      ));
+      console.log(text(locale,
+        `    continue: ${reviewResumeCommand(root, workflow, Boolean(latest.metadata.handoff))}`,
+        `    継続: ${reviewResumeCommand(root, workflow, Boolean(latest.metadata.handoff))}`,
+      ));
+    }
   }
 }
 
@@ -1234,13 +1394,14 @@ async function guided(options = {}) {
       console.log(text(locale, '2) Start a development task', '2) 開発を開始'));
       console.log(text(locale, '3) Review the latest committed work', '3) commit 済みの変更を review'));
       console.log(text(locale, '4) Resume the last Codex task', '4) 前回の Codex を再開'));
-      console.log(text(locale, '5) Show workflow status', '5) 状態を表示'));
-      console.log(text(locale, '6) Language', '6) 表示言語'));
+      console.log(text(locale, '5) Resume an interrupted Review', '5) 中断した Review を再開'));
+      console.log(text(locale, '6) Show workflow status', '6) 状態を表示'));
+      console.log(text(locale, '7) Language', '7) 表示言語'));
       console.log(text(locale, '0) Exit', '0) 終了'));
       const choice = (await terminal.question(text(locale, 'Choose a number: ', '番号を選択: '))).trim();
       if (choice === '0' || choice.toLowerCase() === 'q' || choice.toLowerCase() === 'quit') return;
-      if (!['1', '2', '3', '4', '5', '6'].includes(choice)) {
-        console.log(text(locale, 'Please enter 0 through 6.', '0 から 6 を入力してください。'));
+      if (!['1', '2', '3', '4', '5', '6', '7'].includes(choice)) {
+        console.log(text(locale, 'Please enter 0 through 7.', '0 から 7 を入力してください。'));
         continue;
       }
       try {
@@ -1250,7 +1411,7 @@ async function guided(options = {}) {
         ))).trim() || lastProject;
         const root = projectRoot(projectInput);
         lastProject = root;
-        if (choice !== '6') locale = effectiveLocale(root, options.locale);
+        if (choice !== '7') locale = effectiveLocale(root, options.locale);
         if (choice === '1') {
           const confirmed = await terminal.question(text(locale,
             `Add safe Codex settings only to ${root}/.codex/config.toml? [y/N]: `,
@@ -1313,6 +1474,25 @@ async function guided(options = {}) {
           if (isYes(confirmed)) await resume(root, { branch, locale, launch: true, tile: true, dryRun: false });
           else console.log(text(locale, 'Cancelled.', '中止しました。'));
         } else if (choice === '5') {
+          const branch = await promptSavedWorkflowBranch(terminal, root, 'resume review', locale);
+          const handoff = (await terminal.question(text(locale,
+            'After a successful continuation, send its saved feedback to Develop for a planning-only response? [y/N]: ',
+            '再開したReviewの成功後、保存したfeedbackを変更しない計画専用の応答としてDevelopへ渡しますか? [y/N]: ',
+          ))).trim();
+          const confirmed = await terminal.question(text(locale,
+            `Resume the interrupted Review for ${branch}? [y/N]: `,
+            `${branch} の中断したReviewを再開しますか? [y/N]: `,
+          ));
+          if (isYes(confirmed)) await resumeReview(root, {
+            branch,
+            handoff: isYes(handoff),
+            locale,
+            launch: true,
+            tile: true,
+            dryRun: false,
+          });
+          else console.log(text(locale, 'Cancelled.', '中止しました。'));
+        } else if (choice === '6') {
           status(root, { locale });
         } else {
           console.log(text(locale,
@@ -1355,6 +1535,7 @@ async function main(argv = process.argv.slice(2)) {
   if (command === 'status') return status(root, options);
   if (command === 'start') return start(root, options);
   if (command === 'sync-review') return syncReview(root, options);
+  if (command === 'resume-review') return resumeReview(root, options);
   if (command === 'resume') return resume(root, options);
   if (command === 'capture-review') return captureReview(root, options);
   if (command === 'wait-review-handoff') return waitReviewHandoff(root, options);
@@ -1385,6 +1566,8 @@ module.exports = {
   printWorkflowCompletion,
   reviewArtifactPaths,
   reviewFeedbackPrompt,
+  reviewResumePrompt,
+  resumeReview,
   uninstallWorkflowCompletion,
   updateWorkflowPowerShellProfile,
   waitReviewHandoff,

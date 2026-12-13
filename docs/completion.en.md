@@ -59,7 +59,7 @@ only to remove completion; it is not needed for a normal update.
 ## Codex workflow helper
 
 `fpasoterm-agent-workflow` has its own completion for `guided`, `init`,
-`status`, `start`, `sync-review`, `resume`, and `restore`, together with the
+`status`, `start`, `sync-review`, `resume-review`, `resume`, and `restore`, together with the
 workflow options such as `--project`, `--branch`, `--base`, and `--locale`.
 `--branch` and `--base` query local Git refs only; completion does not create
 worktrees, start Codex, or access the network.
@@ -77,9 +77,11 @@ an npm bin link, use `node bin/fpasoterm-agent-workflow --completion bash`.
 PowerShell installation follows the same user-only, marked-profile-block
 policy described below for `fpasoterm`.
 
-`--handoff` is also completed. It is used with `sync-review` to preserve a
+`--handoff` is also completed. It is used with `sync-review` or `resume-review` to preserve a
 successful review transcript and resume the Develop Codex session with a
 planning-only feedback prompt; it does not approve or apply the findings.
+Use `resume-review` after a saved Review stopped at a usage or rate limit; it
+continues the saved Review session rather than starting another review.
 
 ## Bash
 

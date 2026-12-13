@@ -8,7 +8,7 @@ The workflow has two Git worktrees:
 
 - **Develop** is a normal feature branch worktree. Codex can edit only there.
 - **Review** is a separate detached worktree. It is moved to the latest clean,
-  committed Develop revision immediately before `codex review --base <base>`.
+  committed Develop revision immediately before `codex exec review --base <base>`.
 
 This separation keeps a reviewer from changing the developer's working tree.
 An optional **Test** window runs a user-supplied command in the Review
@@ -28,7 +28,9 @@ flowchart TD
   Changes["Edit and run local tests"]
   Commit["Clean feature commit"]
   Sync["2. sync-review<br/>moves Review to the latest commit"]
-  ReviewWindow["Review fpasoterm<br/>codex review --base BASE"]
+  ReviewWindow["Review fpasoterm<br/>codex exec review --base BASE"]
+  PausedReview["Saved partial transcript<br/>usage/rate limit or other interruption"]
+  ResumeReview["resume-review<br/>codex exec resume --last"]
   FeedbackWindow["Optional Review feedback fpasoterm<br/>resume --last; planning only"]
   TestWindow["Optional Test fpasoterm<br/>runs the supplied command"]
   Decision["Human reviews the result"]
@@ -41,6 +43,7 @@ flowchart TD
   DevelopWindow --> Changes --> Commit --> Sync --> ReviewWT
   ReviewWT -->|--cwd| ReviewWindow
   ReviewWindow -->|--handoff after success| FeedbackWindow
+  ReviewWindow -->|interrupted| PausedReview --> ResumeReview --> ReviewWindow
   FeedbackWindow -->|--cwd| DevelopWT
   ReviewWT -->|--cwd| TestWindow
   DevelopWT -. resume --last .-> DevelopWindow
@@ -57,9 +60,9 @@ existing release process.
 ## Window and automation boundary
 
 Visible fpasoterm windows are opened only when a local desktop session runs
-`start`, `sync-review`, or `resume` (or guided choices **2**, **3**, or **4**)
+`start`, `sync-review`, `resume-review`, or `resume` (or guided choices **2**, **3**, **4**, or **5**)
 without `--no-launch`. The helper starts `codex` in the Develop window and
-starts `codex review` in the Review window, but it is not a background daemon:
+starts `codex exec review` in the Review window, but it is not a background daemon:
 editing files in another Codex/API/remote-agent session does not itself open or
 surface a desktop window.
 
@@ -155,8 +158,9 @@ menu asks for a project directory and then offers:
 2. Create a feature branch, two isolated worktrees, and a Develop window. Press Enter at the branch prompt when the task has no name yet; it creates a timestamped `wip/codex-...` branch.
 3. Review the latest committed work and optionally run tests.
 4. Resume the latest Codex task for that feature branch.
-5. Show the saved workflow paths and configuration.
-6. Choose Automatic, English, or Japanese for the display language.
+5. Resume the latest interrupted Review after usage becomes available again.
+6. Show the saved workflow paths and configuration.
+7. Choose Automatic, English, or Japanese for the display language.
 
 Each operation that writes configuration or creates worktrees asks for `y`
 first. Enter `0` to leave the helper. The menu needs a real terminal; scripts
@@ -166,7 +170,7 @@ start it explicitly with `fpasoterm-agent-workflow guided`.
 When launched inside `fpasoterm`, the titlebar **Language** menu supplies its
 `ui.locale` choice to the shell as `FPASOTERM_LOCALE`. With `ja`, the guided
 menu and Codex review summaries/findings are written in Japanese. Outside
-fpasoterm, option **6) Language** saves the equivalent local preference for
+fpasoterm, option **7) Language** saves the equivalent local preference for
 the project. `auto` follows the OS locale; `en` and `ja` are explicit.
 
 ## First-time setup
@@ -238,7 +242,7 @@ fpasoterm-agent-workflow sync-review \
 `sync-review` refuses to use a Develop worktree that has uncommitted changes.
 When no workflow exists yet, it creates the Develop and Review directories for
 the selected branch and base before synchronizing Review. The review command is
-`codex review --base main`; it reports findings and does not edit the Review
+`codex exec review --base main`; it reports findings and does not edit the Review
 worktree.
 
 ### Returning a review to Develop
@@ -267,6 +271,37 @@ If Review fails, the feedback window does not resume Codex and keeps the
 transcript path visible for inspection. `--handoff` adds the feedback window
 to Tile; with an existing Develop window, Review and feedback make three
 workflow windows (plus Test if one was requested).
+
+### Continuing after a usage or rate limit
+
+When Codex reaches a usage or rate limit, the Review window exits with a
+non-zero result. Its partial transcript and status remain under the ignored
+`.codex/fpasoterm-agent-workflow/reviews/` directory in the Review worktree;
+do not delete them. Wait until the limit shown by Codex has reset or the
+account has access again, then continue the same saved Codex review session:
+
+```sh
+fpasoterm-agent-workflow resume-review \
+  --project ~/src/fpasoterm \
+  --branch feat/example \
+  --handoff
+```
+
+`resume-review` does not resynchronize to a newer commit and never edits the
+Develop worktree. It appends the continuation to the existing
+transcript and runs `codex exec resume --last` from the same Review worktree,
+so `--last` stays scoped to that Review session. It preserves a previous
+`--handoff` choice; adding `--handoff` explicitly is also safe. When the
+continuation succeeds, the optional usual feedback handoff runs once with the combined
+transcript. If the review worktree revision changed, or there is no interrupted
+transcript, the helper fails safely and tells you to start a new `sync-review`.
+
+Do not use `sync-review` to continue a stopped review: it creates a new review
+run for the latest clean Develop commit. Use it only after making a new
+checkpoint that you want independently reviewed.
+
+`fpasoterm-agent-workflow status --project ~/src/fpasoterm` also labels the
+latest interrupted Review and prints its exact safe continuation command.
 
 Every completed Review saves its transcript locally and ends with an explicit
 message that the **Review** window can be closed. With `--handoff`, only the

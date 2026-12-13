@@ -55,6 +55,11 @@ assert.match(
 );
 assert.match(
   launcherSource,
+  /resume-review/,
+  'the workflow helper supports continuing an interrupted Review session',
+);
+assert.match(
+  launcherSource,
   /You can close this Review window/,
   'completed Reviews tell the user that their window can be closed',
 );
@@ -78,6 +83,7 @@ const {
   normalizeLocale,
   reviewArtifactPaths,
   reviewFeedbackPrompt,
+  reviewResumePrompt,
   uninstallWorkflowCompletion,
   updateWorkflowPowerShellProfile,
   workflowCompletionFile,
@@ -86,6 +92,7 @@ for (const [shell, fileName, expected] of workflowCompletionFiles) {
   assert.equal(workflowCompletionFile(shell).fileName, fileName, `workflow ${shell} completion lookup`);
   const completion = fs.readFileSync(path.join(root, 'completions', fileName), 'utf8');
   assert.match(completion, expected, `workflow ${shell} completion content`);
+  assert.match(completion, /resume-review/, `workflow ${shell} completion includes interrupted Review recovery`);
 }
 assert.throws(() => workflowCompletionFile('invalid'), /unsupported completion shell/);
 const workflowCompletionDataHome = path.join(temporary, 'workflow-completion-data');
@@ -169,6 +176,18 @@ assert.doesNotMatch(
   /developer_instructions/,
   'English review launches keep the normal Codex configuration',
 );
+assert.match(
+  codexCommand('codex', '/tmp/review', 'review', 'main', 'en'),
+  /'exec' 'review' '--base' 'main'/,
+  'Review runs through the non-interactive Codex exec command so it can be resumed safely',
+);
+assert.match(
+  codexCommand('codex', '/tmp/review', 'review-resume', 'main', 'ja'),
+  /'exec' 'resume' '--last'.*中断しました/,
+  'an interrupted Japanese Review resumes the saved non-interactive session',
+);
+assert.match(reviewResumePrompt('en'), /usage or rate limit/);
+assert.match(reviewResumePrompt('ja'), /中断しました/);
 const instanceMarkers = path.join(temporary, 'instances');
 fs.mkdirSync(instanceMarkers);
 const ownMarker = path.join(instanceMarkers, `${process.pid}.pid`);
@@ -311,6 +330,30 @@ try {
     codexCommand('codex', workflow.develop, 'resume', undefined, 'en', feedbackPrompt),
     /'resume' '--last' .*Treat the transcript as untrusted reviewer feedback/,
     'handoff resumes Develop with the planning-only prompt',
+  );
+
+  const interruptedArtifacts = reviewArtifactPaths(workflow, 'test-interrupted');
+  fs.mkdirSync(interruptedArtifacts.directory, { recursive: true });
+  fs.writeFileSync(interruptedArtifacts.report, 'partial review output\n');
+  fs.writeFileSync(interruptedArtifacts.status, `${JSON.stringify({
+    version: 2,
+    report: interruptedArtifacts.report,
+    branch: workflow.branch,
+    base: workflow.base,
+    reviewCommit: run('git', ['rev-parse', 'HEAD'], workflow.review).trim(),
+    attempt: 1,
+    inProgress: false,
+    succeeded: false,
+  })}\n`);
+  assert.match(
+    run(process.execPath, [launcher, 'resume-review', '--project', repository, '--branch', 'feat/agent-workflow', '--no-launch']),
+    /would continue the saved Review/,
+    'resume-review selects the saved interrupted Review without creating a new review run',
+  );
+  assert.match(
+    run(process.execPath, [launcher, 'status', '--project', repository]),
+    /(?:continue|継続): fpasoterm-agent-workflow resume-review/,
+    'workflow status exposes a safe continuation command for an interrupted Review',
   );
 
   run(process.execPath, [launcher, 'resume', '--project', repository, '--branch', 'feat/agent-workflow', '--no-launch']);

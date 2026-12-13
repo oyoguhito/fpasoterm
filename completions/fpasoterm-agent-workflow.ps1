@@ -8,7 +8,8 @@ $fpasotermAgentWorkflowCompletion = {
   $commands = @(
     @('guided', 'Open the numbered beginner menu'), @('init', 'Set up safe Codex configuration'),
     @('status', 'Show saved workflow state'), @('start', 'Create Develop and Review worktrees'),
-    @('sync-review', 'Review committed changes'), @('resume', 'Resume the latest Develop Codex session'),
+    @('sync-review', 'Review committed changes'), @('resume-review', 'Continue the latest interrupted Review session'),
+    @('resume', 'Resume the latest Develop Codex session'),
     @('restore', 'Restore the saved project configuration'), @('help', 'Show help')
   )
   $options = @(
