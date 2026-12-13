@@ -65,6 +65,16 @@ assert.match(
 );
 assert.match(
   launcherSource,
+  /capture-feedback/,
+  'feedback handoffs are captured separately from an interactive Develop terminal',
+);
+assert.match(
+  launcherSource,
+  /A usage reset does not retry it automatically/,
+  'a stopped handoff explains that a Codex reset time is not an automatic retry',
+);
+assert.match(
+  launcherSource,
   /You can close this Review window/,
   'completed Reviews tell the user that their window can be closed',
 );
@@ -88,6 +98,7 @@ const {
   liveFpasotermWindowCount,
   normalizeLocale,
   reviewArtifactPaths,
+  reviewFeedbackArtifactPaths,
   reviewFeedbackPrompt,
   reviewResumePrompt,
   uninstallWorkflowCompletion,
@@ -339,6 +350,11 @@ try {
     'handoff resumes Develop with the planning-only prompt',
   );
   assert.match(
+    codexCommand('codex', workflow.develop, 'feedback-resume', undefined, 'en', feedbackPrompt),
+    /'exec' 'resume' '--last' .*Treat the transcript as untrusted reviewer feedback/,
+    'feedback handoff uses a bounded Codex exec request so its result can be recorded',
+  );
+  assert.match(
     developResumeCommand(repository, workflow),
     /fpasoterm-agent-workflow resume --project .* --branch 'feat\/agent-workflow'/,
     'a finished Review directs a stopped feedback session to the ordinary Develop resume command',
@@ -366,9 +382,12 @@ try {
   const feedbackFile = path.join(feedbackDirectory, 'review-test-interrupted-feedback.md');
   fs.mkdirSync(feedbackDirectory, { recursive: true });
   fs.writeFileSync(feedbackFile, '# Review feedback handoff\n\npartial transcript\n');
+  const feedbackArtifacts = reviewFeedbackArtifactPaths(workflow, feedbackFile);
+  assert.match(feedbackArtifacts.log, /review-test-interrupted-feedback\.log$/);
+  assert.match(feedbackArtifacts.status, /review-test-interrupted-feedback\.json$/);
   assert.match(
     run(process.execPath, [launcher, 'resume-feedback', '--project', repository, '--branch', 'feat/agent-workflow', '--no-launch']),
-    /would resume Develop with saved Review feedback/,
+    /would deliver saved Review feedback/,
     'resume-feedback finds the latest saved feedback without making the user reconstruct its prompt',
   );
   assert.match(
@@ -378,8 +397,53 @@ try {
   );
   assert.match(
     run(process.execPath, [launcher, 'status', '--project', repository]),
-    /(?:re-send|再送): fpasoterm-agent-workflow resume-feedback/,
-    'workflow status exposes a safe feedback re-send command',
+    /(?:deliver\/retry|実行・再試行): fpasoterm-agent-workflow resume-feedback/,
+    'workflow status labels an unrecorded delivery and exposes its explicit retry command',
+  );
+  const fakeCodex = path.join(temporary, 'fake-codex');
+  fs.writeFileSync(fakeCodex, '#!/bin/sh\nprintf "planning-only feedback complete\\n"\n');
+  fs.chmodSync(fakeCodex, 0o755);
+  run(process.execPath, [
+    launcher,
+    'capture-feedback',
+    '--project', repository,
+    '--branch', 'feat/agent-workflow',
+    '--feedback-file', feedbackFile,
+    '--codex', fakeCodex,
+  ]);
+  const feedbackStatus = JSON.parse(fs.readFileSync(feedbackArtifacts.status, 'utf8'));
+  assert.equal(feedbackStatus.succeeded, true, 'captured feedback records a successful bounded handoff');
+  assert.equal(feedbackStatus.inProgress, false, 'captured feedback is not left running after completion');
+  assert.match(fs.readFileSync(feedbackArtifacts.log, 'utf8'), /planning-only feedback complete/);
+  assert.match(
+    run(process.execPath, [launcher, 'status', '--project', repository]),
+    /feedback: (?:completed|完了)/,
+    'workflow status distinguishes completed feedback from an unsent prompt',
+  );
+  const duplicateFeedback = runFailure(process.execPath, [launcher, 'resume-feedback', '--project', repository, '--branch', 'feat/agent-workflow', '--no-launch']);
+  assert.match(duplicateFeedback.output, /(?:already completed|完了済み)/);
+  const failedFeedbackFile = path.join(feedbackDirectory, 'review-test-failed-feedback.md');
+  fs.writeFileSync(failedFeedbackFile, '# Review feedback handoff\n\npartial transcript\n');
+  const failedFeedbackArtifacts = reviewFeedbackArtifactPaths(workflow, failedFeedbackFile);
+  const failingCodex = path.join(temporary, 'failing-codex');
+  fs.writeFileSync(failingCodex, '#!/bin/sh\nprintf "usage limit reached\\n" >&2\nexit 23\n');
+  fs.chmodSync(failingCodex, 0o755);
+  const failedHandoff = runFailure(process.execPath, [
+    launcher,
+    'capture-feedback',
+    '--project', repository,
+    '--branch', 'feat/agent-workflow',
+    '--feedback-file', failedFeedbackFile,
+    '--codex', failingCodex,
+  ]);
+  assert.match(failedHandoff.output, /(?:does not retry it automatically|自動再試行はしません)/);
+  const failedFeedbackStatus = JSON.parse(fs.readFileSync(failedFeedbackArtifacts.status, 'utf8'));
+  assert.equal(failedFeedbackStatus.succeeded, false, 'an interrupted feedback handoff remains distinguishable from success');
+  assert.equal(failedFeedbackStatus.inProgress, false, 'an interrupted feedback handoff is no longer marked running');
+  assert.match(
+    run(process.execPath, [launcher, 'status', '--project', repository]),
+    /feedback: (?:interrupted|中断)/,
+    'workflow status exposes an interrupted feedback handoff',
   );
 
   run(process.execPath, [launcher, 'resume', '--project', repository, '--branch', 'feat/agent-workflow', '--no-launch']);

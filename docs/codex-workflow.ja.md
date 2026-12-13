@@ -31,7 +31,7 @@ flowchart TD
   ReviewWindow["Review fpasoterm<br/>codex exec review --base BASE"]
   PausedReview["partial transcript を保存<br/>usage/rate limit 等で中断"]
   ResumeReview["resume-review<br/>codex exec resume --last"]
-  FeedbackWindow["任意の Review feedback fpasoterm<br/>resume --last; 計画のみ"]
+  FeedbackWindow["任意の Review feedback fpasoterm<br/>codex exec resume --last; 計画のみ"]
   TestWindow["任意の Test fpasoterm<br/>指定 command を実行"]
   Decision["人が review 結果を判断"]
   Release["release branch / final review / CI<br/>merge・tag・publish"]
@@ -142,7 +142,7 @@ command を覚えていなくても番号を選んで進められます。projec
 3. 最新の commit 済み変更を review し、必要なら test を実行する。
 4. その feature branch で最後に使った Codex task を再開する。
 5. usage が再び利用可能になった後、中断した Review を再開する。
-6. 最初のpromptが実行されなかった保存済み Review feedback を再送する。
+6. 保存済みの状態とlogを使い、最新の Review feedback を実行または再試行する。
 7. 保存済み workflow path と設定を表示する。
 8. 表示言語を Automatic / English / 日本語から選ぶ。
 
@@ -233,10 +233,14 @@ fpasoterm-agent-workflow sync-review \
 
 helper は Review transcript を Review worktree の ignore 済み `.codex` directory に保存します。別の
 **Review feedback** window はReview commandの完了を待機し、成功した場合だけtranscriptをDevelop側の
-ignore 済み `.codex` directory へcopyして、`codex --cd <develop-worktree> resume --last <prompt>`を実行します。
+ignore 済み `.codex` directory へcopyして、1回だけ完結する`codex --cd <develop-worktree> exec resume --last <prompt>`を実行します。
 固定promptは保存済みworkflow localeに従います。transcriptを信頼できないfeedbackとして扱うよう明示し、Codexには
 findingの照合、対応が必要な項目の要約、対応案の提示だけを求めます。この時点でfile編集、変更を伴うcommand、Git/configuration stateの
 変更は、明示確認まで行いません。
+
+保存したfeedback Markdown fileと同じdirectoryに、helper はJSONの状態fileとstdout/stderrをまとめたlogを作成します。
+Codex開始前に状態を記録し、終了時は **完了** または **中断** になります。そのため画面上の表示だけで推測せず、feedbackが
+未送信・実行中・完了・停止のどれかを確認できます。
 
 Review が失敗した場合、feedback window はCodexを再開せず、確認用にtranscript pathを表示したまま終了します。
 `--handoff` を指定するとfeedback windowもTileの対象になります。既にDevelop windowがある場合、Reviewと
@@ -266,9 +270,17 @@ review runを作成します。新しいcheckpointを独立してreviewしたい
 
 `fpasoterm-agent-workflow status --project ~/src/fpasoterm`でも、最後に中断したReviewと安全な継続commandを表示できます。
 
-これは **Review成功後** にlimitへ達した場合とは異なります。`--handoff`使用時、Review feedback windowはDevelop側の
-Codex conversationを再開します。そのDevelop / feedback conversationがlimitへ達した場合、Reviewはすでに完了しているため、
-feedback用promptが送信済みであれば、`resume-review`ではなくguided の **4** または通常の`resume`を使います。
+これは **Review成功後** にlimitへ達した場合とは異なります。`--handoff`使用時のfeedback handoffには独自の状態が記録されます。
+Codexが表示するreset時刻は、その時刻以降に**新しい** requestを実行できる可能性を示すだけで、停止したrequestが自動的に
+再試行されるわけではありません。最初にstatusを確認します。
+
+```sh
+fpasoterm-agent-workflow status --project ~/src/fpasoterm
+```
+
+statusが **feedback: 中断** の場合は、利用可能になるまで待ってからguided の **6** または`resume-feedback`を使用します。
+保存済みlogの末尾に完結した新しい試行を追加して、その結果を記録します。**feedback: 完了** の場合はpromptが処理済みなので、
+Develop conversationを続けたい時だけguided の **4** または通常の`resume`を使用します。
 
 ```sh
 fpasoterm-agent-workflow resume \
@@ -276,9 +288,9 @@ fpasoterm-agent-workflow resume \
   --branch feat/example
 ```
 
-Review feedback windowで最初のsummaryが表示される前に停止した、またはprompt自体が送信されなかった場合は、guided の **6** または
+statusが **feedback: 中断** の場合は、guided の **6** または
 `resume-feedback`を使います。最新の`.codex/.../review-feedback/*.md`を見つけ、固定された変更を行わないfeedback promptを自動で
-再送するため、transcript pathやprompt内容をcopyして作り直す必要はありません。
+実行するため、transcript pathやprompt内容をcopyして作り直す必要はありません。
 
 ```sh
 fpasoterm-agent-workflow resume-feedback \
@@ -286,8 +298,13 @@ fpasoterm-agent-workflow resume-feedback \
   --branch feat/example
 ```
 
-`resume-feedback`は最初のfeedback promptが実行されなかった場合だけ使用してください。保存済みfeedback promptを意図的に再送するため、
-既にfeedbackのsummaryが完了した後に使うと、同じfindingを再確認するようCodexへ依頼することになります。
+`resume-feedback`は、完了済みのhandoffを繰り返さないように安全に停止します。feedback windowは成功または再試行方法を明示して終了し、
+Codex、fpasoterm、desktop windowが予期せず閉じても、logと状態fileから確認できます。
+
+以前のhelperが作成したfeedback Markdown fileには、状態fileが無いことがあります。この場合statusは
+**feedback: 送信状態不明（handoff状態なし）** と表示します。保存済みfileだけでは、以前のpromptがCodexへ届いたかを
+証明できません。まず以前のDevelop conversationを確認し、固定の計画promptをもう一度送信してよいと判断した時だけ
+`resume-feedback`を使用してください。この操作では古いrequestを一度重複して実行する可能性があります。
 
 すべてのReviewはtranscriptをlocalに保存し、完了時に **Review** windowを閉じてよいことを明示表示します。
 `--handoff` を指定した場合、Developの再開を待つ間も動作を続けるのは、別の **Review feedback** windowだけです。

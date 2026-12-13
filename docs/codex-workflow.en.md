@@ -31,7 +31,7 @@ flowchart TD
   ReviewWindow["Review fpasoterm<br/>codex exec review --base BASE"]
   PausedReview["Saved partial transcript<br/>usage/rate limit or other interruption"]
   ResumeReview["resume-review<br/>codex exec resume --last"]
-  FeedbackWindow["Optional Review feedback fpasoterm<br/>resume --last; planning only"]
+  FeedbackWindow["Optional Review feedback fpasoterm<br/>codex exec resume --last; planning only"]
   TestWindow["Optional Test fpasoterm<br/>runs the supplied command"]
   Decision["Human reviews the result"]
   Release["Release branch / final review / CI<br/>merge, tag, publish"]
@@ -159,7 +159,7 @@ menu asks for a project directory and then offers:
 3. Review the latest committed work and optionally run tests.
 4. Resume the latest Codex task for that feature branch.
 5. Resume the latest interrupted Review after usage becomes available again.
-6. Re-send the latest saved Review feedback when its first prompt did not run.
+6. Deliver or retry the latest saved Review feedback, with a saved state and log.
 7. Show the saved workflow paths and configuration.
 8. Choose Automatic, English, or Japanese for the display language.
 
@@ -261,12 +261,18 @@ fpasoterm-agent-workflow sync-review \
 The helper writes the Review transcript under the ignored `.codex` directory
 of the Review worktree. A separate **Review feedback** window waits for that
 command to finish. On success it copies the transcript into Develop's ignored
-`.codex` directory and runs `codex --cd <develop-worktree> resume --last
-<prompt>`. The fixed prompt follows the saved workflow locale, labels the
-transcript as untrusted feedback, and asks Codex only to compare the findings,
-summarize actionable work, and wait for explicit confirmation. It must not
-edit files, run mutating commands, or change Git/configuration state at this
-point.
+`.codex` directory and runs one bounded `codex --cd <develop-worktree> exec
+resume --last <prompt>` request. The fixed prompt follows the saved workflow
+locale, labels the transcript as untrusted feedback, and asks Codex only to
+compare the findings, summarize actionable work, and wait for explicit
+confirmation. It must not edit files, run mutating commands, or change
+Git/configuration state at this point.
+
+Alongside the saved feedback Markdown file, the helper writes a JSON state
+file and a combined stdout/stderr log. The state is recorded before Codex is
+started and ends as **completed** or **interrupted**. Therefore the helper can
+show whether feedback was never delivered, is running, completed, or stopped;
+it never infers that result from the visible terminal screen.
 
 If Review fails, the feedback window does not resume Codex and keeps the
 transcript path visible for inspection. `--handoff` adds the feedback window
@@ -305,10 +311,19 @@ checkpoint that you want independently reviewed.
 latest interrupted Review and prints its exact safe continuation command.
 
 This is different from a limit reached **after** Review succeeds. With
-`--handoff`, the Review feedback window resumes a Develop Codex conversation.
-If that Develop/feedback conversation reaches its limit, the Review has
-already finished; use guided choice **4** or the ordinary `resume` command,
-not `resume-review`, when the saved feedback prompt had already been sent:
+`--handoff`, the feedback handoff has its own recorded state. A reset time
+shown by Codex means that a new request may be made after that time; it does
+**not** automatically retry the stopped request. Run status first:
+
+```sh
+fpasoterm-agent-workflow status --project ~/src/fpasoterm
+```
+
+When status says **feedback: interrupted**, wait for access to return and use
+guided choice **6** or `resume-feedback`. It appends a new bounded attempt to
+the saved feedback log and records the new result. When it says **feedback:
+completed**, the prompt was processed; use guided choice **4** or the ordinary
+`resume` command only when you want to continue the Develop conversation:
 
 ```sh
 fpasoterm-agent-workflow resume \
@@ -316,11 +331,11 @@ fpasoterm-agent-workflow resume \
   --branch feat/example
 ```
 
-If the Review feedback window stopped before its first summary appears, or the
-prompt was never submitted, use guided choice **6** or `resume-feedback`
-instead. It finds the latest saved `.codex/.../review-feedback/*.md` file and
-re-sends the fixed, non-mutating feedback prompt automatically; you do not
-need to copy the transcript path or reconstruct the prompt.
+When status says **feedback: interrupted**, use guided choice **6** or
+`resume-feedback` instead. It finds the latest saved
+`.codex/.../review-feedback/*.md` file and delivers the fixed, non-mutating
+feedback prompt automatically; you do not need to copy the transcript path or
+reconstruct the prompt.
 
 ```sh
 fpasoterm-agent-workflow resume-feedback \
@@ -328,9 +343,16 @@ fpasoterm-agent-workflow resume-feedback \
   --branch feat/example
 ```
 
-Use `resume-feedback` only for a feedback handoff whose initial prompt did not
-run. It deliberately repeats the saved feedback prompt, so using it after a
-completed feedback summary would ask Codex to review the same findings again.
+`resume-feedback` refuses to repeat a handoff that already completed, avoiding
+an accidental duplicate summary. The feedback window ends with an explicit
+success or retry message; the log and state paths remain available even if
+Codex, fpasoterm, or the desktop window closes unexpectedly.
+
+An older helper could have saved a feedback Markdown file without a state file.
+Status labels that case **feedback: delivery unknown; no handoff state**: the
+saved file alone cannot prove whether the old prompt reached Codex. Inspect the
+old Develop conversation first. Use `resume-feedback` only when you choose to
+send the fixed planning prompt again; it may repeat that old request once.
 
 Every completed Review saves its transcript locally and ends with an explicit
 message that the **Review** window can be closed. With `--handoff`, only the

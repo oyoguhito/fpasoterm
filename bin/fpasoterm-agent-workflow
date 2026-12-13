@@ -40,7 +40,7 @@ Commands:
   sync-review   Move the generated Review worktree to the latest clean Develop commit,
                 then open a non-mutating Codex branch review window.
   resume-review Continue the latest interrupted Review in its saved Codex session.
-  resume-feedback Re-send the latest saved Review feedback prompt to Develop.
+  resume-feedback Deliver or retry the latest saved Review feedback in Develop.
   resume        Open the Develop window with codex resume --last.
   restore       Restore the backed-up project config (requires --yes).
 
@@ -51,8 +51,8 @@ Common options:
   --base <ref>           Comparison base for start and sync-review (default: main).
   --locale <auto|en|ja>  Guided-menu language and review-report language (default: saved or system).
   --test <command>       Optional test command opened in its own window after review sync.
-  --handoff              After a successful review, save its transcript and open the Develop
-                         Codex session with a planning-only review-feedback prompt.
+  --handoff              After a successful review, save its transcript and run a bounded,
+                         planning-only review-feedback handoff in Develop.
   --terminal <command>   fpasoterm command (default: FPASOTERM_BIN or fpasoterm).
   --codex <command>      Codex command (default: CODEX_BIN or codex).
   --completion <shell>   Print completion for bash, zsh, fish, or powershell.
@@ -103,7 +103,7 @@ function parseArgs(argv) {
     } else if (item === '--resume-review') {
       // Internal flag used only by the generated Review terminal command.
       options.resumeReview = true;
-    } else if (['--project', '--branch', '--base', '--test', '--terminal', '--codex', '--locale', '--completion', '--completion-install', '--completion-uninstall', '--review-report', '--review-status'].includes(item)) {
+    } else if (['--project', '--branch', '--base', '--test', '--terminal', '--codex', '--locale', '--completion', '--completion-install', '--completion-uninstall', '--review-report', '--review-status', '--feedback-file'].includes(item)) {
       const value = argv[index + 1];
       if (!value || value.startsWith('--')) fail(`${item} requires a value.`);
       const key = item.slice(2).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
@@ -584,6 +584,27 @@ function reviewFeedbackDirectory(workflow) {
   return path.join(workflow.develop, '.codex', 'fpasoterm-agent-workflow', 'review-feedback');
 }
 
+function reviewFeedbackArtifactPaths(workflow, feedbackPath) {
+  const directory = reviewFeedbackDirectory(workflow);
+  const feedback = path.resolve(feedbackPath);
+  const name = path.basename(feedback);
+  if (!isWithin(directory, feedback) || !/^review-.+-feedback\.md$/.test(name)) {
+    fail('Review feedback must remain inside the generated Develop worktree.');
+  }
+  const prefix = name.slice(0, -'.md'.length);
+  return {
+    directory,
+    feedback,
+    log: path.join(directory, `${prefix}.log`),
+    status: path.join(directory, `${prefix}.json`),
+  };
+}
+
+function reviewFeedbackArtifactFromOptions(workflow, options) {
+  if (!options.feedbackFile) fail('Internal feedback capture requires --feedback-file.');
+  return reviewFeedbackArtifactPaths(workflow, options.feedbackFile);
+}
+
 function latestReviewFeedback(workflow) {
   const directory = reviewFeedbackDirectory(workflow);
   if (!fs.existsSync(directory)) return null;
@@ -595,6 +616,16 @@ function latestReviewFeedback(workflow) {
     })
     .sort((left, right) => right.modifiedAt - left.modifiedAt);
   return candidates[0]?.feedback || null;
+}
+
+function latestReviewFeedbackArtifact(workflow) {
+  const feedback = latestReviewFeedback(workflow);
+  if (!feedback) return null;
+  const artifacts = reviewFeedbackArtifactPaths(workflow, feedback);
+  return {
+    artifacts,
+    metadata: fs.existsSync(artifacts.status) ? readJson(artifacts.status, null) : null,
+  };
 }
 
 function reviewArtifactFromPaths(workflow, reportPath, statusPath) {
@@ -801,6 +832,13 @@ function codexArguments(cwd, action, base, locale = 'en', prompt) {
     // append the continuation to the original transcript and notify handoff.
     pieces.push('exec', 'resume', '--last', reviewResumePrompt(locale));
   }
+  if (action === 'feedback-resume') {
+    // Unlike the ordinary interactive `resume`, a feedback handoff is a
+    // bounded request. Its result can therefore be recorded and retried
+    // without guessing whether a prompt reached Codex before a limit stopped
+    // the terminal UI.
+    pieces.push('exec', 'resume', '--last', prompt);
+  }
   if (action === 'resume') {
     pieces.push('resume', '--last');
     if (prompt) pieces.push(prompt);
@@ -842,6 +880,17 @@ function reviewHandoffCommand(root, workflow, options, artifacts, codex, locale)
     '--branch', workflow.branch,
     '--review-report', artifacts.report,
     '--review-status', artifacts.status,
+    '--codex', codex,
+    '--locale', locale,
+  ]);
+}
+
+function capturedFeedbackCommand(root, workflow, artifacts, codex, locale) {
+  return workflowHelperCommand([
+    'capture-feedback',
+    '--project', root,
+    '--branch', workflow.branch,
+    '--feedback-file', artifacts.feedback,
     '--codex', codex,
     '--locale', locale,
   ]);
@@ -991,13 +1040,12 @@ async function openWorkflowWindows(root, workflow, options, action, savedArtifac
   } else if (action === 'resume') {
     terminalCommand(terminal, workflow.develop, `${titlePrefix} - Develop (resumed)`, codexCommand(codex, workflow.develop, 'resume', undefined, locale), options.dryRun);
   } else if (action === 'resume-feedback') {
-    const feedbackPath = savedArtifacts;
-    const relativeFeedbackPath = path.relative(workflow.develop, feedbackPath);
+    const artifacts = savedArtifacts;
     terminalCommand(
       terminal,
       workflow.develop,
       `${titlePrefix} - Review feedback (resumed)`,
-      codexCommand(codex, workflow.develop, 'resume', undefined, locale, reviewFeedbackPrompt(relativeFeedbackPath, locale)),
+      capturedFeedbackCommand(root, workflow, artifacts, codex, locale),
       options.dryRun,
     );
   }
@@ -1165,14 +1213,25 @@ async function resumeFeedback(root, options) {
   if (!feedbackPath) {
     fail('No saved Review feedback was found. Run sync-review with --handoff first.');
   }
-  if (!isWithin(reviewFeedbackDirectory(workflow), feedbackPath)) {
-    fail('Saved Review feedback must remain inside the generated Develop worktree.');
+  const artifacts = reviewFeedbackArtifactPaths(workflow, feedbackPath);
+  const prior = fs.existsSync(artifacts.status) ? readJson(artifacts.status, null) : null;
+  if (prior?.succeeded) {
+    fail(text(effectiveLocale(root, options.locale),
+      `The latest Review feedback already completed: ${artifacts.log}. Use resume to continue the Develop conversation.`,
+      `最新のReview feedbackは完了済みです: ${artifacts.log}。Develop conversationを続けるには resume を使用してください。`,
+    ));
+  }
+  if (prior?.inProgress && feedbackProcessIsLive(prior)) {
+    fail(text(effectiveLocale(root, options.locale),
+      `The latest Review feedback handoff is still running: ${artifacts.log}`,
+      `最新のReview feedback handoffはまだ実行中です: ${artifacts.log}`,
+    ));
   }
   if (!options.launch || options.dryRun) {
-    console.log(`would resume Develop with saved Review feedback from ${feedbackPath}`);
+    console.log(`would deliver saved Review feedback from ${feedbackPath}`);
     return;
   }
-  await openWorkflowWindows(root, workflow, options, 'resume-feedback', feedbackPath);
+  await openWorkflowWindows(root, workflow, options, 'resume-feedback', artifacts);
 }
 
 function writeJsonAtomically(filePath, value) {
@@ -1230,6 +1289,135 @@ function captureCodexReview(codex, workflow, locale, reportPath, { resume = fals
       });
     });
   });
+}
+
+function feedbackProcessIsLive(metadata) {
+  if (!Number.isInteger(metadata?.pid) || metadata.pid <= 0) return false;
+  try {
+    process.kill(metadata.pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
+function captureCodexFeedback(codex, workflow, locale, artifacts, { append = false } = {}) {
+  return new Promise((resolve) => {
+    const log = fs.openSync(artifacts.log, append ? 'a' : 'wx');
+    if (append) {
+      fs.writeSync(log, `\n\n===== Review feedback retry ${new Date().toISOString()} =====\n`);
+    }
+    let settled = false;
+    const settle = (result) => {
+      if (settled) return;
+      settled = true;
+      fs.closeSync(log);
+      resolve(result);
+    };
+    const relativeFeedbackPath = path.relative(workflow.develop, artifacts.feedback);
+    let child;
+    try {
+      child = childProcess.spawn(codex, codexArguments(
+        workflow.develop,
+        'feedback-resume',
+        undefined,
+        locale,
+        reviewFeedbackPrompt(relativeFeedbackPath, locale),
+      ), {
+        cwd: workflow.develop,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (error) {
+      settle({ exitCode: 1, error: error.message });
+      return;
+    }
+    child.stdout.on('data', (chunk) => {
+      fs.writeSync(log, chunk);
+      process.stdout.write(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      fs.writeSync(log, chunk);
+      process.stderr.write(chunk);
+    });
+    child.once('error', (error) => settle({ exitCode: 1, error: error.message }));
+    child.once('close', (exitCode, signal) => {
+      settle({
+        exitCode: Number.isInteger(exitCode) ? exitCode : 1,
+        signal: signal || null,
+      });
+    });
+  });
+}
+
+async function captureFeedback(root, options) {
+  const workflow = findWorkflow(root, requireBranch(options));
+  verifyWorktree(workflow.develop, root, 'Develop worktree');
+  const artifacts = reviewFeedbackArtifactFromOptions(workflow, options);
+  if (!fs.existsSync(artifacts.feedback)) {
+    fail(`Saved Review feedback is missing: ${artifacts.feedback}`);
+  }
+  const locale = effectiveLocale(root, options.locale);
+  const prior = fs.existsSync(artifacts.status) ? readJson(artifacts.status, null) : null;
+  if (prior?.succeeded) {
+    fail(text(locale,
+      `This Review feedback handoff already completed: ${artifacts.log}. Use resume for later Develop work.`,
+      `このReview feedback handoffは完了済みです: ${artifacts.log}。その後のDevelop作業には resume を使用してください。`,
+    ));
+  }
+  if (prior?.inProgress && feedbackProcessIsLive(prior)) {
+    fail(text(locale,
+      `This Review feedback handoff is already running: ${artifacts.log}`,
+      `このReview feedback handoffは既に実行中です: ${artifacts.log}`,
+    ));
+  }
+  const append = fs.existsSync(artifacts.log);
+  const attempt = Number.isInteger(prior?.attempt) ? prior.attempt + 1 : 1;
+  const starting = {
+    ...(prior || {}),
+    version: 1,
+    feedback: artifacts.feedback,
+    log: artifacts.log,
+    branch: workflow.branch,
+    attempt,
+    inProgress: true,
+    succeeded: false,
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    completedAt: null,
+    exitCode: null,
+    signal: null,
+    error: null,
+  };
+  writeJsonAtomically(artifacts.status, starting);
+  console.log(text(locale,
+    `Delivering saved Review feedback (attempt ${attempt}). State: ${artifacts.status}\nLog: ${artifacts.log}`,
+    `保存済みReview feedbackを渡します（${attempt}回目）。状態: ${artifacts.status}\nログ: ${artifacts.log}`,
+  ));
+  const codex = options.codex || process.env.CODEX_BIN || 'codex';
+  const result = await captureCodexFeedback(codex, workflow, locale, artifacts, { append });
+  const completed = {
+    ...starting,
+    inProgress: false,
+    pid: null,
+    completedAt: new Date().toISOString(),
+    exitCode: result.exitCode,
+    signal: result.signal || null,
+    error: result.error || null,
+    succeeded: result.exitCode === 0,
+  };
+  writeJsonAtomically(artifacts.status, completed);
+  if (!completed.succeeded) {
+    const retry = feedbackResumeCommand(root, workflow);
+    fail(text(locale,
+      `Review feedback handoff stopped; its state is ${artifacts.status} and its log is ${artifacts.log}. A usage reset does not retry it automatically. After access returns, run:\n${retry}`,
+      `Review feedback handoffは停止しました。状態: ${artifacts.status}\nログ: ${artifacts.log}\n使用量reset後も自動再試行はしません。利用可能になったら次を実行してください:\n${retry}`,
+    ));
+  }
+  console.log(text(locale,
+    `Review feedback handoff completed. Log: ${artifacts.log}\nYou can close this Review feedback window. Use resume only when you want to continue Develop work.`,
+    `Review feedback handoffが完了しました。ログ: ${artifacts.log}\nこのReview feedback windowは閉じて構いません。Develop作業を続ける場合だけ resume を使用してください。`,
+  ));
 }
 
 async function captureReview(root, options) {
@@ -1306,23 +1494,6 @@ async function waitForReviewStatus(statusPath, timeoutMs = 6 * 60 * 60 * 1_000) 
   fail(`Timed out waiting for review completion: ${statusPath}`);
 }
 
-function runInteractiveCodex(codex, args, cwd) {
-  return new Promise((resolve) => {
-    let child;
-    try {
-      child = childProcess.spawn(codex, args, { cwd, stdio: 'inherit', windowsHide: true });
-    } catch (error) {
-      resolve({ exitCode: 1, error: error.message });
-      return;
-    }
-    child.once('error', (error) => resolve({ exitCode: 1, error: error.message }));
-    child.once('close', (exitCode, signal) => resolve({
-      exitCode: Number.isInteger(exitCode) ? exitCode : 1,
-      signal: signal || null,
-    }));
-  });
-}
-
 async function waitReviewHandoff(root, options) {
   const workflow = findWorkflow(root, requireBranch(options));
   verifyWorktree(workflow.develop, root, 'Develop worktree');
@@ -1355,18 +1526,11 @@ async function waitReviewHandoff(root, options) {
     report,
   ].join('\n');
   writeFile(feedbackPath, feedback, false);
-  const relativeFeedbackPath = path.relative(workflow.develop, feedbackPath);
   console.log(text(locale,
-    `Review feedback saved to ${feedbackPath}; resuming Develop for a planning-only response.`,
-    `Review feedbackを ${feedbackPath} に保存し、変更を行わない計画専用の応答としてDevelopを再開します。`,
+    `Review feedback saved to ${feedbackPath}; delivering it to Develop as a planning-only response.`,
+    `Review feedbackを ${feedbackPath} に保存し、変更を行わない計画専用の応答としてDevelopへ渡します。`,
   ));
-  const codex = options.codex || process.env.CODEX_BIN || 'codex';
-  const result = await runInteractiveCodex(
-    codex,
-    codexArguments(workflow.develop, 'resume', undefined, locale, reviewFeedbackPrompt(relativeFeedbackPath, locale)),
-    workflow.develop,
-  );
-  if (result.exitCode !== 0) fail(`Could not resume Develop with review feedback.${result.error ? ` ${result.error}` : ''}`);
+  return captureFeedback(root, { ...options, feedbackFile: feedbackPath });
 }
 
 function status(root, options = {}) {
@@ -1406,15 +1570,34 @@ function status(root, options = {}) {
         `    継続: ${reviewResumeCommand(root, workflow, Boolean(latest.metadata.handoff))}`,
       ));
     }
-    const feedbackPath = latestReviewFeedback(workflow);
-    if (feedbackPath) {
+    const feedback = latestReviewFeedbackArtifact(workflow);
+    if (feedback && !feedback.metadata) {
       console.log(text(locale,
-        `    feedback: saved (${feedbackPath})`,
-        `    feedback: 保存済み (${feedbackPath})`,
+        `    feedback: delivery unknown; no handoff state (${feedback.artifacts.feedback})`,
+        `    feedback: 送信状態不明（handoff状態なし）(${feedback.artifacts.feedback})`,
       ));
       console.log(text(locale,
-        `    re-send: ${feedbackResumeCommand(root, workflow)}`,
-        `    再送: ${feedbackResumeCommand(root, workflow)}`,
+        `    deliver/retry: ${feedbackResumeCommand(root, workflow)}`,
+        `    実行・再試行: ${feedbackResumeCommand(root, workflow)}`,
+      ));
+    } else if (feedback?.metadata.inProgress && feedbackProcessIsLive(feedback.metadata)) {
+      console.log(text(locale,
+        `    feedback: running (${feedback.artifacts.log})`,
+        `    feedback: 実行中 (${feedback.artifacts.log})`,
+      ));
+    } else if (feedback?.metadata.succeeded) {
+      console.log(text(locale,
+        `    feedback: completed (${feedback.artifacts.log})`,
+        `    feedback: 完了 (${feedback.artifacts.log})`,
+      ));
+    } else if (feedback) {
+      console.log(text(locale,
+        `    feedback: interrupted (${feedback.artifacts.log})`,
+        `    feedback: 中断 (${feedback.artifacts.log})`,
+      ));
+      console.log(text(locale,
+        `    retry: ${feedbackResumeCommand(root, workflow)}`,
+        `    再試行: ${feedbackResumeCommand(root, workflow)}`,
       ));
     }
   }
@@ -1473,7 +1656,7 @@ async function guided(options = {}) {
       console.log(text(locale, '3) Review the latest committed work', '3) commit 済みの変更を review'));
       console.log(text(locale, '4) Resume the last Codex task', '4) 前回の Codex を再開'));
       console.log(text(locale, '5) Resume an interrupted Review', '5) 中断した Review を再開'));
-      console.log(text(locale, '6) Re-send saved Review feedback', '6) 保存済み Review feedback を再送'));
+      console.log(text(locale, '6) Deliver or retry saved Review feedback', '6) 保存済み Review feedback を実行・再試行'));
       console.log(text(locale, '7) Show workflow status', '7) 状態を表示'));
       console.log(text(locale, '8) Language', '8) 表示言語'));
       console.log(text(locale, '0) Exit', '0) 終了'));
@@ -1574,8 +1757,8 @@ async function guided(options = {}) {
         } else if (choice === '6') {
           const branch = await promptSavedWorkflowBranch(terminal, root, 'resume feedback', locale);
           const confirmed = await terminal.question(text(locale,
-            `Re-send the latest saved Review feedback to ${branch}'s Develop session? [y/N]: `,
-            `${branch} のDevelop sessionへ最新の保存済みReview feedbackを再送しますか? [y/N]: `,
+            `Deliver or retry the latest saved Review feedback in ${branch}'s Develop session? [y/N]: `,
+            `${branch} のDevelop sessionで最新の保存済みReview feedbackを実行・再試行しますか? [y/N]: `,
           ));
           if (isYes(confirmed)) await resumeFeedback(root, { branch, locale, launch: true, tile: true, dryRun: false });
           else console.log(text(locale, 'Cancelled.', '中止しました。'));
@@ -1626,6 +1809,7 @@ async function main(argv = process.argv.slice(2)) {
   if (command === 'resume-feedback') return resumeFeedback(root, options);
   if (command === 'resume') return resume(root, options);
   if (command === 'capture-review') return captureReview(root, options);
+  if (command === 'capture-feedback') return captureFeedback(root, options);
   if (command === 'wait-review-handoff') return waitReviewHandoff(root, options);
   if (command === 'restore') return restore(root, options);
   fail(`Unknown command: ${command}`);
@@ -1639,6 +1823,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  captureFeedback,
   captureReview,
   codexCommand,
   codexArguments,
@@ -1654,6 +1839,7 @@ module.exports = {
   normalizeLocale,
   printWorkflowCompletion,
   reviewArtifactPaths,
+  reviewFeedbackArtifactPaths,
   reviewFeedbackPrompt,
   reviewResumePrompt,
   resumeFeedback,
