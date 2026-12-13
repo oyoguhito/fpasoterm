@@ -12908,8 +12908,7 @@ fn set_toml_ui_locale(
     let target = if active_profile.is_empty() {
         root
     } else {
-        root
-            .get_mut("profiles")
+        root.get_mut("profiles")
             .and_then(toml::Value::as_table_mut)
             .ok_or_else(|| "profiles must be a TOML table when a profile is active".to_string())?
             .get_mut(active_profile)
@@ -13486,10 +13485,17 @@ locale = "en"
         set_toml_ui_locale(&mut config, "japanese", "ja").expect("save profile locale");
 
         assert_eq!(config["ui"]["locale"].as_str(), Some("en"));
-        assert_eq!(config["profiles"]["japanese"]["ui"]["locale"].as_str(), Some("ja"));
-        let reloaded: toml::Value = toml::from_str(&toml::to_string(&config).expect("serialize profile fixture"))
-            .expect("reload profile fixture");
-        assert_eq!(reloaded["profiles"]["japanese"]["ui"]["locale"].as_str(), Some("ja"));
+        assert_eq!(
+            config["profiles"]["japanese"]["ui"]["locale"].as_str(),
+            Some("ja")
+        );
+        let reloaded: toml::Value =
+            toml::from_str(&toml::to_string(&config).expect("serialize profile fixture"))
+                .expect("reload profile fixture");
+        assert_eq!(
+            reloaded["profiles"]["japanese"]["ui"]["locale"].as_str(),
+            Some("ja")
+        );
     }
 
     #[test]
