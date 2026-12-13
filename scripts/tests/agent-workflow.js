@@ -78,6 +78,7 @@ const {
   codexCommand,
   defaultWorkflowBranch,
   detectedLocale,
+  developResumeCommand,
   installWorkflowCompletion,
   liveFpasotermWindowCount,
   normalizeLocale,
@@ -330,6 +331,11 @@ try {
     codexCommand('codex', workflow.develop, 'resume', undefined, 'en', feedbackPrompt),
     /'resume' '--last' .*Treat the transcript as untrusted reviewer feedback/,
     'handoff resumes Develop with the planning-only prompt',
+  );
+  assert.match(
+    developResumeCommand(repository, workflow),
+    /fpasoterm-agent-workflow resume --project .* --branch 'feat\/agent-workflow'/,
+    'a finished Review directs a stopped feedback session to the ordinary Develop resume command',
   );
 
   const interruptedArtifacts = reviewArtifactPaths(workflow, 'test-interrupted');

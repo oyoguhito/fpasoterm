@@ -303,6 +303,18 @@ checkpoint that you want independently reviewed.
 `fpasoterm-agent-workflow status --project ~/src/fpasoterm` also labels the
 latest interrupted Review and prints its exact safe continuation command.
 
+This is different from a limit reached **after** Review succeeds. With
+`--handoff`, the Review feedback window resumes a Develop Codex conversation.
+If that Develop/feedback conversation reaches its limit, the Review has
+already finished; use guided choice **4** or the ordinary `resume` command,
+not `resume-review`:
+
+```sh
+fpasoterm-agent-workflow resume \
+  --project ~/src/fpasoterm \
+  --branch feat/example
+```
+
 Every completed Review saves its transcript locally and ends with an explicit
 message that the **Review** window can be closed. With `--handoff`, only the
 separate **Review feedback** window remains active while it resumes Develop.

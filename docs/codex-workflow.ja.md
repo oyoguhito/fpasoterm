@@ -265,6 +265,16 @@ review runを作成します。新しいcheckpointを独立してreviewしたい
 
 `fpasoterm-agent-workflow status --project ~/src/fpasoterm`でも、最後に中断したReviewと安全な継続commandを表示できます。
 
+これは **Review成功後** にlimitへ達した場合とは異なります。`--handoff`使用時、Review feedback windowはDevelop側の
+Codex conversationを再開します。そのDevelop / feedback conversationがlimitへ達した場合、Reviewはすでに完了しているため、
+`resume-review`ではなくguided の **4** または通常の`resume`を使います。
+
+```sh
+fpasoterm-agent-workflow resume \
+  --project ~/src/fpasoterm \
+  --branch feat/example
+```
+
 すべてのReviewはtranscriptをlocalに保存し、完了時に **Review** windowを閉じてよいことを明示表示します。
 `--handoff` を指定した場合、Developの再開を待つ間も動作を続けるのは、別の **Review feedback** windowだけです。
 

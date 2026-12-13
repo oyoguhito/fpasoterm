@@ -618,11 +618,26 @@ function latestReviewArtifact(workflow) {
   return candidates[0] || null;
 }
 
-function interruptedReviewArtifact(workflow) {
+function developResumeCommand(root, workflow) {
+  return [
+    'fpasoterm-agent-workflow',
+    'resume',
+    '--project', shellQuote(root),
+    '--branch', shellQuote(workflow.branch),
+  ].join(' ');
+}
+
+function interruptedReviewArtifact(root, workflow, locale = 'en') {
   const latest = latestReviewArtifact(workflow);
   if (!latest) fail('No saved Review transcript was found. Start a new sync-review first.');
   if (latest.metadata.inProgress) fail(`The latest Review is still running: ${latest.artifacts.report}`);
-  if (latest.metadata.succeeded) fail(`The latest Review already completed successfully: ${latest.artifacts.report}. Start sync-review for a new review.`);
+  if (latest.metadata.succeeded) {
+    const resumeCommand = developResumeCommand(root, workflow);
+    fail(text(locale,
+      `The latest Review already completed successfully: ${latest.artifacts.report}. If the later Review feedback or Develop session stopped at a usage or rate limit, resume that session instead:\n${resumeCommand}`,
+      `最新のReviewは成功済みです: ${latest.artifacts.report}。その後のReview feedbackまたはDevelop sessionが使用量・rate limitで停止した場合は、こちらを再開してください:\n${resumeCommand}`,
+    ));
+  }
   return latest;
 }
 
@@ -1097,7 +1112,8 @@ function prepareReviewContinuation(workflow, interrupted) {
 async function resumeReview(root, options) {
   const workflow = findWorkflow(root, requireBranch(options));
   verifyWorktree(workflow.review, root, 'Review worktree');
-  const interrupted = interruptedReviewArtifact(workflow);
+  const locale = effectiveLocale(root, options.locale);
+  const interrupted = interruptedReviewArtifact(root, workflow, locale);
   const handoff = Boolean(options.handoff || interrupted.metadata.handoff);
   const resumeOptions = { ...options, handoff };
   if (!options.launch || options.dryRun) {
@@ -1556,6 +1572,7 @@ module.exports = {
   codexArguments,
   defaultWorkflowBranch,
   detectedLocale,
+  developResumeCommand,
   effectiveLocale,
   installWorkflowCompletion,
   liveFpasotermWindowCount,
