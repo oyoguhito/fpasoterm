@@ -84,6 +84,17 @@ const INSTANCE_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 const SCREENSHOT_MAX_BYTES: usize = 64 * 1024 * 1024;
 const SCREENSHOT_MAX_BASE64_BYTES: usize = (SCREENSHOT_MAX_BYTES / 3 + 1) * 4;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+#[cfg(target_os = "macos")]
+const MACOS_PROCESS_PATH_MAX_BYTES: usize = 4096;
+
+// libproc is a system library on supported macOS versions. Reading only the
+// executable path keeps terminal activity detection local to this process and
+// never exposes a process name or command line to the renderer.
+#[cfg(target_os = "macos")]
+#[link(name = "proc")]
+unsafe extern "C" {
+    fn proc_pidpath(pid: libc::pid_t, buffer: *mut libc::c_void, buffersize: u32) -> i32;
+}
 
 // Windows ConPTY consumes Kitty APC before it reaches xterm.js.  A child that
 // inherits this one-time loopback capability can therefore submit a bounded
@@ -8669,6 +8680,17 @@ fn is_codex_process_name(process_name: &str) -> bool {
         .eq_ignore_ascii_case("codex")
 }
 
+// Converts a bounded proc_pidpath result into the same executable-only check
+// used by Linux and Windows. Keep this platform-neutral for regression tests.
+#[cfg(any(target_os = "macos", test))]
+fn process_path_buffer_is_codex(buffer: &[u8], length: i32) -> bool {
+    let Ok(length) = usize::try_from(length) else {
+        return false;
+    };
+    let executable = String::from_utf8_lossy(&buffer[..length.min(buffer.len())]);
+    is_codex_process_name(executable.trim_end_matches('\0'))
+}
+
 #[cfg(target_os = "linux")]
 fn foreground_process_is_codex(process_group_leader: i32) -> bool {
     fs::read_to_string(format!("/proc/{process_group_leader}/comm"))
@@ -8676,7 +8698,23 @@ fn foreground_process_is_codex(process_group_leader: i32) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn foreground_process_is_codex(process_group_leader: i32) -> bool {
+    if process_group_leader <= 0 {
+        return false;
+    }
+    let mut buffer = [0_u8; MACOS_PROCESS_PATH_MAX_BYTES];
+    let length = unsafe {
+        proc_pidpath(
+            process_group_leader as libc::pid_t,
+            buffer.as_mut_ptr().cast::<libc::c_void>(),
+            buffer.len() as u32,
+        )
+    };
+    process_path_buffer_is_codex(&buffer, length)
+}
+
+#[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
 fn foreground_process_is_codex(_process_group_leader: i32) -> bool {
     false
 }
@@ -13461,6 +13499,17 @@ locale = "en"
         assert!(is_codex_process_name("C:\\Program Files\\Codex\\codex.exe"));
         assert!(!is_codex_process_name("bash"));
         assert!(!is_codex_process_name("codex-helper"));
+    }
+
+    #[test]
+    fn macos_process_path_buffer_identifies_codex_without_exposing_it() {
+        let codex_path = b"/Applications/Codex.app/Contents/MacOS/codex\0";
+        assert!(process_path_buffer_is_codex(
+            codex_path,
+            codex_path.len() as i32
+        ));
+        assert!(!process_path_buffer_is_codex(b"/bin/zsh\0", 10));
+        assert!(!process_path_buffer_is_codex(codex_path, -1));
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
