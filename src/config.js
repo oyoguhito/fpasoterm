@@ -39,6 +39,11 @@ const defaultConfig = Object.freeze({
     frame: false,
     rememberBounds: true,
   },
+  ui: {
+    // auto follows the browser/system language when available. This setting
+    // also reaches terminal children as FPASOTERM_LOCALE.
+    locale: 'auto',
+  },
   terminal: {
     allowTransparency: true,
     cursorBlink: true,
@@ -267,6 +272,10 @@ frame = false
 # rememberBounds controls whether size is saved to User/window-state.json.
 rememberBounds = true
 
+# locale controls fpasoterm menus and workflow-helper prompts: "auto", "en", or "ja".
+[ui]
+locale = "auto"
+
 # Terminal options are passed to xterm.js when the terminal is created.
 [terminal]
 allowTransparency = true
@@ -402,7 +411,7 @@ oscNotifications = false
 oscNotificationMinIntervalMs = 5000
 
 # Profiles are optional named overlays selected with --profile <name>.
-# They may contain [window], [terminal], [ime], [keybindings], [sync],
+# They may contain [window], [ui], [terminal], [ime], [keybindings], [sync],
 # [logging], or [security] settings. The selected profile overrides them.
 #
 # [profiles.large-font.terminal]

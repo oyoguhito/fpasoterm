@@ -84,6 +84,17 @@ const INSTANCE_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 const SCREENSHOT_MAX_BYTES: usize = 64 * 1024 * 1024;
 const SCREENSHOT_MAX_BASE64_BYTES: usize = (SCREENSHOT_MAX_BYTES / 3 + 1) * 4;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+#[cfg(target_os = "macos")]
+const MACOS_PROCESS_PATH_MAX_BYTES: usize = 4096;
+
+// libproc is a system library on supported macOS versions. Reading only the
+// executable path keeps terminal activity detection local to this process and
+// never exposes a process name or command line to the renderer.
+#[cfg(target_os = "macos")]
+#[link(name = "proc")]
+unsafe extern "C" {
+    fn proc_pidpath(pid: libc::pid_t, buffer: *mut libc::c_void, buffersize: u32) -> i32;
+}
 
 // Windows ConPTY consumes Kitty APC before it reaches xterm.js.  A child that
 // inherits this one-time loopback capability can therefore submit a bounded
@@ -841,6 +852,7 @@ struct PluginCommandRequest {
 // User-facing configuration grouped by the TOML sections.
 struct Config {
     window: WindowConfig,
+    ui: serde_json::Value,
     terminal: serde_json::Value,
     ime: serde_json::Value,
     keybindings: serde_json::Value,
@@ -981,6 +993,31 @@ struct SshfsStatus {
 // Terminal exit payload emitted to the renderer before the window closes.
 struct TerminalExit {
     exit_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+// Minimal activity state for the titlebar. Process names and command lines are
+// intentionally not exposed to the renderer or diagnostics.
+struct TerminalActivityStatus {
+    active: bool,
+    kind: String,
+}
+
+impl TerminalActivityStatus {
+    fn idle() -> Self {
+        Self {
+            active: false,
+            kind: "idle".to_string(),
+        }
+    }
+
+    fn running(kind: &str) -> Self {
+        Self {
+            active: true,
+            kind: kind.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1798,6 +1835,7 @@ fn main() {
             terminal_start,
             terminal_write,
             terminal_kill,
+            terminal_activity_status,
             terminal_broadcast,
             terminal_broadcast_targets,
             terminal_resize,
@@ -1840,6 +1878,7 @@ fn main() {
             config_get,
             config_apply_path,
             config_set_terminal_encoding,
+            config_set_ui_locale,
             sync_status,
             sync_clean,
             sync_write_diagnostics,
@@ -1870,6 +1909,11 @@ fn main() {
 // used, so RDP bridge tasks cannot panic when rustls sees multiple providers.
 fn install_default_rustls_crypto_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
+        // Ring remains the deliberate provider for the RDP bridge: aws-lc-rs
+        // emits a macOS x64 compact-unwind linker warning in our supported
+        // toolchain. Rustls marks Ring as deprecated only because it lacks
+        // post-quantum algorithms; it remains the selected non-FIPS provider.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
 }
@@ -4435,6 +4479,32 @@ fn terminal_encoding_name(encoding: TerminalEncoding) -> &'static str {
     }
 }
 
+// Normalizes the supported UI languages and their regional variants. The
+// renderer can refine auto using navigator.language, while terminal children
+// receive an explicit choice so workflow helpers have a stable locale without
+// browser APIs.
+fn normalize_ui_locale(value: &str) -> Option<&'static str> {
+    let normalized = value.trim().to_ascii_lowercase().replace('_', "-");
+    if normalized.is_empty() || normalized == "auto" {
+        Some("auto")
+    } else if normalized == "ja" || normalized.starts_with("ja-") {
+        Some("ja")
+    } else if normalized == "en" || normalized.starts_with("en-") {
+        Some("en")
+    } else {
+        None
+    }
+}
+
+fn configured_ui_locale(config: &Config) -> &'static str {
+    config
+        .ui
+        .get("locale")
+        .and_then(serde_json::Value::as_str)
+        .and_then(normalize_ui_locale)
+        .unwrap_or("auto")
+}
+
 // Uses a UTF-8 locale for modern terminal output when the launcher inherited a
 // non-UTF-8 locale. This prevents macOS utilities from replacing path bytes with '?'.
 fn configure_utf8_terminal_locale(command: &mut CommandBuilder, encoding: TerminalEncoding) {
@@ -4661,6 +4731,7 @@ fn default_runtime_config() -> RuntimeConfig {
     RuntimeConfig {
         config: Config {
             window,
+            ui: serde_json::json!({ "locale": "auto" }),
             terminal: serde_json::json!({
                 "allowTransparency": true,
                 "cursorBlink": true,
@@ -7449,6 +7520,14 @@ fn default_config_toml_for_terminal_defaults(
         &format!("fontSize = {font_size}"),
         1,
     );
+    // TOML otherwise serializes a whole f64 such as 1.0 as the integer `1`.
+    // Preserve the value's floating-point shape because lineHeight is a
+    // terminal rendering ratio, including for the default 1.0 value.
+    let line_height = if line_height.fract() == 0.0 {
+        format!("{line_height:.1}")
+    } else {
+        line_height.to_string()
+    };
     let text = text.replacen("lineHeight = 1", &format!("lineHeight = {line_height}"), 1);
     let font_family_line = format!(
         "fontFamily = {}",
@@ -7832,7 +7911,10 @@ impl TerminalOutputDecoder {
     // Converts PTY bytes to Unicode text for xterm.js.
     fn decode(&mut self, bytes: &[u8]) -> String {
         if let Some(decoder) = self.legacy_decoder.as_mut() {
-            let mut result = String::with_capacity(bytes.len());
+            // Shift_JIS and EUC-JP input can expand from two bytes to three
+            // UTF-8 bytes per character. Reserve for that worst case so the
+            // streaming decoder never returns only the prefix on one chunk.
+            let mut result = String::with_capacity(bytes.len().saturating_mul(3));
             // Keep replacement characters visible rather than silently changing bytes.
             // This tells the user that a different decoder may be needed.
             let (_, _, _had_errors) = decoder.decode_to_string(bytes, &mut result, false);
@@ -8366,6 +8448,7 @@ fn terminal_start(
     // xterm-256color terminfo entry so TUI applications choose their truecolor path.
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "fpasoterm");
+    command.env("FPASOTERM_LOCALE", configured_ui_locale(&config.config));
     // Windows ConPTY discards Kitty's APC graphics stream before xterm.js can
     // parse it. Give child applications a per-terminal authenticated loopback
     // capability, rather than relying on another escape-sequence envelope.
@@ -8530,6 +8613,113 @@ fn terminal_write(state: State<AppState>, data: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+// Reports only whether the terminal is busy. It never returns a command line,
+// working directory, process ID, or other process metadata to the renderer.
+fn terminal_activity_status(state: State<AppState>) -> Result<TerminalActivityStatus, String> {
+    let terminal = state.terminal.lock().map_err(|error| error.to_string())?;
+    let Some(session) = terminal.as_ref() else {
+        return Ok(TerminalActivityStatus::idle());
+    };
+
+    #[cfg(unix)]
+    {
+        let Some(foreground_group) = session.master.process_group_leader() else {
+            return Ok(TerminalActivityStatus::idle());
+        };
+        if session.shell_pid == Some(foreground_group as u32) {
+            return Ok(TerminalActivityStatus::idle());
+        }
+        return Ok(TerminalActivityStatus::running(
+            if foreground_process_is_codex(foreground_group) {
+                "codex"
+            } else {
+                "command"
+            },
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let shell_pid = match session.shell_pid {
+            Some(pid) => pid,
+            None => return Ok(TerminalActivityStatus::idle()),
+        };
+        drop(terminal);
+        let descendants = windows_shell_descendants(shell_pid)?;
+        if descendants.is_empty() {
+            return Ok(TerminalActivityStatus::idle());
+        }
+        return Ok(TerminalActivityStatus::running(
+            if descendants
+                .iter()
+                .any(|(_, executable)| is_codex_process_name(executable))
+            {
+                "codex"
+            } else {
+                "command"
+            },
+        ));
+    }
+
+    #[cfg(all(not(unix), not(target_os = "windows")))]
+    {
+        let _ = session;
+        Ok(TerminalActivityStatus::idle())
+    }
+}
+
+fn is_codex_process_name(process_name: &str) -> bool {
+    let executable = process_name
+        .trim()
+        .rsplit(|character| character == '/' || character == '\\')
+        .next()
+        .unwrap_or_default();
+    executable
+        .strip_suffix(".exe")
+        .unwrap_or(executable)
+        .eq_ignore_ascii_case("codex")
+}
+
+// Converts a bounded proc_pidpath result into the same executable-only check
+// used by Linux and Windows. Keep this platform-neutral for regression tests.
+#[cfg(any(target_os = "macos", test))]
+fn process_path_buffer_is_codex(buffer: &[u8], length: i32) -> bool {
+    let Ok(length) = usize::try_from(length) else {
+        return false;
+    };
+    let executable = String::from_utf8_lossy(&buffer[..length.min(buffer.len())]);
+    is_codex_process_name(executable.trim_end_matches('\0'))
+}
+
+#[cfg(target_os = "linux")]
+fn foreground_process_is_codex(process_group_leader: i32) -> bool {
+    fs::read_to_string(format!("/proc/{process_group_leader}/comm"))
+        .map(|name| is_codex_process_name(&name))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+fn foreground_process_is_codex(process_group_leader: i32) -> bool {
+    if process_group_leader <= 0 {
+        return false;
+    }
+    let mut buffer = [0_u8; MACOS_PROCESS_PATH_MAX_BYTES];
+    let length = unsafe {
+        proc_pidpath(
+            process_group_leader as libc::pid_t,
+            buffer.as_mut_ptr().cast::<libc::c_void>(),
+            buffer.len() as u32,
+        )
+    };
+    process_path_buffer_is_codex(&buffer, length)
+}
+
+#[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
+fn foreground_process_is_codex(_process_group_leader: i32) -> bool {
+    false
+}
+
+#[tauri::command]
 // Reports the environment that fpasoterm provides to its PTY and documents the
 // renderer-mediated terminal capabilities exposed by the diagnostics panel.
 fn terminal_capabilities() -> serde_json::Value {
@@ -8624,8 +8814,10 @@ fn restore_terminal_after_kill(_session: &TerminalSession) -> Result<(), String>
 }
 
 #[cfg(target_os = "windows")]
-// Terminates all descendants of the terminal shell while leaving the shell alive.
-fn kill_windows_shell_descendants(shell_pid: u32) -> Result<(), String> {
+// Lists descendants of the terminal shell without exposing their names outside
+// the native process. The caller chooses whether to terminate them or only use
+// their presence for the titlebar activity indicator.
+fn windows_shell_descendants(shell_pid: u32) -> Result<Vec<(u32, String)>, String> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error().to_string());
@@ -8639,7 +8831,16 @@ fn kill_windows_shell_descendants(shell_pid: u32) -> Result<(), String> {
     unsafe {
         if Process32FirstW(snapshot, &mut entry) != 0 {
             loop {
-                parent_pairs.push((entry.th32ParentProcessID, entry.th32ProcessID));
+                let executable_length = entry
+                    .szExeFile
+                    .iter()
+                    .position(|character| *character == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                parent_pairs.push((
+                    entry.th32ParentProcessID,
+                    entry.th32ProcessID,
+                    String::from_utf16_lossy(&entry.szExeFile[..executable_length]),
+                ));
                 entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
                 if Process32NextW(snapshot, &mut entry) == 0 {
                     break;
@@ -8653,9 +8854,9 @@ fn kill_windows_shell_descendants(shell_pid: u32) -> Result<(), String> {
     let mut known = HashSet::from([shell_pid]);
     loop {
         let mut found = false;
-        for (parent_pid, process_pid) in &parent_pairs {
+        for (parent_pid, process_pid, executable) in &parent_pairs {
             if known.contains(parent_pid) && known.insert(*process_pid) {
-                descendants.push(*process_pid);
+                descendants.push((*process_pid, executable.clone()));
                 found = true;
             }
         }
@@ -8663,12 +8864,19 @@ fn kill_windows_shell_descendants(shell_pid: u32) -> Result<(), String> {
             break;
         }
     }
+    Ok(descendants)
+}
+
+#[cfg(target_os = "windows")]
+// Terminates all descendants of the terminal shell while leaving the shell alive.
+fn kill_windows_shell_descendants(shell_pid: u32) -> Result<(), String> {
+    let descendants = windows_shell_descendants(shell_pid)?;
     if descendants.is_empty() {
         return Err("no command process is running under the terminal shell".to_string());
     }
 
     let mut terminated = 0;
-    for process_pid in descendants.iter().rev() {
+    for (process_pid, _) in descendants.iter().rev() {
         unsafe {
             let process = OpenProcess(
                 PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -12111,7 +12319,8 @@ async fn connect_rdp_clean_path_target(
         .map_err(|_| "timed out sending RDP X.224 request".to_string())?
         .map_err(|error| format!("could not send RDP X.224 request: {error}"))?;
     let x224_response = read_rdp_x224_response(&mut stream).await?;
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .ok_or_else(|| "Rustls crypto provider was not initialized".to_string())?;
     let verifier = RdpCleanPathCertificateVerifier {
         supported: provider.signature_verification_algorithms,
     };
@@ -12665,6 +12874,59 @@ fn config_set_terminal_encoding(app: AppHandle, encoding: String) -> Result<Stri
     Ok(config_path)
 }
 
+#[tauri::command]
+// Persists the titlebar/workflow language choice. Existing config sections and
+// unrelated user settings remain untouched.
+fn config_set_ui_locale(app: AppHandle, locale: String) -> Result<String, String> {
+    let normalized = normalize_ui_locale(&locale)
+        .ok_or_else(|| "unsupported locale; choose auto, en, or ja".to_string())?;
+    let runtime = runtime_config();
+    let config_path = runtime.config_path;
+    let mut config = read_toml_config_or_empty(&config_path)?;
+    set_toml_ui_locale(&mut config, &runtime.active_profile, normalized)?;
+    if let Some(parent) = Path::new(&config_path).parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    write_toml_config(&config_path, &config)?;
+    append_diagnostic(
+        &app,
+        &format!("saved UI locale {normalized} to {config_path}"),
+    );
+    Ok(config_path)
+}
+
+// Updates root [ui] normally, or the selected [profiles.<name>.ui] overlay so
+// the saved value remains effective after the profile is reloaded.
+fn set_toml_ui_locale(
+    config: &mut toml::Value,
+    active_profile: &str,
+    locale: &str,
+) -> Result<(), String> {
+    let root = config
+        .as_table_mut()
+        .ok_or_else(|| "config root must be a TOML table".to_string())?;
+    let target = if active_profile.is_empty() {
+        root
+    } else {
+        root.get_mut("profiles")
+            .and_then(toml::Value::as_table_mut)
+            .ok_or_else(|| "profiles must be a TOML table when a profile is active".to_string())?
+            .get_mut(active_profile)
+            .and_then(toml::Value::as_table_mut)
+            .ok_or_else(|| format!("active profile '{active_profile}' must be a TOML table"))?
+    };
+    let ui = target
+        .entry("ui".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+        .as_table_mut()
+        .ok_or_else(|| "ui must be a TOML table".to_string())?;
+    ui.insert(
+        "locale".to_string(),
+        toml::Value::String(locale.to_string()),
+    );
+    Ok(())
+}
+
 // Resolved sync-folder paths for the active channel.
 struct SyncFolderPaths {
     provider: String,
@@ -13197,6 +13459,64 @@ fn window_set_bounds(app: AppHandle, bounds: WindowBoundsRequest) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_locale_normalizes_regional_language_tags() {
+        assert_eq!(normalize_ui_locale("auto"), Some("auto"));
+        assert_eq!(normalize_ui_locale("ja-JP"), Some("ja"));
+        assert_eq!(normalize_ui_locale("ja_JP"), Some("ja"));
+        assert_eq!(normalize_ui_locale("en-GB"), Some("en"));
+        assert_eq!(normalize_ui_locale("fr-FR"), None);
+    }
+
+    #[test]
+    fn active_profile_ui_locale_is_persisted_to_its_overlay() {
+        let mut config: toml::Value = toml::from_str(
+            r#"
+[ui]
+locale = "en"
+
+[profiles.japanese.ui]
+locale = "en"
+"#,
+        )
+        .expect("parse profile fixture");
+
+        set_toml_ui_locale(&mut config, "japanese", "ja").expect("save profile locale");
+
+        assert_eq!(config["ui"]["locale"].as_str(), Some("en"));
+        assert_eq!(
+            config["profiles"]["japanese"]["ui"]["locale"].as_str(),
+            Some("ja")
+        );
+        let reloaded: toml::Value =
+            toml::from_str(&toml::to_string(&config).expect("serialize profile fixture"))
+                .expect("reload profile fixture");
+        assert_eq!(
+            reloaded["profiles"]["japanese"]["ui"]["locale"].as_str(),
+            Some("ja")
+        );
+    }
+
+    #[test]
+    fn identifies_codex_process_names_without_returning_them_to_the_renderer() {
+        assert!(is_codex_process_name("codex"));
+        assert!(is_codex_process_name("/usr/local/bin/codex"));
+        assert!(is_codex_process_name("C:\\Program Files\\Codex\\codex.exe"));
+        assert!(!is_codex_process_name("bash"));
+        assert!(!is_codex_process_name("codex-helper"));
+    }
+
+    #[test]
+    fn macos_process_path_buffer_identifies_codex_without_exposing_it() {
+        let codex_path = b"/Applications/Codex.app/Contents/MacOS/codex\0";
+        assert!(process_path_buffer_is_codex(
+            codex_path,
+            codex_path.len() as i32
+        ));
+        assert!(!process_path_buffer_is_codex(b"/bin/zsh\0", 10));
+        assert!(!process_path_buffer_is_codex(codex_path, -1));
+    }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]

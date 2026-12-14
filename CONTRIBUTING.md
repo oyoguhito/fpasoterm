@@ -4,8 +4,9 @@ Thank you for improving fpasoterm.
 
 ## Development
 
-Install Node.js 22+, Rust stable, and the native build prerequisites for the
-target operating system before running the commands below.
+Install Node.js 22+, Rust 1.92 or later (`rustup update stable`), and the
+native build prerequisites for the target operating system before running the
+commands below.
 
 - Linux: `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`,
   `libayatana-appindicator3-dev`, and `librsvg2-dev`.

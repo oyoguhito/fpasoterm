@@ -13,6 +13,10 @@ themeSource = "system"
 frame = false
 rememberBounds = true
 
+# Menu and workflow-helper language: "auto", "en", or "ja".
+[ui]
+locale = "auto"
+
 [terminal]
 allowTransparency = true
 cursorBlink = true
@@ -128,7 +132,7 @@ oscNotifications = false
 oscNotificationMinIntervalMs = 5000
 
 # Profiles are optional named overlays selected with --profile <name>.
-# They may contain [window], [terminal], [ime], [keybindings], [sync],
+# They may contain [window], [ui], [terminal], [ime], [keybindings], [sync],
 # [logging], or [security] settings. The selected profile overrides them.
 #
 # [profiles.large-font.terminal]

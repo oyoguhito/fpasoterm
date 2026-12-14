@@ -2496,6 +2496,13 @@ assert.match(renderer, /Invalid prefix/);
 assert.match(renderer, /Ctrl\+Alt\+KeyN/);
 assert.match(renderer, /keybindingLabel\('menu'\)/);
 assert.match(renderer, /terminalLogStatusElement\.hidden = !status\.active/);
+assert.match(renderer, /terminalActivityStatus: \(\) => invoke\('terminal_activity_status'\)/);
+assert.match(renderer, /function startTerminalActivityStatusPolling/);
+assert.match(renderer, /Codex is working/);
+assert.match(read('src/renderer/index.html'), /terminal-activity-status/);
+assert.match(read('src/renderer/styles.css'), /CSS-only activity mark/);
+assert.match(rustMain, /fn terminal_activity_status/);
+assert.match(rustMain, /fn is_codex_process_name/);
 assert.match(renderer, /logMenuToggleButton/);
 assert.match(renderer, /startWindowResize/);
 assert.match(renderer, /startWindowResizeDrag/);
@@ -3063,6 +3070,16 @@ assert.match(read('README.md'), /Log → Screenshot/);
 assert.match(read('README.ja.md'), /Log → Screenshot/);
 const rendererSource = read('src/renderer/renderer.js');
 const terminalBufferColorsSource = read('src/renderer/terminal-buffer-colors.js');
+const normalizeUiLocaleSource = rendererSource.slice(
+  rendererSource.indexOf('function normalizeUiLocale'),
+  rendererSource.indexOf('function configuredUiLocale'),
+);
+assert.match(normalizeUiLocaleSource, /function normalizeUiLocale/);
+const normalizeUiLocale = vm.runInNewContext(`${normalizeUiLocaleSource}; normalizeUiLocale`);
+assert.equal(normalizeUiLocale('ja-JP'), 'ja');
+assert.equal(normalizeUiLocale('ja_JP'), 'ja');
+assert.equal(normalizeUiLocale('en-GB'), 'en');
+assert.equal(normalizeUiLocale('fr-FR'), 'auto');
 assert.match(rendererSource, /saveScreenScreenshot/);
 assert.match(rendererSource, /listScreenScreenshots/);
 assert.match(rendererSource, /showScreenScreenshot/);

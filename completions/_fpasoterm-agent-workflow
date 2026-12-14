@@ -1,0 +1,51 @@
+#compdef fpasoterm-agent-workflow
+
+_fpasoterm_agent_workflow_refs() {
+  local -a refs
+  refs=("${(@f)$(git for-each-ref --format='%(refname:short)' refs/heads refs/remotes 2>/dev/null)}")
+  _describe -t refs ref refs
+}
+
+_fpasoterm_agent_workflow() {
+  local -a commands
+  commands=(
+    'guided:open the numbered beginner menu'
+    'init:add missing safe Codex configuration'
+    'status:show saved workflow state'
+    'start:create Develop and Review worktrees'
+    'sync-review:sync Review to the latest committed Develop revision'
+    'resume-review:continue the latest interrupted Review session'
+    'resume-feedback:re-send the latest saved Review feedback to Develop'
+    'resume:resume the latest Develop Codex session'
+    'restore:restore the saved project configuration'
+    'help:show help'
+  )
+  _arguments -C -s -S \
+    '1:command:->command' \
+    '(-h --help)'{-h,--help}'[show help]' \
+    '--project=[project repository]:directory:_files -/' \
+    '--branch=[feature branch]:branch:_fpasoterm_agent_workflow_refs' \
+    '--base=[comparison base]:ref:_fpasoterm_agent_workflow_refs' \
+    '--test=[optional command to run in the Review worktree]:command:' \
+    '--terminal=[fpasoterm launcher command]:command:_command_names' \
+    '--codex=[Codex CLI command]:command:_command_names' \
+    '--locale=[display and review language]:locale:(auto en ja)' \
+    '--completion=[print a completion script]:shell:(bash zsh fish powershell)' \
+    '--completion-install=[install a persistent completion]:shell:(bash zsh fish powershell)' \
+    '--completion-uninstall=[remove a persistent completion]:shell:(bash zsh fish powershell)' \
+    '--handoff[return successful Review feedback to Develop in planning-only mode]' \
+    '--no-launch[do not open fpasoterm windows]' \
+    '--no-tile[do not Tile workflow windows]' \
+    '--dry-run[print planned changes only]' \
+    '--yes[confirm restore]' \
+    '*::arguments:->arguments'
+
+  case $state in
+    command)
+      _describe -t commands command commands
+      ;;
+  esac
+}
+
+compdef _fpasoterm_agent_workflow fpasoterm-agent-workflow bin/fpasoterm-agent-workflow ./bin/fpasoterm-agent-workflow
+_fpasoterm_agent_workflow "$@"

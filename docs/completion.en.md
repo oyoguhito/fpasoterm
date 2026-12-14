@@ -56,6 +56,35 @@ Restart the shell after updating. In PowerShell, `. $PROFILE` reloads the
 profile without opening a new console. Use `--completion-uninstall <shell>`
 only to remove completion; it is not needed for a normal update.
 
+## Codex workflow helper
+
+`fpasoterm-agent-workflow` has its own completion for `guided`, `init`,
+`status`, `start`, `sync-review`, `resume-review`, `resume-feedback`, `resume`, and `restore`, together with the
+workflow options such as `--project`, `--branch`, `--base`, and `--locale`.
+`--branch` and `--base` query local Git refs only; completion does not create
+worktrees, start Codex, or access the network.
+
+```sh
+fpasoterm-agent-workflow --completion bash
+fpasoterm-agent-workflow --completion-install bash
+fpasoterm-agent-workflow --completion-uninstall bash
+```
+
+Replace `bash` with `zsh`, `fish`, or `powershell`. The persistent files are
+named `fpasoterm-agent-workflow` (or `_fpasoterm-agent-workflow` for Zsh) so
+they do not replace the `fpasoterm` completion. For a source checkout without
+an npm bin link, use `node bin/fpasoterm-agent-workflow --completion bash`.
+PowerShell installation follows the same user-only, marked-profile-block
+policy described below for `fpasoterm`.
+
+`--handoff` is also completed. It is used with `sync-review` or `resume-review` to preserve a
+successful review transcript and resume the Develop Codex session with a
+planning-only feedback prompt; it does not approve or apply the findings.
+Use `resume-review` after a saved Review stopped at a usage or rate limit; it
+continues the saved Review session rather than starting another review.
+Use `resume-feedback` only when a successful Review's feedback prompt was not
+submitted to Develop; it re-sends the latest saved feedback safely.
+
 ## Bash
 
 Current shell:

@@ -9,7 +9,10 @@
   </head>
   <body>
     <header id="drag-region">
-      <span id="window-title">fpasoterm</span>
+      <div id="window-title-group">
+        <span id="window-title">fpasoterm</span>
+        <span id="terminal-activity-status" role="status" aria-live="polite" hidden></span>
+      </div>
       <div id="window-controls" aria-label="Window controls">
         <div id="terminal-graphics-zoom" hidden>
           <button id="terminal-graphics-zoom-out" type="button" aria-label="Make browser content smaller">−</button>
@@ -51,6 +54,14 @@
                 <button id="terminal-copy-last-osc52" type="button" role="menuitem" aria-label="Copy the latest trusted terminal OSC 52 text to the host clipboard" disabled>Copy Last OSC 52</button>
                 <button id="terminal-kill" type="button" role="menuitem" aria-label="Force-stop the current terminal process" aria-keyshortcuts="Control+Shift+K">Kill (k)</button>
                 <button id="terminal-reset" type="button" role="menuitem" aria-label="Clear the screen, reset terminal display state, and redraw the shell prompt" aria-keyshortcuts="Control+Shift+0">Clear + Display Reset (0)</button>
+              </div>
+            </div>
+            <div class="window-menu-submenu" data-menu-submenu="language">
+              <button id="language-menu-toggle" class="window-menu-submenu-toggle" type="button" role="menuitem" aria-haspopup="menu" aria-controls="language-menu-items" aria-expanded="false">Language</button>
+              <div id="language-menu-items" class="window-menu-submenu-items" role="menu" hidden>
+                <button id="ui-locale-auto" type="button" role="menuitemradio" aria-checked="true">Automatic (System)</button>
+                <button id="ui-locale-en" type="button" role="menuitemradio" aria-checked="false">English</button>
+                <button id="ui-locale-ja" type="button" role="menuitemradio" aria-checked="false">日本語</button>
               </div>
             </div>
             <button id="terminal-copy" type="button" role="menuitem" aria-label="Copy selected text" aria-keyshortcuts="Control+Shift+C">Copy (c)</button>

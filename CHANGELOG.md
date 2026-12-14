@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.8.1
+
+- Made the Codex Develop/Review workflow more reliable across interruption and
+  usage limits: reviews and feedback handoffs preserve their transcripts,
+  state, logs, and explicit safe continuation commands.
+- Added locale-aware guided workflow text, durable shell completion support,
+  safer TOML and PowerShell profile handling, and clearer beginner guidance.
+- Show active Codex processes in the terminal activity indicator on macOS as
+  well as Linux, with a safe fallback when the foreground process cannot be
+  resolved.
+
 ## 1.8.0
 
 - Added the fpasoterm-agent-workflow command, which opens isolated Develop,

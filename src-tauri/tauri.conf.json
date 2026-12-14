@@ -8,7 +8,10 @@
     "beforeBuildCommand": "",
     "beforeDevCommand": "",
     "frontendDist": "../src/renderer",
-    "devUrl": null
+    "devUrl": null,
+    "windows": {
+      "staticVCRuntime": true
+    }
   },
   "app": {
     "withGlobalTauri": true,

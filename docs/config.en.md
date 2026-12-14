@@ -248,6 +248,12 @@ titleLocked = true
 themeSource = "system"
 rememberBounds = true
 frame = false
+
+[ui]
+# "auto" follows the system/browser language. "en" and "ja" select the
+# titlebar menu and fpasoterm-agent-workflow guided/review language explicitly.
+locale = "auto"
+
 [terminal]
 allowTransparency = true
 cursorBlink = true
@@ -425,6 +431,7 @@ in its `[terminal]` section and restart, or launch the partial
 minimumContrastRatio = 1
 rescaleOverlappingGlyphs = false
 ```
+- `ui.locale`: titlebar menu and `fpasoterm-agent-workflow guided` language. Choose `auto` (system/browser language), `en`, or `ja`. The titlebar **Language** menu persists this value and new fpasoterm terminal shells receive it as `FPASOTERM_LOCALE`, so the workflow helper and its Codex review report use the same choice. This localizes the titlebar menu and workflow helper; terminal application output and third-party plugin pages keep their own language settings.
 - `keybindings`: application shortcut settings. `prefix = "Mod+Shift"` means `Ctrl+Shift` on Windows/Linux and `Cmd+Shift` on macOS. On Windows, set `prefix = "Ctrl+Alt"` when `Ctrl+Shift` is captured by a keyboard layout or another application. This replaces the shared modifier, so the former `Ctrl+Shift` application shortcuts no longer run. Prefix tokens are case-insensitive but may only be `Ctrl`/`Control`, `Alt`/`Option`, `Shift`, `Meta`/`Cmd`/`Command`, or `Mod`; `Ctrl+Esc` is invalid because `Esc` is an action key, not a modifier. An invalid prefix falls back to `Mod+Shift` and the menu provides a tooltip explaining that fallback. A one-letter action value inherits `prefix`; a complete shortcut overrides only that action. Valid action keys include `Escape`, `F1`, `ArrowUp`, and `KeyN`/`Digit1`; for example, use `newWindow = "Ctrl+Alt+KeyN"` or `kill = "Ctrl+Alt+Escape"`. `terminalReset = "Ctrl+Shift+Digit0"` clears local xterm display state and sends `Ctrl+L` once to redraw the shell prompt. `KeyN`-style values match the physical keyboard key, which avoids keyboard-layout-specific `event.key` differences. The window menu shows the active prefix at its top and each action only shows its key. Opening it moves focus to its first item; `Tab`/`Shift+Tab` and arrow keys navigate it, while `Escape` closes it and returns focus to the terminal. Restart or apply a runtime config file to refresh the menu labels and bindings.
 `ime.delivery = "platform"` is the default. On Linux/ChromeOS WebKitGTK it routes one finalized composition string directly to the PTY: marked candidate text, candidate-navigation keys, and composition input events are held away from xterm. A populated `compositionend` is authoritative; an empty preliminary end waits briefly for the matching `insertFromComposition` value. The router ignores the native follow-up input and an immediately repeated complete composition cycle, so candidate delivery order cannot duplicate terminal text. Set `delivery = "native"` only to diagnose an unusual Linux IME; set `delivery = "commit"` to select this explicit final-commit path on another platform. Windows WebView2 and macOS use native xterm delivery by default. On a native ChromeOS/Linux composition, fpasoterm clears the hidden helper textarea only when it contains stale committed text and before new marked text is inserted. This prevents later conversions from inheriting accumulated text. Windows/Linux use a visual-only `IME` marked-text fallback when the WebView does not paint xterm's helper textarea. macOS uses its native WebKit marked-text rendering and does not add this fallback, avoiding a stale IME overlay after commit.
 - `plugins.enabled`: plugin paths relative to `~/.config/fpasoterm/User/`.

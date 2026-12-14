@@ -6,8 +6,8 @@ fpasotermの改善に協力していただきありがとうございます。
 
 ## 開発
 
-以下のcommandを実行する前に、Node.js 22以降、Rust stable、対象OSのnative build prerequisiteを
-installしてください。
+以下のcommandを実行する前に、Node.js 22以降、Rust 1.92以降（`rustup update stable`）、対象OSの
+native build prerequisiteをinstallしてください。
 
 - Linux: `libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、
   `libayatana-appindicator3-dev`、`librsvg2-dev`

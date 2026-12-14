@@ -80,6 +80,11 @@ const screenVideoToggleButton = document.getElementById('screen-video-toggle');
 const screenVideoShowButton = document.getElementById('screen-video-show');
 const diagnosticsMenuToggleButton = document.getElementById('diagnostics-menu-toggle');
 const diagnosticsMenuItems = document.getElementById('diagnostics-menu-items');
+const languageMenuToggleButton = document.getElementById('language-menu-toggle');
+const languageMenuItems = document.getElementById('language-menu-items');
+const uiLocaleAutoButton = document.getElementById('ui-locale-auto');
+const uiLocaleEnButton = document.getElementById('ui-locale-en');
+const uiLocaleJaButton = document.getElementById('ui-locale-ja');
 const diagnosticsLogButton = document.getElementById('diagnostics-log');
 const fontGlyphTestButton = document.getElementById('font-glyph-test');
 const terminalCapabilityTestButton = document.getElementById('terminal-capability-test');
@@ -119,6 +124,7 @@ const terminalUrlCopyButton = document.getElementById('terminal-url-copy');
 const terminalUrlOpenButton = document.getElementById('terminal-url-open');
 const terminalUrlCancelButton = document.getElementById('terminal-url-cancel');
 const windowTitleElement = document.getElementById('window-title');
+const terminalActivityStatusElement = document.getElementById('terminal-activity-status');
 const terminalMirrorElement = document.getElementById('terminal-mirror');
 const terminalMirrorTextElement = document.getElementById('terminal-mirror-text');
 const closeTerminalMirrorButton = document.getElementById('close-terminal-mirror');
@@ -264,6 +270,9 @@ const fallbackConfig = {
     titlebarColor: '#1565c0',
     titleLocked: true,
   },
+  ui: {
+    locale: 'auto',
+  },
   terminal: {
     allowTransparency: true,
     cursorBlink: true,
@@ -382,6 +391,9 @@ let terminalModeSequenceTail = '';
 let windowStateSaveTimer = null;
 let terminalResizeTimer = null;
 let terminalDeferredResizeTimer = null;
+let terminalActivityStatusTimer = null;
+let terminalActivityStatus = { active: false, kind: 'idle' };
+let terminalActivityStatusAvailable = true;
 let xtermOverlayObserver = null;
 let pendingOscData = '';
 let pendingTerminalUrl = '';
@@ -631,19 +643,122 @@ function keybindingPrefixLabel() {
   return prefix.replace(/\bMod\b/g, navigator.platform.toLowerCase().includes('mac') ? 'Cmd' : 'Ctrl');
 }
 
+function normalizeUiLocale(value) {
+  const locale = String(value || 'auto').trim().toLowerCase().replace('_', '-');
+  if (!locale || locale === 'auto') return 'auto';
+  if (locale === 'ja' || locale.startsWith('ja-')) return 'ja';
+  if (locale === 'en' || locale.startsWith('en-')) return 'en';
+  return 'auto';
+}
+
+function configuredUiLocale() {
+  return normalizeUiLocale(appConfig?.ui?.locale);
+}
+
+function effectiveUiLocale() {
+  const configured = configuredUiLocale();
+  if (configured !== 'auto') return configured;
+  const systemLocales = Array.isArray(navigator.languages) && navigator.languages.length > 0
+    ? navigator.languages
+    : [navigator.language || 'en'];
+  return systemLocales.some((locale) => String(locale).toLowerCase().startsWith('ja')) ? 'ja' : 'en';
+}
+
+function menuText() {
+  if (effectiveUiLocale() === 'ja') {
+    return {
+      prefix: 'ショートカット prefix',
+      invalidPrefix: '無効な prefix',
+      menu: 'ウィンドウメニューを開く',
+      panels: 'パネル',
+      log: 'ログ',
+      diagnostics: '診断',
+      language: '表示言語',
+      automatic: '自動（システム）',
+      copy: 'コピー',
+      paste: '貼り付け',
+      plugins: 'プラグイン',
+      catalog: 'プラグインカタログ',
+      window: 'ウィンドウ',
+      newWindow: '新規',
+      newCwd: '新規 CWD',
+      broadcast: '一斉送信',
+      tile: '整列',
+      closeAll: 'すべて閉じる',
+      help: 'ヘルプ',
+      kill: '停止',
+      reset: '表示をリセット',
+      codexWorking: 'Codex が動作中',
+      commandWorking: 'コマンドが動作中',
+    };
+  }
+  return {
+    prefix: 'Shortcut prefix',
+    invalidPrefix: 'Invalid prefix',
+    menu: 'Open window menu',
+    panels: 'Panels',
+    log: 'Log',
+    diagnostics: 'Diagnostics',
+    language: 'Language',
+    automatic: 'Automatic (System)',
+    copy: 'Copy',
+    paste: 'Paste',
+    plugins: 'Plugins',
+    catalog: 'Plugin Catalog',
+    window: 'Window',
+    newWindow: 'New',
+    newCwd: 'New CWD',
+    broadcast: 'Broadcast',
+    tile: 'Tile',
+    closeAll: 'Close All',
+    help: 'Help',
+    kill: 'Kill',
+    reset: 'Display Reset',
+    codexWorking: 'Codex is working',
+    commandWorking: 'A command is running',
+  };
+}
+
+function applyUiLocale() {
+  const locale = effectiveUiLocale();
+  const configured = configuredUiLocale();
+  const labels = menuText();
+  document.documentElement.lang = locale;
+  if (windowMenuToggleButton) windowMenuToggleButton.setAttribute('aria-label', labels.menu);
+  if (pluginPanelsToggleButton) {
+    pluginPanelsToggleButton.textContent = labels.panels;
+    pluginPanelsToggleButton.setAttribute('aria-label', labels.panels);
+  }
+  if (logMenuToggleButton) logMenuToggleButton.textContent = labels.log;
+  if (diagnosticsMenuToggleButton) diagnosticsMenuToggleButton.textContent = labels.diagnostics;
+  if (languageMenuToggleButton) languageMenuToggleButton.textContent = labels.language;
+  if (pluginMenuToggleButton) pluginMenuToggleButton.textContent = labels.plugins;
+  if (pluginCatalogButton) pluginCatalogButton.textContent = labels.catalog;
+  if (windowActionsMenuToggleButton) windowActionsMenuToggleButton.textContent = labels.window;
+  if (uiLocaleAutoButton) {
+    uiLocaleAutoButton.textContent = labels.automatic;
+    uiLocaleAutoButton.setAttribute('aria-checked', String(configured === 'auto'));
+  }
+  if (uiLocaleEnButton) uiLocaleEnButton.setAttribute('aria-checked', String(configured === 'en'));
+  if (uiLocaleJaButton) uiLocaleJaButton.setAttribute('aria-checked', String(configured === 'ja'));
+  applyKeybindingLabels();
+  renderTerminalActivityStatus(terminalActivityStatus);
+}
+
 // Keeps menu labels and accessibility metadata aligned with config.toml.
 function applyKeybindingLabels() {
+  const labels = menuText();
   const items = [
-    [terminalBroadcastButton, 'broadcast', 'Broadcast'],
-    [terminalKillButton, 'kill', 'Kill'],
-    [terminalResetButton, 'terminalReset', 'Display Reset'],
-    [terminalCopyButton, 'copy', 'Copy'],
-    [terminalPasteButton, 'paste', 'Paste'],
-    [newWindowButton, 'newWindow', 'New'],
-    [newWindowCwdButton, 'openCwd', 'New CWD'],
-    [arrangeWindowButton, 'tile', 'Tile'],
-    [closeAllWindowsButton, 'closeAll', 'Close All'],
-    [keyboardShortcutsHelpButton, 'help', 'Help'],
+    [terminalBroadcastButton, 'broadcast', labels.broadcast],
+    [terminalKillButton, 'kill', labels.kill],
+    [terminalResetButton, 'terminalReset', labels.reset],
+    [terminalCopyButton, 'copy', labels.copy],
+    [terminalPasteButton, 'paste', labels.paste],
+    [newWindowButton, 'newWindow', labels.newWindow],
+    [newWindowCwdButton, 'openCwd', labels.newCwd],
+    [arrangeWindowButton, 'tile', labels.tile],
+    [closeAllWindowsButton, 'closeAll', labels.closeAll],
+    [keyboardShortcutsHelpButton, 'help', labels.help],
   ];
   for (const [element, action, label] of items) {
     if (!element) {
@@ -656,10 +771,10 @@ function applyKeybindingLabels() {
     }
   }
   if (keybindingPrefixElement) {
-    keybindingPrefixElement.textContent = `Shortcut prefix: ${keybindingPrefixLabel()}`;
+    keybindingPrefixElement.textContent = `${labels.prefix}: ${keybindingPrefixLabel()}`;
     const configured = String(appConfig.keybindings?.prefix ?? '').trim();
     keybindingPrefixElement.title = configured && !isValidKeybindingPrefix(configured)
-      ? `Invalid prefix \"${configured}\"; using ${keybindingPrefixLabel()}`
+      ? `${labels.invalidPrefix} \"${configured}\"; ${effectiveUiLocale() === 'ja' ? '使用中' : 'using'} ${keybindingPrefixLabel()}`
       : '';
   }
   if (windowMenuToggleButton) {
@@ -680,6 +795,7 @@ function installTauriApiAdapter() {
     startTerminal: (size) => invoke('terminal_start', { size }),
     writeTerminal: (data) => invoke('terminal_write', { data }),
     killTerminal: () => invoke('terminal_kill'),
+    terminalActivityStatus: () => invoke('terminal_activity_status'),
     broadcastTerminal: (text, includeSync, targetInstanceIds, keyEvent) => invoke('terminal_broadcast', {
       request: { text, includeSync, targetInstanceIds, keyEvent },
     }),
@@ -746,6 +862,7 @@ function installTauriApiAdapter() {
     getPluginCatalog: () => invoke('plugin_catalog'),
     getTerminalCapabilities: () => invoke('terminal_capabilities'),
     setTerminalEncoding: (encoding) => invoke('config_set_terminal_encoding', { encoding }),
+    setUiLocale: (locale) => invoke('config_set_ui_locale', { locale }),
     getConfig: () => invoke('config_get'),
     applyConfigPath: (path) => invoke('config_apply_path', { path }),
     syncStatus: () => invoke('sync_status'),
@@ -2704,7 +2821,7 @@ async function loadRuntimeConfig() {
     }
     pluginUrls = Array.isArray(runtimeConfig.pluginUrls) ? runtimeConfig.pluginUrls : [];
     pendingPluginCommand = normalizePluginCommandRequest(runtimeConfig.pluginCommand);
-    applyKeybindingLabels();
+    applyUiLocale();
     showDiagnostic(`renderer loaded config ${runtimeConfig.configPath}`);
     showDiagnostic(
       `renderer resolved config title=${appConfig.window?.title || ''} titlebarColor=${appConfig.window?.titlebarColor || ''} shell=${appConfig.terminal?.shell || ''}`,
@@ -2823,7 +2940,7 @@ async function applyRuntimeConfig(runtimeConfig) {
   appConfig = mergeConfig(fallbackConfig, runtimeConfig.config || {});
   activeConfigPath = String(runtimeConfig.configPath || activeConfigPath);
   configureImeInputGuard();
-  applyKeybindingLabels();
+  applyUiLocale();
   pluginUrls = Array.isArray(runtimeConfig.pluginUrls) ? runtimeConfig.pluginUrls : [];
   applyWindowAppearance();
   applyTerminalAppearance();
@@ -4107,9 +4224,60 @@ async function refreshTerminalLogControl() {
   const status = await window.fpasoterm.terminalLogStatus();
   terminalLogToggleButton.hidden = status.enabled === false;
   terminalLogShowButton.hidden = status.enabled === false;
-  terminalLogToggleButton.textContent = status.active ? 'Log Stop' : 'Log Start';
+  terminalLogToggleButton.textContent = status.active
+    ? (effectiveUiLocale() === 'ja' ? 'ログを停止' : 'Log Stop')
+    : (effectiveUiLocale() === 'ja' ? 'ログを開始' : 'Log Start');
   terminalLogToggleButton.dataset.active = status.active ? 'true' : 'false';
   terminalLogStatusElement.hidden = !status.active;
+}
+
+// Shows a small titlebar marker while a foreground terminal job is running.
+// The marker has no glyph, so it stays readable on hosts without icon fonts.
+function renderTerminalActivityStatus(status) {
+  terminalActivityStatus = {
+    active: status?.active === true,
+    kind: status?.kind === 'codex' ? 'codex' : 'command',
+  };
+  if (!terminalActivityStatusElement) {
+    return;
+  }
+  const labels = menuText();
+  const active = terminalActivityStatus.active;
+  terminalActivityStatusElement.hidden = !active;
+  terminalActivityStatusElement.dataset.kind = terminalActivityStatus.kind;
+  const label = terminalActivityStatus.kind === 'codex'
+    ? labels.codexWorking
+    : labels.commandWorking;
+  terminalActivityStatusElement.setAttribute('aria-label', active ? label : '');
+  terminalActivityStatusElement.title = active ? label : '';
+}
+
+async function refreshTerminalActivityStatus() {
+  if (!terminalActivityStatusAvailable || !window.fpasoterm?.terminalActivityStatus) {
+    return;
+  }
+  try {
+    renderTerminalActivityStatus(await window.fpasoterm.terminalActivityStatus());
+  } catch (_) {
+    // A renderer from a newer bundle may briefly run against an older native
+    // binary during an upgrade. Keep the titlebar quiet rather than logging a
+    // repeated error every second.
+    terminalActivityStatusAvailable = false;
+    renderTerminalActivityStatus({ active: false, kind: 'idle' });
+    if (terminalActivityStatusTimer !== null) {
+      window.clearInterval(terminalActivityStatusTimer);
+      terminalActivityStatusTimer = null;
+    }
+  }
+}
+
+function startTerminalActivityStatusPolling() {
+  if (terminalActivityStatusTimer !== null) {
+    window.clearInterval(terminalActivityStatusTimer);
+  }
+  terminalActivityStatusAvailable = true;
+  refreshTerminalActivityStatus();
+  terminalActivityStatusTimer = window.setInterval(refreshTerminalActivityStatus, 1000);
 }
 
 // Returns nested menu sections with their disclosure control and child actions.
@@ -4117,6 +4285,7 @@ function windowMenuSubmenus() {
   return [
     { name: 'log', toggle: logMenuToggleButton, items: logMenuItems },
     { name: 'diagnostics', toggle: diagnosticsMenuToggleButton, items: diagnosticsMenuItems },
+    { name: 'language', toggle: languageMenuToggleButton, items: languageMenuItems },
     { name: 'plugins', toggle: pluginMenuToggleButton, items: pluginCommandItems },
     { name: 'window', toggle: windowActionsMenuToggleButton, items: windowActionsMenuItems },
   ].filter((submenu) => submenu.toggle && submenu.items);
@@ -7240,6 +7409,26 @@ diagnosticsMenuToggleButton.addEventListener('click', () => {
   setWindowMenuSubmenuOpen('diagnostics', diagnosticsMenuItems.hidden);
 });
 
+languageMenuToggleButton?.addEventListener('click', () => {
+  setWindowMenuSubmenuOpen('language', languageMenuItems.hidden);
+});
+
+function saveUiLocale(locale) {
+  window.fpasoterm.setUiLocale(locale).then((configPath) => {
+    appConfig = mergeConfig(appConfig, { ui: { locale } });
+    applyUiLocale();
+    refreshTerminalLogControl();
+    showDiagnostic(`UI locale ${locale} saved to ${configPath}; new terminal windows inherit FPASOTERM_LOCALE`);
+    setWindowMenuOpen(false);
+  }).catch((error) => {
+    showDiagnostic(`UI locale save failed: ${error}`);
+  });
+}
+
+uiLocaleAutoButton?.addEventListener('click', () => saveUiLocale('auto'));
+uiLocaleEnButton?.addEventListener('click', () => saveUiLocale('en'));
+uiLocaleJaButton?.addEventListener('click', () => saveUiLocale('ja'));
+
 diagnosticsLogButton.addEventListener('click', () => {
   showLiveDiagnosticsView();
 });
@@ -8233,6 +8422,7 @@ Promise.resolve(window.fpasoterm.onTerminalBroadcastKey((keyEvent) => {
   try {
     await window.fpasoterm.startTerminal(terminalPtySize());
     await refreshTerminalLogControl();
+    startTerminalActivityStatusPolling();
     await afterNextPaint();
     fitAndResize();
   } catch (error) {
