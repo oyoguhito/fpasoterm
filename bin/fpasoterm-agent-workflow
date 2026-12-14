@@ -83,6 +83,27 @@ function fail(message) {
   throw new Error(message);
 }
 
+// A short-lived CLI command can otherwise exit while stdout is still buffered
+// when another program captures it. Synchronous writes keep status and resume
+// commands reliable both in a terminal and in scripts.
+function writeStdoutLine(message) {
+  const line = `${message}\n`;
+  if (typeof process.stdout.fd === 'number') {
+    fs.writeSync(process.stdout.fd, line);
+  } else {
+    process.stdout.write(line);
+  }
+}
+
+function writeStderrLine(message) {
+  const line = `${message}\n`;
+  if (typeof process.stderr.fd === 'number') {
+    fs.writeSync(process.stderr.fd, line);
+  } else {
+    process.stderr.write(line);
+  }
+}
+
 function parseArgs(argv) {
   const options = { base: 'main', launch: true, tile: true, dryRun: false };
   const positional = [];
@@ -1199,7 +1220,7 @@ async function resumeReview(root, options) {
   const handoff = Boolean(options.handoff || interrupted.metadata.handoff);
   const resumeOptions = { ...options, handoff };
   if (!options.launch || options.dryRun) {
-    console.log(`would continue the saved Review at ${interrupted.artifacts.report}`);
+    writeStdoutLine(`would continue the saved Review at ${interrupted.artifacts.report}`);
     return;
   }
   const artifacts = prepareReviewContinuation(workflow, interrupted);
@@ -1228,7 +1249,7 @@ async function resumeFeedback(root, options) {
     ));
   }
   if (!options.launch || options.dryRun) {
-    console.log(`would deliver saved Review feedback from ${feedbackPath}`);
+    writeStdoutLine(`would deliver saved Review feedback from ${feedbackPath}`);
     return;
   }
   await openWorkflowWindows(root, workflow, options, 'resume-feedback', artifacts);
@@ -1537,70 +1558,74 @@ function status(root, options = {}) {
   const configPath = path.join(root, '.codex', 'config.toml');
   const content = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
   const locale = effectiveLocale(root, options.locale);
-  console.log(`project: ${root}`);
-  console.log(`config: ${fs.existsSync(configPath) ? configPath : 'missing'}`);
-  console.log(`locale: ${locale} (saved: ${savedLocale(root)})`);
+  const lines = [];
+  const output = (message) => lines.push(message);
+  output(`project: ${root}`);
+  output(`config: ${fs.existsSync(configPath) ? configPath : 'missing'}`);
+  output(`locale: ${locale} (saved: ${savedLocale(root)})`);
   for (const key of ['sandbox_mode', 'approval_policy', 'approvals_reviewer']) {
     const value = content.match(new RegExp(`^\\s*${key}\\s*=\\s*(.+)$`, 'm'))?.[1] || 'missing';
-    console.log(`${key}: ${value}`);
+    output(`${key}: ${value}`);
   }
   const state = readJson(path.join(root, '.codex', stateFileName), null);
   if (!state?.workflows || Object.keys(state.workflows).length === 0) {
-    console.log('workflows: none');
+    output('workflows: none');
+    writeStdoutLine(lines.join('\n'));
     return;
   }
-  console.log('workflows:');
+  output('workflows:');
   for (const workflow of Object.values(state.workflows)) {
-    console.log(`  ${workflow.branch} (base ${workflow.base})`);
-    console.log(`    develop: ${workflow.develop}`);
-    console.log(`    review:  ${workflow.review}`);
+    output(`  ${workflow.branch} (base ${workflow.base})`);
+    output(`    develop: ${workflow.develop}`);
+    output(`    review:  ${workflow.review}`);
     const latest = latestReviewArtifact(workflow);
     if (latest?.metadata.inProgress) {
-      console.log(text(locale,
+      output(text(locale,
         `    review:  in progress (${latest.artifacts.report})`,
         `    review:  実行中 (${latest.artifacts.report})`,
       ));
     } else if (latest && !latest.metadata.succeeded) {
-      console.log(text(locale,
+      output(text(locale,
         `    review:  interrupted (${latest.artifacts.report})`,
         `    review:  中断 (${latest.artifacts.report})`,
       ));
-      console.log(text(locale,
+      output(text(locale,
         `    continue: ${reviewResumeCommand(root, workflow, Boolean(latest.metadata.handoff))}`,
         `    継続: ${reviewResumeCommand(root, workflow, Boolean(latest.metadata.handoff))}`,
       ));
     }
     const feedback = latestReviewFeedbackArtifact(workflow);
     if (feedback && !feedback.metadata) {
-      console.log(text(locale,
+      output(text(locale,
         `    feedback: delivery unknown; no handoff state (${feedback.artifacts.feedback})`,
         `    feedback: 送信状態不明（handoff状態なし）(${feedback.artifacts.feedback})`,
       ));
-      console.log(text(locale,
+      output(text(locale,
         `    deliver/retry: ${feedbackResumeCommand(root, workflow)}`,
         `    実行・再試行: ${feedbackResumeCommand(root, workflow)}`,
       ));
     } else if (feedback?.metadata.inProgress && feedbackProcessIsLive(feedback.metadata)) {
-      console.log(text(locale,
+      output(text(locale,
         `    feedback: running (${feedback.artifacts.log})`,
         `    feedback: 実行中 (${feedback.artifacts.log})`,
       ));
     } else if (feedback?.metadata.succeeded) {
-      console.log(text(locale,
+      output(text(locale,
         `    feedback: completed (${feedback.artifacts.log})`,
         `    feedback: 完了 (${feedback.artifacts.log})`,
       ));
     } else if (feedback) {
-      console.log(text(locale,
+      output(text(locale,
         `    feedback: interrupted (${feedback.artifacts.log})`,
         `    feedback: 中断 (${feedback.artifacts.log})`,
       ));
-      console.log(text(locale,
+      output(text(locale,
         `    retry: ${feedbackResumeCommand(root, workflow)}`,
         `    再試行: ${feedbackResumeCommand(root, workflow)}`,
       ));
     }
   }
+  writeStdoutLine(lines.join('\n'));
 }
 
 async function resume(root, options) {
@@ -1817,7 +1842,7 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) {
   main().catch((error) => {
-    console.error(`fpasoterm-agent-workflow: ${error.message}`);
+    writeStderrLine(`fpasoterm-agent-workflow: ${error.message}`);
     process.exitCode = 1;
   });
 }
