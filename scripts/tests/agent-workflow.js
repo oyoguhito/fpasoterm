@@ -78,11 +78,19 @@ assert.match(
   /You can close this Review window/,
   'completed Reviews tell the user that their window can be closed',
 );
-assert.notEqual(
-  fs.statSync(launcher).mode & 0o111,
-  0,
-  'the workflow launcher is directly executable as bin/fpasoterm-agent-workflow',
-);
+if (process.platform !== 'win32') {
+  assert.notEqual(
+    fs.statSync(launcher).mode & 0o111,
+    0,
+    'the workflow launcher is directly executable as bin/fpasoterm-agent-workflow',
+  );
+} else {
+  assert.match(
+    launcherSource,
+    /^#!\/usr\/bin\/env node$/m,
+    'the workflow launcher remains a Node entry point when Windows cannot report POSIX mode bits',
+  );
+}
 const workflowCompletionFiles = [
   ['bash', 'fpasoterm-agent-workflow.bash', /_fpasoterm_agent_workflow/],
   ['zsh', '_fpasoterm-agent-workflow', /_fpasoterm_agent_workflow/],
@@ -313,9 +321,10 @@ try {
   assert.ok(workflow, 'workflow state is saved');
   assert.equal(run('git', ['branch', '--show-current'], workflow.develop).trim(), 'feat/agent-workflow');
   const { guidedDefaultProject } = require(launcher);
+  const canonicalPath = fs.realpathSync.native || fs.realpathSync;
   assert.equal(
-    guidedDefaultProject(workflow.develop),
-    repository,
+    canonicalPath(guidedDefaultProject(workflow.develop)),
+    canonicalPath(repository),
     'guided mode defaults to the source project when started from its generated Develop worktree',
   );
   assert.equal(run('git', ['status', '--porcelain'], workflow.develop), '', 'generated instructions do not dirty the develop worktree');
