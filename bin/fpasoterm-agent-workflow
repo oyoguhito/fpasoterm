@@ -1288,6 +1288,10 @@ function captureCodexReview(codex, workflow, locale, reportPath, { resume = fals
       ), {
         cwd: workflow.review,
         stdio: ['ignore', 'pipe', 'pipe'],
+        // The Codex npm launcher is a .cmd shim on Windows.  Unlike native
+        // executables, it needs cmd.exe to start; keeping this Windows-only
+        // preserves direct argument spawning on Unix-like platforms.
+        shell: process.platform === 'win32',
         windowsHide: true,
       });
     } catch (error) {
@@ -1347,6 +1351,9 @@ function captureCodexFeedback(codex, workflow, locale, artifacts, { append = fal
       ), {
         cwd: workflow.develop,
         stdio: ['ignore', 'pipe', 'pipe'],
+        // See captureCodexReview: a Windows Codex installation normally
+        // exposes a .cmd shim rather than a directly executable binary.
+        shell: process.platform === 'win32',
         windowsHide: true,
       });
     } catch (error) {
