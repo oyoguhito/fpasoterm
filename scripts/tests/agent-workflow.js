@@ -409,9 +409,11 @@ try {
     /(?:deliver\/retry|実行・再試行): fpasoterm-agent-workflow resume-feedback/,
     'workflow status labels an unrecorded delivery and exposes its explicit retry command',
   );
-  const fakeCodex = path.join(temporary, 'fake-codex');
-  fs.writeFileSync(fakeCodex, '#!/bin/sh\nprintf "planning-only feedback complete\\n"\n');
-  fs.chmodSync(fakeCodex, 0o755);
+  const fakeCodex = path.join(temporary, process.platform === 'win32' ? 'fake-codex.cmd' : 'fake-codex');
+  fs.writeFileSync(fakeCodex, process.platform === 'win32'
+    ? `@echo off\r\n"${process.execPath}" -e "console.log('planning-only feedback complete')"\r\n`
+    : '#!/bin/sh\nprintf "planning-only feedback complete\\n"\n');
+  if (process.platform !== 'win32') fs.chmodSync(fakeCodex, 0o755);
   run(process.execPath, [
     launcher,
     'capture-feedback',
@@ -434,9 +436,11 @@ try {
   const failedFeedbackFile = path.join(feedbackDirectory, 'review-test-failed-feedback.md');
   fs.writeFileSync(failedFeedbackFile, '# Review feedback handoff\n\npartial transcript\n');
   const failedFeedbackArtifacts = reviewFeedbackArtifactPaths(workflow, failedFeedbackFile);
-  const failingCodex = path.join(temporary, 'failing-codex');
-  fs.writeFileSync(failingCodex, '#!/bin/sh\nprintf "usage limit reached\\n" >&2\nexit 23\n');
-  fs.chmodSync(failingCodex, 0o755);
+  const failingCodex = path.join(temporary, process.platform === 'win32' ? 'failing-codex.cmd' : 'failing-codex');
+  fs.writeFileSync(failingCodex, process.platform === 'win32'
+    ? '@echo off\r\necho usage limit reached 1>&2\r\nexit /b 23\r\n'
+    : '#!/bin/sh\nprintf "usage limit reached\\n" >&2\nexit 23\n');
+  if (process.platform !== 'win32') fs.chmodSync(failingCodex, 0o755);
   const failedHandoff = runFailure(process.execPath, [
     launcher,
     'capture-feedback',
