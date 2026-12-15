@@ -120,9 +120,11 @@ function labelArtifactName(fileName) {
   return `${parsed.name}-${artifactLabel}${parsed.ext}`;
 }
 
-// Places a console-subsystem wrapper next to the Windows GUI executable. It
-// waits for CLI-only operations so PowerShell redraws its prompt on completion.
-function copyWindowsCommandWrapper() {
+// Keep the console wrapper available beside a locally built Windows binary,
+// but never publish it by itself. A standalone .cmd cannot locate an EXE
+// installed by MSI/NSIS; release users invoke the native workflow subcommand
+// from fpasoterm.exe instead.
+function copyWindowsDevelopmentWrapper() {
   if (process.platform !== 'win32') {
     return;
   }
@@ -132,7 +134,6 @@ function copyWindowsCommandWrapper() {
     return;
   }
   fs.copyFileSync(wrapper, path.join(releaseDir, 'fpasoterm.cmd'));
-  fs.copyFileSync(wrapper, path.join(artifactsDir, labelArtifactName(`fpasoterm-${version}-windows-cli.cmd`)));
 }
 
 fs.rmSync(artifactsDir, { recursive: true, force: true });
@@ -165,7 +166,7 @@ if (!sourceOnly) {
     buildArgs.push('--', '--bundles', 'deb,rpm');
   }
   runMacBundleBuildWithRetry(buildArgs);
-  copyWindowsCommandWrapper();
+  copyWindowsDevelopmentWrapper();
 
   const bundleDir = path.join(root, 'src-tauri', 'target', 'release', 'bundle');
   if (fs.existsSync(bundleDir)) {

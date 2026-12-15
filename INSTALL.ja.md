@@ -20,7 +20,16 @@ fpasoterm -v
 
 Windows で新しい `.exe` または `.msi` を導入した後も古い version が表示される場合、`Path`、Start menu、pinned shortcut のいずれかが古い executable を起動しています。起動中の fpasoterm window を閉じ、新しい package を再インストールしてから更新後の shortcut で起動してください。
 
-Windows build では release executable と同じ directory に `fpasoterm.cmd` を配置します。`--version`、`--plugin-path`、`--plugin-info`などCLI専用操作にはこのconsole wrapperを使ってください。CLI操作は executable を直接実行するため、stdout、stderr、終了codeがPowerShellまたはcmdへ戻ります。通常起動は従来どおり非待機です。
+MSI/EXE には native subcommand `fpasoterm workflow` を同梱します。Git と Codex CLI は必要ですが、Node.js や別 download の helper は必要ありません。
+
+```powershell
+fpasoterm.exe workflow guided
+fpasoterm.exe workflow start --project C:\src\project --branch feat/menu
+```
+
+単独の `windows-cli.cmd` release asset は提供しません。従来の `fpasoterm-agent-workflow` Node.js helper は非推奨です。
+
+legacy source build でだけ、release executable と同じ directory に `fpasoterm.cmd` を配置します。`--version`、`--plugin-path`、`--plugin-info`などCLI専用操作にはこのconsole wrapperを使ってください。CLI操作は executable を直接実行するため、stdout、stderr、終了codeがPowerShellまたはcmdへ戻ります。通常起動は従来どおり非待機です。
 
 ```powershell
 .\src-tauri\target\release\fpasoterm.cmd --version
@@ -160,7 +169,7 @@ tag 付きの GitHub Release では、GitHub Actions で次の成果物を作成
 - ChromeOS/Baguette を含む arm64 Linux 向け `.deb` / `.rpm`
 - macOS x64 bundle
 - macOS arm64 bundle
-- Windows x64 bundle と `fpasoterm-<version>-windows-cli.cmd` console wrapper
+- native `fpasoterm workflow` subcommand を含む Windows x64 bundle
 
 Debian package をローカルにインストールする場合:
 

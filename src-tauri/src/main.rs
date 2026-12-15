@@ -1,5 +1,7 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
+mod workflow;
+
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use encoding_rs::{EUC_JP, SHIFT_JIS};
 use futures_util::{SinkExt, StreamExt};
@@ -1536,6 +1538,10 @@ const COMPLETION_POWERSHELL: &str = include_str!("../../completions/fpasoterm.ps
 fn cli_help_text() -> String {
     let text = HELP_TEXT
         .replace(
+            "Usage: fpasoterm [options]\n",
+            "Usage: fpasoterm [options]\n       fpasoterm workflow [command] [options]\n",
+        )
+        .replace(
             "  -l, --list                    List running fpasoterm windows, then exit.\n  -q, --close <pid|title|all>   Close windows by PID, exact title, or all.\n",
             "  -l, --list                    List running fpasoterm windows, then exit.\n      --tile                    Arrange all running fpasoterm windows in a grid, then exit.\n  -q, --close <pid|title|all>   Close windows by PID, exact title, or all.\n",
         )
@@ -1588,7 +1594,16 @@ fn cli_usage_hint(error: &str) -> &'static str {
 // Starts Tauri and registers window setup plus renderer-callable commands.
 fn main() {
     install_default_rustls_crypto_provider();
-    if let Err(error) = validate_direct_cli_args(&env::args().skip(1).collect::<Vec<_>>()) {
+    let cli_args = env::args().skip(1).collect::<Vec<_>>();
+    match workflow::run_if_requested(&cli_args) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => {
+            print_cli_error(&format!("fpasoterm workflow: {error}\n"));
+            std::process::exit(1);
+        }
+    }
+    if let Err(error) = validate_direct_cli_args(&cli_args) {
         print_cli_error(&format!("fpasoterm: {error}\n{}", cli_usage_hint(&error)));
         std::process::exit(2);
     }

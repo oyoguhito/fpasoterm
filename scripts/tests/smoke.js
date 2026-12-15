@@ -258,6 +258,7 @@ for (const file of [
   'src-tauri/capabilities/default.json',
   'src-tauri/tauri.conf.json',
   'src-tauri/src/main.rs',
+  'src-tauri/src/workflow.rs',
   'extra/linux/io.github.oyoguhito.fpasoterm.desktop',
   '.github/workflows/release.yml',
   '.github/pull_request_template.md',
@@ -883,8 +884,8 @@ assert.match(buildArtifacts, /Source artifacts skipped/);
 assert.match(buildArtifacts, /npm run build:bundles/);
 assert.match(buildArtifacts, /FPASOTERM_ARTIFACT_LABEL/);
 assert.match(buildArtifacts, /labelArtifactName/);
-assert.match(buildArtifacts, /copyWindowsCommandWrapper/);
-assert.match(buildArtifacts, /fpasoterm\.cmd/);
+assert.match(buildArtifacts, /copyWindowsDevelopmentWrapper/);
+assert.doesNotMatch(buildArtifacts, /windows-cli/);
 assert.match(buildArtifacts, /runMacBundleBuildWithRetry\(buildArgs\)/);
 assert.match(buildArtifacts, /function npmInvocation/);
 assert.match(buildArtifacts, /npm-cli\.js/);
@@ -900,6 +901,11 @@ assert.match(windowsCommandWrapper, /--update-check/);
 assert.match(windowsCommandWrapper, /--doctor/);
 assert.match(windowsCommandWrapper, /FPASOTERM_ARGS/);
 assert.match(windowsCommandWrapper, /--plugin-search/);
+const nativeWorkflow = read('src-tauri/src/workflow.rs');
+assert.match(nativeWorkflow, /pub fn run_if_requested/);
+assert.match(nativeWorkflow, /fpasoterm workflow/);
+assert.match(nativeWorkflow, /current_exe\(\)/);
+assert.doesNotMatch(buildArtifacts, /fpasoterm-\$\{version\}-windows-cli\.cmd/);
 assert.match(windowsCommandWrapper, /--plugin-install/);
 assert.match(windowsCommandWrapper, /--plugin-install-file/);
 assert.match(windowsCommandWrapper, /call "%FPASOTERM_EXE%" %FPASOTERM_ARGS%/);

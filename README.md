@@ -251,10 +251,13 @@ update only when you want newly added CLI options to appear in Tab completion.
 For first-time Codex login, the first request, planning, resuming, and
 understanding approvals, see the workflow guide below.
 
-`fpasoterm-agent-workflow` creates separate OS windows and separate Git
-worktrees for a Codex development task and its review. It keeps publishing out
-of the workflow: releases continue through the reviewed release branch and CI
-process. Run it with no arguments for the numbered beginner helper. See [Codex workflow windows](docs/codex-workflow.en.md) for setup,
+`fpasoterm workflow` creates separate OS windows and separate Git worktrees
+for a Codex development task and its review. It is built into the MSI/EXE and
+does not require Node.js; Git and Codex CLI remain prerequisites. It keeps
+publishing out of the workflow: releases continue through the reviewed release
+branch and CI process. Run `fpasoterm workflow` with no arguments for the
+numbered beginner menu. The older `fpasoterm-agent-workflow` Node helper is
+deprecated. See [Codex workflow windows](docs/codex-workflow.en.md) for setup,
 resume, restore, and Herdr coexistence.
 
 List running fpasoterm windows without opening another window:

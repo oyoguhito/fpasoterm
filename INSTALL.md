@@ -21,7 +21,18 @@ fpasoterm -v
 
 On Windows, run `fpasoterm --version` after installing a newer `.exe` or `.msi`. If it still prints the old version, the old executable is still being launched from `Path`, the Start menu, or a pinned shortcut. Close running fpasoterm windows, install the newer package again, then start fpasoterm from the updated shortcut.
 
-Windows builds place `fpasoterm.cmd` beside the release executable. Use this
+The MSI/EXE includes the native `fpasoterm workflow` subcommand. It needs Git
+and Codex CLI, but not Node.js or a separately downloaded helper:
+
+```powershell
+fpasoterm.exe workflow guided
+fpasoterm.exe workflow start --project C:\src\project --branch feat/menu
+```
+
+There is no standalone `windows-cli.cmd` release asset. The older
+`fpasoterm-agent-workflow` Node helper is deprecated.
+
+For legacy source builds only, `fpasoterm.cmd` is placed beside the release executable. Use this
 console wrapper for `--version`, `--plugin-path`, `--plugin-info`, and other
 CLI-only operations; it runs the executable directly so stdout, stderr, and
 the exit code return to PowerShell or cmd. Normal launches remain detached:
@@ -180,7 +191,7 @@ Tagged GitHub Releases build the broader release set in GitHub Actions:
 - Linux arm64 `.deb` / `.rpm` for ChromeOS/Baguette and other arm64 Linux environments
 - macOS x64 bundle
 - macOS arm64 bundle
-- Windows x64 bundle and `fpasoterm-<version>-windows-cli.cmd` console wrapper
+- Windows x64 bundle, including the native `fpasoterm workflow` subcommand
 
 Install the Debian package locally:
 

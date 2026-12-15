@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.2
+
+- Moved the Codex Develop/Review workflow into the native `fpasoterm workflow`
+  subcommand so MSI/EXE and macOS app distributions no longer require Node.js
+  or a separately installed workflow helper.
+- Deprecated `fpasoterm-agent-workflow` while retaining it for source-checkout
+  compatibility, and stopped publishing a standalone Windows CLI wrapper that
+  could not locate an installed executable.
+
 ## 1.8.1
 
 - Made the Codex Develop/Review workflow more reliable across interruption and
