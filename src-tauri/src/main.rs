@@ -5035,8 +5035,51 @@ fn print_cli_text(text: &str) {
 fn attach_parent_console_for_cli() {
     #[cfg(windows)]
     unsafe {
-        use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileA, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::Console::{
+            AttachConsole, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+            STD_OUTPUT_HANDLE,
+        };
+
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+
+        // A GUI-subsystem executable can inherit null or redirected standard
+        // handles even after attaching to cmd.exe/PowerShell's console. Open
+        // the console devices directly so guided workflow prompts can read
+        // keyboard input as well as render their responses.
+        let input = CreateFileA(
+            b"CONIN$\0".as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            OPEN_EXISTING,
+            0,
+            null_mut(),
+        );
+        if input != INVALID_HANDLE_VALUE {
+            let _ = SetStdHandle(STD_INPUT_HANDLE, input);
+        }
+
+        let output = CreateFileA(
+            b"CONOUT$\0".as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            OPEN_EXISTING,
+            0,
+            null_mut(),
+        );
+        if output != INVALID_HANDLE_VALUE {
+            let _ = SetStdHandle(STD_OUTPUT_HANDLE, output);
+            let _ = SetStdHandle(STD_ERROR_HANDLE, output);
+        }
     }
 }
 

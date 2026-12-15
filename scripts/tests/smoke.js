@@ -909,6 +909,8 @@ assert.match(nativeWorkflow, /fpasoterm workflow/);
 assert.match(nativeWorkflow, /current_exe\(\)/);
 assert.match(nativeWorkflow, /prompt_saved_workflow_branch/);
 assert.match(read('src-tauri/src/main.rs'), /attach_parent_console_for_cli/);
+assert.match(read('src-tauri/src/main.rs'), /CONIN\$/);
+assert.match(read('src-tauri/src/main.rs'), /SetStdHandle\(STD_INPUT_HANDLE/);
 assert.match(read('src-tauri/src/main.rs'), /--install-completion/);
 assert.doesNotMatch(buildArtifacts, /fpasoterm-\$\{version\}-windows-cli\.cmd/);
 assert.match(windowsCommandWrapper, /--plugin-install/);
