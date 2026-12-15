@@ -1572,7 +1572,11 @@ fn cli_help_text() -> String {
     .replace(
         "  -k, --debug-keys              Enable key/composition diagnostics.\n      --disable-dmabuf",
         "  -k, --debug-keys              Enable key/composition diagnostics.\n      --plugin-activity         Show live plugin command/API activity in the window.\n      --disable-dmabuf",
-    );
+        )
+        .replace(
+            "      --completion-install <shell>\n                                Install persistent command completion for a shell.\n      --completion-uninstall <shell>\n                                Remove fpasoterm's persistent command completion.\n",
+            "      --completion-install <shell>\n      --install-completion <shell>\n                                Install persistent command completion for a shell.\n      --completion-uninstall <shell>\n      --uninstall-completion <shell>\n                                Remove fpasoterm's persistent command completion.\n",
+        );
     format!(
         "{text}\nUpdates:\n  Latest standalone downloads: {RELEASES_LATEST_URL}\n  In fpasoterm, click the URL and confirm to open it in your browser.\n"
     )
@@ -1595,6 +1599,9 @@ fn cli_usage_hint(error: &str) -> &'static str {
 fn main() {
     install_default_rustls_crypto_provider();
     let cli_args = env::args().skip(1).collect::<Vec<_>>();
+    if cli_args.first().map(String::as_str) == Some("workflow") {
+        attach_parent_console_for_cli();
+    }
     match workflow::run_if_requested(&cli_args) {
         Ok(true) => return,
         Ok(false) => {}
@@ -1646,14 +1653,15 @@ fn main() {
         print_completion_cli(&shell);
         return;
     }
-    if let Some(shell) = cli_option_value("--completion-install") {
+    if let Some(shell) = cli_option_value_any(&["--completion-install", "--install-completion"]) {
         if let Err(error) = install_completion_cli(&shell) {
             print_cli_error(&format!("fpasoterm: {error}\n"));
             std::process::exit(1);
         }
         return;
     }
-    if let Some(shell) = cli_option_value("--completion-uninstall") {
+    if let Some(shell) = cli_option_value_any(&["--completion-uninstall", "--uninstall-completion"])
+    {
         if let Err(error) = uninstall_completion_cli(&shell) {
             print_cli_error(&format!("fpasoterm: {error}\n"));
             std::process::exit(1);
@@ -2029,7 +2037,9 @@ fn validate_direct_cli_args(args: &[String]) -> Result<(), String> {
         "--broadcast-target",
         "--completion",
         "--completion-install",
+        "--install-completion",
         "--completion-uninstall",
+        "--uninstall-completion",
     ];
 
     let mut index = 0;
@@ -2068,7 +2078,11 @@ fn validate_direct_cli_args(args: &[String]) -> Result<(), String> {
                 .ok_or_else(|| {
                     if matches!(
                         argument.as_str(),
-                        "--completion" | "--completion-install" | "--completion-uninstall"
+                        "--completion"
+                            | "--completion-install"
+                            | "--install-completion"
+                            | "--completion-uninstall"
+                            | "--uninstall-completion"
                     ) {
                         format!(
                             "{argument} requires a shell: bash, zsh, fish, or powershell (example: fpasoterm {argument} bash)"
@@ -2294,7 +2308,11 @@ fn validate_direct_cli_value(option: &str, value: &str) -> Result<(), String> {
     }
     if matches!(
         option,
-        "--completion" | "--completion-install" | "--completion-uninstall"
+        "--completion"
+            | "--completion-install"
+            | "--install-completion"
+            | "--completion-uninstall"
+            | "--uninstall-completion"
     ) && !matches!(
         value.to_ascii_lowercase().as_str(),
         "bash" | "zsh" | "fish" | "powershell"
@@ -5008,6 +5026,17 @@ fn print_cli_text(text: &str) {
         let mut stdout = std::io::stdout().lock();
         let _ = stdout.write_all(text.as_bytes());
         let _ = stdout.flush();
+    }
+}
+
+// Workflow can be interactive. Attach once before it reads stdin or uses Rust's
+// ordinary stdout/stderr, because release Windows binaries use the GUI
+// subsystem and otherwise have no console for guided prompts or CLI output.
+fn attach_parent_console_for_cli() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
 }
 
@@ -13627,7 +13656,9 @@ locale = "en"
             ("-c", "config.toml"),
             ("--completion", "bash"),
             ("--completion-install", "bash"),
+            ("--install-completion", "powershell"),
             ("--completion-uninstall", "bash"),
+            ("--uninstall-completion", "powershell"),
             ("--profile", "large-font"),
             ("-p", "large-font"),
             ("--plugin-info", "welcome-banner.ts"),

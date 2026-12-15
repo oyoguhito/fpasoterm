@@ -23,6 +23,7 @@ Windows で新しい `.exe` または `.msi` を導入した後も古い version
 MSI/EXE には native subcommand `fpasoterm workflow` を同梱します。Git と Codex CLI は必要ですが、Node.js や別 download の helper は必要ありません。
 
 ```powershell
+fpasoterm.exe workflow --help
 fpasoterm.exe workflow guided
 fpasoterm.exe workflow start --project C:\src\project --branch feat/menu
 ```
@@ -35,6 +36,8 @@ legacy source build でだけ、release executable と同じ directory に `fpas
 .\src-tauri\target\release\fpasoterm.cmd --version
 .\src-tauri\target\release\fpasoterm.cmd --plugin-path
 .\src-tauri\target\release\fpasoterm.cmd --help
+.\src-tauri\target\release\fpasoterm.cmd workflow --help
+.\src-tauri\target\release\fpasoterm.cmd workflow guided
 .\src-tauri\target\release\fpasoterm.cmd
 ```
 
@@ -42,6 +45,10 @@ legacy source build でだけ、release executable と同じ directory に `fpas
 
 ```powershell
 .\src-tauri\target\release\fpasoterm.cmd --completion powershell | Out-String | Invoke-Expression
+# 次回以降の PowerShell に永続化する場合（--completion-install の alias）。
+.\src-tauri\target\release\fpasoterm.cmd --install-completion powershell
+# fpasoterm が導入した PowerShell completion だけを削除する場合。
+.\src-tauri\target\release\fpasoterm.cmd --uninstall-completion powershell
 ```
 
 Bash、Zsh、Fish、永続化方法、および `cmd.exe` の制約は[コマンド補完](docs/completion.ja.md)を参照してください。

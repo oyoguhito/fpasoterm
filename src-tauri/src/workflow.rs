@@ -1939,6 +1939,72 @@ fn default_branch() -> String {
     format!("wip/codex-{}", now_id())
 }
 
+fn saved_workflows(root: &Path) -> Result<Vec<Workflow>, String> {
+    let mut workflows = read_state(root)?
+        .workflows
+        .into_values()
+        .filter(|workflow| !workflow.branch.is_empty())
+        .collect::<Vec<_>>();
+    workflows.sort_by(|left, right| left.branch.cmp(&right.branch));
+    Ok(workflows)
+}
+
+fn select_saved_workflow_branch(workflows: &[Workflow], answer: &str) -> Option<String> {
+    let answer = answer.trim();
+    answer
+        .parse::<usize>()
+        .ok()
+        .and_then(|index| index.checked_sub(1))
+        .and_then(|index| workflows.get(index))
+        .map(|workflow| workflow.branch.clone())
+        .or_else(|| {
+            workflows
+                .iter()
+                .find(|workflow| workflow.branch == answer)
+                .map(|workflow| workflow.branch.clone())
+        })
+}
+
+fn prompt_saved_workflow_branch(root: &Path, action: &str, locale: &str) -> Result<String, String> {
+    let workflows = saved_workflows(root)?;
+    if workflows.is_empty() {
+        return Err(text(
+            locale,
+            &format!(
+                "No saved workflows for {}. Choose 2 to create one before {action}.",
+                root.display()
+            ),
+            &format!(
+                "{} に保存済み workflow がありません。{action} の前に 2 を選んで作成してください。",
+                root.display()
+            ),
+        )
+        .to_string());
+    }
+    println!("{}", text(locale, "Saved workflows:", "保存済み workflow:"));
+    for (index, workflow) in workflows.iter().enumerate() {
+        println!(
+            "  {}) {} (base {})",
+            index + 1,
+            workflow.branch,
+            workflow.base
+        );
+    }
+    let answer = prompt(text(
+        locale,
+        "Choose a workflow number or branch: ",
+        "workflow の番号または branch を選択: ",
+    ))?;
+    select_saved_workflow_branch(&workflows, &answer).ok_or_else(|| {
+        text(
+            locale,
+            &format!("No saved workflow named {}. Choose a listed number or branch.", if answer.is_empty() { "(empty)" } else { &answer }),
+            &format!("{} という保存済み workflow はありません。一覧の番号または branch を選択してください。", if answer.is_empty() { "（未入力）" } else { &answer }),
+        )
+        .to_string()
+    })
+}
+
 fn guided(options: Options) -> Result<(), String> {
     let mut project = options
         .project
@@ -2019,7 +2085,7 @@ fn guided(options: Options) -> Result<(), String> {
                 }
             }
             "3" => {
-                let branch = prompt("Workflow branch: ")?;
+                let branch = prompt_saved_workflow_branch(&root, "review", &locale)?;
                 let mut action = options.clone();
                 action.branch = Some(branch);
                 let test = prompt("Optional test command (press Enter to skip): ")?;
@@ -2038,7 +2104,7 @@ fn guided(options: Options) -> Result<(), String> {
                 }
             }
             "4" => {
-                let branch = prompt("Workflow branch: ")?;
+                let branch = prompt_saved_workflow_branch(&root, "resume", &locale)?;
                 let mut action = options.clone();
                 action.branch = Some(branch);
                 if prompt("Resume the latest Codex session? [y/N]: ")?
@@ -2049,7 +2115,7 @@ fn guided(options: Options) -> Result<(), String> {
                 }
             }
             "5" => {
-                let branch = prompt("Workflow branch: ")?;
+                let branch = prompt_saved_workflow_branch(&root, "resume review", &locale)?;
                 let mut action = options.clone();
                 action.branch = Some(branch);
                 action.handoff = prompt("Send feedback after a successful continuation? [y/N]: ")?
@@ -2063,7 +2129,7 @@ fn guided(options: Options) -> Result<(), String> {
                 }
             }
             "6" => {
-                let branch = prompt("Workflow branch: ")?;
+                let branch = prompt_saved_workflow_branch(&root, "resume feedback", &locale)?;
                 let mut action = options.clone();
                 action.branch = Some(branch);
                 if prompt("Deliver or retry saved Review feedback? [y/N]: ")?
@@ -2149,5 +2215,38 @@ sandbox_mode = "danger-full-access"
         );
         assert!(!root_toml_setting_present(content, "sandbox_mode"));
         assert!(root_toml_setting_present(content, "notice"));
+    }
+
+    #[test]
+    fn saved_workflow_selection_accepts_a_number_or_branch() {
+        let workflows = vec![
+            Workflow {
+                branch: "feat/first".to_string(),
+                base: "main".to_string(),
+                key: "first".to_string(),
+                worktree_root: String::new(),
+                develop: String::new(),
+                review: String::new(),
+                created_at: String::new(),
+            },
+            Workflow {
+                branch: "feat/second".to_string(),
+                base: "main".to_string(),
+                key: "second".to_string(),
+                worktree_root: String::new(),
+                develop: String::new(),
+                review: String::new(),
+                created_at: String::new(),
+            },
+        ];
+        assert_eq!(
+            select_saved_workflow_branch(&workflows, "2").as_deref(),
+            Some("feat/second")
+        );
+        assert_eq!(
+            select_saved_workflow_branch(&workflows, "feat/first").as_deref(),
+            Some("feat/first")
+        );
+        assert_eq!(select_saved_workflow_branch(&workflows, "3"), None);
     }
 }

@@ -25,6 +25,7 @@ The MSI/EXE includes the native `fpasoterm workflow` subcommand. It needs Git
 and Codex CLI, but not Node.js or a separately downloaded helper:
 
 ```powershell
+fpasoterm.exe workflow --help
 fpasoterm.exe workflow guided
 fpasoterm.exe workflow start --project C:\src\project --branch feat/menu
 ```
@@ -41,6 +42,8 @@ the exit code return to PowerShell or cmd. Normal launches remain detached:
 .\src-tauri\target\release\fpasoterm.cmd --version
 .\src-tauri\target\release\fpasoterm.cmd --plugin-path
 .\src-tauri\target\release\fpasoterm.cmd --help
+.\src-tauri\target\release\fpasoterm.cmd workflow --help
+.\src-tauri\target\release\fpasoterm.cmd workflow guided
 .\src-tauri\target\release\fpasoterm.cmd
 ```
 
@@ -48,6 +51,10 @@ PowerShell command completion is available from the same wrapper:
 
 ```powershell
 .\src-tauri\target\release\fpasoterm.cmd --completion powershell | Out-String | Invoke-Expression
+# Persist for future PowerShell sessions (alias for --completion-install).
+.\src-tauri\target\release\fpasoterm.cmd --install-completion powershell
+# Remove only fpasoterm's persisted PowerShell completion.
+.\src-tauri\target\release\fpasoterm.cmd --uninstall-completion powershell
 ```
 
 For Bash, Zsh, Fish, persistent setup, and the Windows limitations of
