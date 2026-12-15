@@ -1929,9 +1929,12 @@ fn prompt(prompt: &str) -> Result<String, String> {
     print!("{prompt}");
     io::stdout().flush().map_err(|error| error.to_string())?;
     let mut value = String::new();
-    io::stdin()
+    let read = io::stdin()
         .read_line(&mut value)
         .map_err(|error| error.to_string())?;
+    if read == 0 {
+        return Err("Interactive input was closed.".to_string());
+    }
     Ok(value.trim().to_string())
 }
 
@@ -2005,6 +2008,27 @@ fn prompt_saved_workflow_branch(root: &Path, action: &str, locale: &str) -> Resu
     })
 }
 
+fn choose_guided_locale(root: &Path, options: &Options) -> Result<(), String> {
+    println!("1) Automatic (system locale)\n2) English\n3) Japanese");
+    let selected = match prompt("Language: ")?.as_str() {
+        "1" => "auto".to_string(),
+        "2" => "en".to_string(),
+        "3" => "ja".to_string(),
+        value => normalize_locale(value)?,
+    };
+    let selected = save_locale(root, &selected, options.dry_run)?;
+    let locale = effective_locale(root, Some(&selected));
+    println!(
+        "{}",
+        text(
+            &locale,
+            &format!("Language saved: {selected}."),
+            &format!("表示言語を {selected} に保存しました。")
+        )
+    );
+    Ok(())
+}
+
 fn guided(options: Options) -> Result<(), String> {
     let mut project = options
         .project
@@ -2031,6 +2055,18 @@ fn guided(options: Options) -> Result<(), String> {
         if choice == "0" || choice.eq_ignore_ascii_case("q") || choice.eq_ignore_ascii_case("quit")
         {
             return Ok(());
+        }
+        if !matches!(
+            choice.as_str(),
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8"
+        ) {
+            println!("Please enter 0 through 8.");
+            continue;
+        }
+        if choice == "8" {
+            choose_guided_locale(&root, &options)?;
+            project = root;
+            continue;
         }
         let project_input = prompt(&format!("Project directory [{}]: ", root.display()))?;
         let root = if project_input.is_empty() {
@@ -2140,26 +2176,7 @@ fn guided(options: Options) -> Result<(), String> {
                 }
             }
             "7" => status(&root, &options)?,
-            "8" => {
-                println!("1) Automatic (system locale)\n2) English\n3) Japanese");
-                let selected = match prompt("Language: ")?.as_str() {
-                    "1" => "auto".to_string(),
-                    "2" => "en".to_string(),
-                    "3" => "ja".to_string(),
-                    value => normalize_locale(value)?,
-                };
-                let selected = save_locale(&root, &selected, options.dry_run)?;
-                let locale = effective_locale(&root, Some(&selected));
-                println!(
-                    "{}",
-                    text(
-                        &locale,
-                        &format!("Language saved: {selected}."),
-                        &format!("表示言語を {selected} に保存しました。")
-                    )
-                );
-            }
-            _ => println!("Please enter 0 through 8."),
+            _ => unreachable!("guided choice was validated before dispatch"),
         }
         project = root;
     }
