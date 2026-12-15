@@ -1,5 +1,3 @@
-#![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
-
 mod workflow;
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
@@ -1778,6 +1776,8 @@ fn main() {
     {
         env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
+
+    hide_owned_console_for_gui();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
@@ -5015,7 +5015,7 @@ fn cli_size_option() -> Option<(u32, u32)> {
         .filter(|(width, height)| *width > 0 && *height > 0)
 }
 
-// Writes CLI text for both console-subsystem and Windows GUI-subsystem builds.
+// Writes CLI text, opening the Windows console device directly when needed.
 fn print_cli_text(text: &str) {
     #[cfg(windows)]
     {
@@ -5029,9 +5029,9 @@ fn print_cli_text(text: &str) {
     }
 }
 
-// Workflow can be interactive. Attach once before it reads stdin or uses Rust's
-// ordinary stdout/stderr, because release Windows binaries use the GUI
-// subsystem and otherwise have no console for guided prompts or CLI output.
+// Workflow can be interactive. Bind the console devices explicitly so stdin,
+// stdout, and stderr all refer to the invoking terminal, including when a
+// Windows host has supplied null or redirected handles.
 fn attach_parent_console_for_cli() {
     #[cfg(windows)]
     unsafe {
@@ -5050,10 +5050,8 @@ fn attach_parent_console_for_cli() {
 
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
 
-        // A GUI-subsystem executable can inherit null or redirected standard
-        // handles even after attaching to cmd.exe/PowerShell's console. Open
-        // the console devices directly so guided workflow prompts can read
-        // keyboard input as well as render their responses.
+        // Open the console devices directly so guided workflow prompts can
+        // read keyboard input as well as render their responses.
         let input = CreateFileA(
             b"CONIN$\0".as_ptr(),
             GENERIC_READ | GENERIC_WRITE,
@@ -5079,6 +5077,25 @@ fn attach_parent_console_for_cli() {
         if output != INVALID_HANDLE_VALUE {
             let _ = SetStdHandle(STD_OUTPUT_HANDLE, output);
             let _ = SetStdHandle(STD_ERROR_HANDLE, output);
+        }
+    }
+}
+
+// A Windows console-subsystem executable makes PowerShell wait for interactive
+// `fpasoterm.exe workflow guided`. Explorer launches allocate a private console
+// instead, so hide that console before Tauri opens the normal GUI window.
+fn hide_owned_console_for_gui() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+
+        let mut process_id = 0u32;
+        if GetConsoleProcessList(&mut process_id, 1) == 1 {
+            let console = GetConsoleWindow();
+            if !console.is_null() {
+                let _ = ShowWindow(console, SW_HIDE);
+            }
         }
     }
 }
@@ -7643,8 +7660,8 @@ fn print_cli_error(text: &str) {
 }
 
 #[cfg(windows)]
-// Attaches to the parent console because release builds use windows_subsystem="windows".
-// Detaching again after the write lets PowerShell redraw its prompt immediately.
+// Opens the active console output buffer directly, including when the process
+// inherited an unusual stdout handle from a launcher.
 fn print_cli_text_windows(text: &str) {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};

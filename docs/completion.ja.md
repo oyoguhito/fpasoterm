@@ -142,10 +142,10 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 
 organization policyが`CurrentUser`より優先される場合は、machine-wide bypassを設定せずdevice administratorへ確認してください。
 
-installer artifactを直接使用する場合は、PowerShellへstdoutを返すconsole wrapperを使います。
+installer artifactを直接使用する場合は、PowerShellへcompletion出力を返すexecutableを直接実行します。
 
 ```powershell
-.\fpasoterm.cmd --completion powershell | Out-String | Invoke-Expression
+.\fpasoterm.exe --completion powershell | Out-String | Invoke-Expression
 ```
 
 `cmd.exe`にはBashやPowerShellと同等のprogrammaticな引数completion APIがありません。

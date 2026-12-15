@@ -8,6 +8,10 @@
 - Deprecated `fpasoterm-agent-workflow` while retaining it for source-checkout
   compatibility, and stopped publishing a standalone Windows CLI wrapper that
   could not locate an installed executable.
+- Made the Windows executable a console-subsystem application for native CLI
+  commands, so PowerShell waits for `fpasoterm.exe workflow guided` and its
+  guided input is read by fpasoterm itself. Explorer-only console windows are
+  hidden before the regular GUI opens.
 
 ## 1.8.1
 

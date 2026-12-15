@@ -174,11 +174,11 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 An organization policy can override `CurrentUser`; in that case contact the
 device administrator rather than using a machine-wide bypass.
 
-When using an installer artifact directly, use the console wrapper so output
-returns to PowerShell:
+When using an installer artifact directly, invoke the executable; it returns
+completion output to PowerShell:
 
 ```powershell
-.\fpasoterm.cmd --completion powershell | Out-String | Invoke-Expression
+.\fpasoterm.exe --completion powershell | Out-String | Invoke-Expression
 ```
 
 `cmd.exe` does not provide a comparable programmable argument-completion API.

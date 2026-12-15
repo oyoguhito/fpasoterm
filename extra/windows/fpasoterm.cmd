@@ -2,9 +2,8 @@
 setlocal DisableDelayedExpansion
 set "FPASOTERM_ARGS=%*"
 
-rem Console wrapper for the GUI-subsystem fpasoterm.exe beside this file.
-rem CLI operations run as a direct child so output and exit codes return to the
-rem invoking PowerShell/cmd console; normal launches remain detached.
+rem Optional source-build wrapper for fpasoterm.exe beside this file.
+rem CLI operations run as a direct child; normal GUI launches remain detached.
 set "FPASOTERM_EXE=%~dp0fpasoterm.exe"
 if not exist "%FPASOTERM_EXE%" (
   echo fpasoterm: executable not found: "%FPASOTERM_EXE%" 1>&2

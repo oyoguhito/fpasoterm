@@ -30,25 +30,25 @@ fpasoterm.exe workflow start --project C:\src\project --branch feat/menu
 
 単独の `windows-cli.cmd` release asset は提供しません。従来の `fpasoterm-agent-workflow` Node.js helper は非推奨です。
 
-legacy source build でだけ、release executable と同じ directory に `fpasoterm.cmd` を配置します。`--version`、`--plugin-path`、`--plugin-info`などCLI専用操作にはこのconsole wrapperを使ってください。CLI操作は executable を直接実行するため、stdout、stderr、終了codeがPowerShellまたはcmdへ戻ります。通常起動は従来どおり非待機です。
+legacy source build でだけ、release executable と同じ directory に任意の convenience wrapper として `fpasoterm.cmd` を配置します。console-subsystem executable 自体が PowerShell で待機し、guided workflow の入力も直接受け取ります。wrapper での通常 GUI 起動は従来どおり非待機です。
 
 ```powershell
-.\src-tauri\target\release\fpasoterm.cmd --version
-.\src-tauri\target\release\fpasoterm.cmd --plugin-path
-.\src-tauri\target\release\fpasoterm.cmd --help
-.\src-tauri\target\release\fpasoterm.cmd workflow --help
-.\src-tauri\target\release\fpasoterm.cmd workflow guided
+.\src-tauri\target\release\fpasoterm.exe --version
+.\src-tauri\target\release\fpasoterm.exe --plugin-path
+.\src-tauri\target\release\fpasoterm.exe --help
+.\src-tauri\target\release\fpasoterm.exe workflow --help
+.\src-tauri\target\release\fpasoterm.exe workflow guided
 .\src-tauri\target\release\fpasoterm.cmd
 ```
 
-同じ wrapper から PowerShell の command completion を有効化できます。
+executable から PowerShell の command completion を有効化できます。
 
 ```powershell
-.\src-tauri\target\release\fpasoterm.cmd --completion powershell | Out-String | Invoke-Expression
+.\src-tauri\target\release\fpasoterm.exe --completion powershell | Out-String | Invoke-Expression
 # 次回以降の PowerShell に永続化する場合（--completion-install の alias）。
-.\src-tauri\target\release\fpasoterm.cmd --install-completion powershell
+.\src-tauri\target\release\fpasoterm.exe --install-completion powershell
 # fpasoterm が導入した PowerShell completion だけを削除する場合。
-.\src-tauri\target\release\fpasoterm.cmd --uninstall-completion powershell
+.\src-tauri\target\release\fpasoterm.exe --uninstall-completion powershell
 ```
 
 Bash、Zsh、Fish、永続化方法、および `cmd.exe` の制約は[コマンド補完](docs/completion.ja.md)を参照してください。
