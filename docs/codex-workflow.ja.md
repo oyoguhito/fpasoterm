@@ -156,8 +156,8 @@ terminal が必要です。script や CI では以降に記載する command を
 場合は `fpasoterm workflow guided` を実行します。
 
 `fpasoterm` 内から起動する場合はtitlebar menuの **Language** で選んだ`ui.locale`が
-`FPASOTERM_LOCALE`としてshellへ渡されます。`ja`ではguided menuとCodex reviewのsummary/findingを
-日本語で表示します。terminal外から起動した場合も、menuの **8) 表示言語** でprojectごとのlocal設定を
+`FPASOTERM_LOCALE`としてshellへ渡されます。`ja`ではguided menuと入力prompt、Codex reviewのsummary/findingを
+日本語で表示します。**8) 表示言語** で日本語を選ぶと、同じmenuを直ちに日本語で再表示します。terminal外から起動した場合も、menuの **8) 表示言語** でprojectごとのlocal設定を
 保存できます。`auto`はOS localeを使い、`en`/`ja`は明示指定です。
 
 ## 初回設定

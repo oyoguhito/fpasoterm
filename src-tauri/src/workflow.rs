@@ -2008,9 +2008,24 @@ fn prompt_saved_workflow_branch(root: &Path, action: &str, locale: &str) -> Resu
     })
 }
 
-fn choose_guided_locale(root: &Path, options: &Options) -> Result<(), String> {
-    println!("1) Automatic (system locale)\n2) English\n3) Japanese");
-    let selected = match prompt("Language: ")?.as_str() {
+fn guided_menu(locale: &str) -> &str {
+    text(
+        locale,
+        "1) Set up a project\n2) Start a development task\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n0) Exit",
+        "1) プロジェクトを設定\n2) 開発を開始\n3) commit 済みの変更を review\n4) 前回の Codex を再開\n5) 中断した Review を再開\n6) 保存済み Review feedback を実行・再試行\n7) 状態を表示\n8) 表示言語\n0) 終了",
+    )
+}
+
+fn choose_guided_locale(root: &Path, options: &Options, locale: &str) -> Result<String, String> {
+    println!(
+        "{}",
+        text(
+            locale,
+            "1) Automatic (system locale)\n2) English\n3) Japanese",
+            "1) 自動（system locale）\n2) 英語\n3) 日本語",
+        )
+    );
+    let selected = match prompt(text(locale, "Language: ", "表示言語: "))?.as_str() {
         "1" => "auto".to_string(),
         "2" => "en".to_string(),
         "3" => "ja".to_string(),
@@ -2026,7 +2041,7 @@ fn choose_guided_locale(root: &Path, options: &Options) -> Result<(), String> {
             &format!("表示言語を {selected} に保存しました。")
         )
     );
-    Ok(())
+    Ok(locale)
 }
 
 fn guided(options: Options) -> Result<(), String> {
@@ -2034,9 +2049,16 @@ fn guided(options: Options) -> Result<(), String> {
         .project
         .clone()
         .unwrap_or(env::current_dir().map_err(|error| error.to_string())?);
+    // Keep the selection made in this session ahead of command-line or
+    // environment overrides until the menu is closed. This makes changing the
+    // language visible in the very next redraw; those overrides still apply
+    // when a new workflow command is started.
+    let mut selected_locale = None;
     loop {
         let root = project_root(Some(&project))?;
-        let locale = effective_locale(&root, options.locale.as_ref());
+        let locale = selected_locale
+            .clone()
+            .unwrap_or_else(|| effective_locale(&root, options.locale.as_ref()));
         println!(
             "\n{}\n{}",
             text(
@@ -2050,8 +2072,8 @@ fn guided(options: Options) -> Result<(), String> {
                 "Develop と Review は別 window で開きます。package の公開は行いません。"
             )
         );
-        println!("1) Set up a project\n2) Start a development task\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n0) Exit");
-        let choice = prompt("Choose a number: ")?;
+        println!("{}", guided_menu(&locale));
+        let choice = prompt(text(&locale, "Choose a number: ", "番号を選択: "))?;
         if choice == "0" || choice.eq_ignore_ascii_case("q") || choice.eq_ignore_ascii_case("quit")
         {
             return Ok(());
@@ -2060,15 +2082,26 @@ fn guided(options: Options) -> Result<(), String> {
             choice.as_str(),
             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8"
         ) {
-            println!("Please enter 0 through 8.");
+            println!(
+                "{}",
+                text(
+                    &locale,
+                    "Please enter 0 through 8.",
+                    "0 から 8 を入力してください。",
+                )
+            );
             continue;
         }
         if choice == "8" {
-            choose_guided_locale(&root, &options)?;
+            selected_locale = Some(choose_guided_locale(&root, &options, &locale)?);
             project = root;
             continue;
         }
-        let project_input = prompt(&format!("Project directory [{}]: ", root.display()))?;
+        let project_input = prompt(text(
+            &locale,
+            &format!("Project directory [{}]: ", root.display()),
+            &format!("プロジェクト directory [{}]: ", root.display()),
+        ))?;
         let root = if project_input.is_empty() {
             root
         } else {
@@ -2077,9 +2110,16 @@ fn guided(options: Options) -> Result<(), String> {
         };
         match choice.as_str() {
             "1" => {
-                if prompt(&format!(
-                    "Add safe Codex settings only to {}/.codex/config.toml? [y/N]: ",
-                    root.display()
+                if prompt(text(
+                    &locale,
+                    &format!(
+                        "Add safe Codex settings only to {}/.codex/config.toml? [y/N]: ",
+                        root.display()
+                    ),
+                    &format!(
+                        "{}/.codex/config.toml に安全な Codex 設定だけを追加しますか? [y/N]: ",
+                        root.display()
+                    ),
                 ))?
                 .to_ascii_lowercase()
                 .starts_with('y')
@@ -2090,9 +2130,16 @@ fn guided(options: Options) -> Result<(), String> {
             "2" => {
                 let suggested_branch = default_branch();
                 let branch = {
-                    let input = prompt(&format!(
-                        "New or existing feature branch [Enter: {}]: ",
-                        suggested_branch
+                    let input = prompt(text(
+                        &locale,
+                        &format!(
+                            "New or existing feature branch [Enter: {}]: ",
+                            suggested_branch
+                        ),
+                        &format!(
+                            "新規または既存の feature branch（Enterで自動生成: {}）: ",
+                            suggested_branch
+                        ),
                     ))?;
                     if input.is_empty() {
                         suggested_branch
@@ -2101,15 +2148,21 @@ fn guided(options: Options) -> Result<(), String> {
                     }
                 };
                 let base = {
-                    let input = prompt("Base branch [main]: ")?;
+                    let input = prompt(text(
+                        &locale,
+                        "Base branch [main]: ",
+                        "base branch [main]: ",
+                    ))?;
                     if input.is_empty() {
                         "main".to_string()
                     } else {
                         input
                     }
                 };
-                if prompt(&format!(
-                    "Create Develop and Review worktrees for {branch}? [y/N]: "
+                if prompt(text(
+                    &locale,
+                    &format!("Create Develop and Review worktrees for {branch}? [y/N]: "),
+                    &format!("{branch} 用の Develop と Review worktree を作成しますか? [y/N]: "),
                 ))?
                 .to_ascii_lowercase()
                 .starts_with('y')
@@ -2124,17 +2177,28 @@ fn guided(options: Options) -> Result<(), String> {
                 let branch = prompt_saved_workflow_branch(&root, "review", &locale)?;
                 let mut action = options.clone();
                 action.branch = Some(branch);
-                let test = prompt("Optional test command (press Enter to skip): ")?;
+                let test = prompt(text(
+                    &locale,
+                    "Optional test command (press Enter to skip): ",
+                    "任意の test command（Enter で省略）: ",
+                ))?;
                 if !test.is_empty() {
                     action.test = Some(test);
                 }
-                action.handoff =
-                    prompt("Send saved Review feedback to Develop after success? [y/N]: ")?
-                        .to_ascii_lowercase()
-                        .starts_with('y');
-                if prompt("Review committed changes now? [y/N]: ")?
-                    .to_ascii_lowercase()
-                    .starts_with('y')
+                action.handoff = prompt(text(
+                    &locale,
+                    "Send saved Review feedback to Develop after success? [y/N]: ",
+                    "Review成功後、保存したfeedbackを変更しない計画専用の応答としてDevelopへ渡しますか? [y/N]: ",
+                ))?
+                .to_ascii_lowercase()
+                .starts_with('y');
+                if prompt(text(
+                    &locale,
+                    "Review committed changes now? [y/N]: ",
+                    "commit 済み変更を review しますか? [y/N]: ",
+                ))?
+                .to_ascii_lowercase()
+                .starts_with('y')
                 {
                     sync_review(&root, &action)?;
                 }
@@ -2143,9 +2207,13 @@ fn guided(options: Options) -> Result<(), String> {
                 let branch = prompt_saved_workflow_branch(&root, "resume", &locale)?;
                 let mut action = options.clone();
                 action.branch = Some(branch);
-                if prompt("Resume the latest Codex session? [y/N]: ")?
-                    .to_ascii_lowercase()
-                    .starts_with('y')
+                if prompt(text(
+                    &locale,
+                    "Resume the latest Codex session? [y/N]: ",
+                    "最新の Codex session を再開しますか? [y/N]: ",
+                ))?
+                .to_ascii_lowercase()
+                .starts_with('y')
                 {
                     resume(&root, &action)?;
                 }
@@ -2154,12 +2222,20 @@ fn guided(options: Options) -> Result<(), String> {
                 let branch = prompt_saved_workflow_branch(&root, "resume review", &locale)?;
                 let mut action = options.clone();
                 action.branch = Some(branch);
-                action.handoff = prompt("Send feedback after a successful continuation? [y/N]: ")?
-                    .to_ascii_lowercase()
-                    .starts_with('y');
-                if prompt("Resume the interrupted Review? [y/N]: ")?
-                    .to_ascii_lowercase()
-                    .starts_with('y')
+                action.handoff = prompt(text(
+                    &locale,
+                    "Send feedback after a successful continuation? [y/N]: ",
+                    "再開したReviewの成功後、保存したfeedbackを変更しない計画専用の応答としてDevelopへ渡しますか? [y/N]: ",
+                ))?
+                .to_ascii_lowercase()
+                .starts_with('y');
+                if prompt(text(
+                    &locale,
+                    "Resume the interrupted Review? [y/N]: ",
+                    "中断した Review を再開しますか? [y/N]: ",
+                ))?
+                .to_ascii_lowercase()
+                .starts_with('y')
                 {
                     resume_review(&root, &action)?;
                 }
@@ -2168,9 +2244,13 @@ fn guided(options: Options) -> Result<(), String> {
                 let branch = prompt_saved_workflow_branch(&root, "resume feedback", &locale)?;
                 let mut action = options.clone();
                 action.branch = Some(branch);
-                if prompt("Deliver or retry saved Review feedback? [y/N]: ")?
-                    .to_ascii_lowercase()
-                    .starts_with('y')
+                if prompt(text(
+                    &locale,
+                    "Deliver or retry saved Review feedback? [y/N]: ",
+                    "保存済み Review feedback を実行・再試行しますか? [y/N]: ",
+                ))?
+                .to_ascii_lowercase()
+                .starts_with('y')
                 {
                     resume_feedback(&root, &action)?;
                 }
@@ -2265,5 +2345,16 @@ sandbox_mode = "danger-full-access"
             Some("feat/first")
         );
         assert_eq!(select_saved_workflow_branch(&workflows, "3"), None);
+    }
+
+    #[test]
+    fn guided_menu_and_prompts_use_japanese() {
+        assert!(guided_menu("ja").contains("1) プロジェクトを設定"));
+        assert!(guided_menu("ja").contains("8) 表示言語"));
+        assert!(guided_menu("ja").contains("0) 終了"));
+        assert_eq!(
+            text("ja", "Choose a number: ", "番号を選択: "),
+            "番号を選択: "
+        );
     }
 }

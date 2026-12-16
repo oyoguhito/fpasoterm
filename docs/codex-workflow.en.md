@@ -176,7 +176,9 @@ start it explicitly with `fpasoterm workflow guided`.
 
 When launched inside `fpasoterm`, the titlebar **Language** menu supplies its
 `ui.locale` choice to the shell as `FPASOTERM_LOCALE`. With `ja`, the guided
-menu and Codex review summaries/findings are written in Japanese. Outside
+menu and its prompts, plus Codex review summaries/findings, are written in
+Japanese. Choosing Japanese from option **8) Language** redraws the same menu
+in Japanese immediately. Outside
 fpasoterm, option **8) Language** saves the equivalent local preference for
 the project. `auto` follows the OS locale; `en` and `ja` are explicit.
 

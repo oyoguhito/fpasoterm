@@ -908,6 +908,8 @@ assert.match(nativeWorkflow, /pub fn run_if_requested/);
 assert.match(nativeWorkflow, /fpasoterm workflow/);
 assert.match(nativeWorkflow, /current_exe\(\)/);
 assert.match(nativeWorkflow, /prompt_saved_workflow_branch/);
+assert.match(nativeWorkflow, /1\) プロジェクトを設定/);
+assert.match(nativeWorkflow, /番号を選択/);
 assert.match(read('src-tauri/src/main.rs'), /attach_parent_console_for_cli/);
 assert.match(read('src-tauri/src/main.rs'), /CONIN\$/);
 assert.match(read('src-tauri/src/main.rs'), /SetStdHandle\(STD_INPUT_HANDLE/);
