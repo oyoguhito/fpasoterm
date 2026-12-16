@@ -12,6 +12,9 @@
   commands, so PowerShell waits for `fpasoterm.exe workflow guided` and its
   guided input is read by fpasoterm itself. Explorer-only console windows are
   hidden before the regular GUI opens.
+- Added OSC 7501 Program Status support to the terminal activity indicator,
+  with process detection retained as a fallback for tools that do not report
+  status.
 
 ## 1.8.1
 

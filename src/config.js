@@ -150,6 +150,8 @@ const defaultConfig = Object.freeze({
     // OSC 7 and OSC 133 only record local terminal metadata for diagnostics.
     osc7: true,
     osc133: true,
+    // OSC 7501 reports program state only; it never authorizes an action.
+    osc7501: true,
     // Opening terminal-provided URLs and desktop notifications require opt-in.
     osc8Open: false,
     oscNotifications: false,
@@ -403,6 +405,9 @@ osc52 = "trusted"
 osc52MaxBytes = 65536
 osc7 = true
 osc133 = true
+# Program Status reports update only the local titlebar indicator. Set false
+# to ignore reports and to leave OSC 7501 capability queries unanswered.
+osc7501 = true
 # OSC 8 URLs always require a confirmation dialog. Enable external browser
 # opening only for terminal output you trust. OSC 9/99 notifications are off
 # by default and rate-limited when enabled.
@@ -658,7 +663,7 @@ function validateUserConfig(targetPath = configPath(), profileName = process.env
       || security.osc52MaxBytes < 0 || security.osc52MaxBytes > 1048576)) {
     result.warnings.push('security.osc52MaxBytes must be a number from 0 to 1048576');
   }
-  for (const key of ['osc7', 'osc133', 'osc8Open', 'oscNotifications']) {
+  for (const key of ['osc7', 'osc133', 'osc7501', 'osc8Open', 'oscNotifications']) {
     if (security?.[key] !== undefined && typeof security[key] !== 'boolean') {
       result.warnings.push(`security.${key} should be true or false`);
     }

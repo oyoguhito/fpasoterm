@@ -4838,6 +4838,7 @@ fn default_runtime_config() -> RuntimeConfig {
                 "osc52MaxBytes": 65536,
                 "osc7": true,
                 "osc133": true,
+                "osc7501": true,
                 "osc8Open": false,
                 "oscNotifications": false,
                 "oscNotificationMinIntervalMs": 5000

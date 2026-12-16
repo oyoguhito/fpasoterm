@@ -346,6 +346,7 @@ const fallbackConfig = {
     osc52MaxBytes: 65536,
     osc7: true,
     osc133: true,
+    osc7501: true,
     osc8Open: false,
     oscNotifications: false,
     oscNotificationMinIntervalMs: 5000,
@@ -393,11 +394,17 @@ let terminalResizeTimer = null;
 let terminalDeferredResizeTimer = null;
 let terminalActivityStatusTimer = null;
 let terminalActivityStatus = { active: false, kind: 'idle' };
+let processTerminalActivityStatus = { active: false, kind: 'idle' };
 let terminalActivityStatusAvailable = true;
 let xtermOverlayObserver = null;
 let pendingOscData = '';
 let pendingTerminalUrl = '';
 let lastOscNotificationAt = 0;
+// Program Status records are terminal-local, untrusted metadata. They never
+// control commands or input, and are retained only for this renderer session.
+const terminalProgramStatusRecords = new Map();
+const OSC7501_MAX_REPORT_BYTES = 4096;
+const OSC7501_MAX_RECORDS = 64;
 // OSC 7/133 are metadata only. They never run shell commands or access paths.
 const oscSessionMetadata = {
   cwd: '',
@@ -690,6 +697,12 @@ function menuText() {
       reset: '表示をリセット',
       codexWorking: 'Codex が動作中',
       commandWorking: 'コマンドが動作中',
+      codexBlocked: 'Codex が入力待ち',
+      commandBlocked: 'コマンドが入力待ち',
+      codexDone: 'Codex が完了',
+      commandDone: 'コマンドが完了',
+      codexError: 'Codex がエラーで停止',
+      commandError: 'コマンドがエラーで停止',
     };
   }
   return {
@@ -716,6 +729,12 @@ function menuText() {
     reset: 'Display Reset',
     codexWorking: 'Codex is working',
     commandWorking: 'A command is running',
+    codexBlocked: 'Codex is waiting for input',
+    commandBlocked: 'A command is waiting for input',
+    codexDone: 'Codex finished',
+    commandDone: 'A command finished',
+    codexError: 'Codex stopped with an error',
+    commandError: 'A command stopped with an error',
   };
 }
 
@@ -1997,6 +2016,9 @@ function sendTerminalInput(data, source = 'input') {
   if (guardResult.action !== 'pass') {
     showDiagnostic(`renderer corrected IME ${guardResult.action}`);
   }
+  // A real user action acknowledges a retained OSC 7501 done/error report.
+  // Protocol replies use writeTerminal directly and never reach this path.
+  acknowledgeOsc7501Completion();
   showDebugDiagnostic(`renderer terminal ${source} bytes=${guardResult.data.length} data=${JSON.stringify(guardResult.data)} codepoints=${Array.from(guardResult.data).map((character) => `U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`).join(',')}`);
   window.fpasoterm.writeTerminal(guardResult.data).catch((error) => {
     showTerminalError(`terminal write failed: ${error}`);
@@ -2598,6 +2620,229 @@ function oscSecurityConfig() {
   return mergeConfig(fallbackConfig.security, appConfig.security || {});
 }
 
+// OSC 7501 is an advisory status protocol. Accepting a report changes only
+// the local titlebar marker; it never causes a command, notification, or
+// terminal input other than the fixed capability-query reply.
+function osc7501Enabled() {
+  return oscSecurityConfig().osc7501 !== false;
+}
+
+// Decodes the protocol's optional base64 text fields. Their content is
+// untrusted, so malformed UTF-8 and every control character reject the whole
+// report before it can affect the displayed state.
+function decodeOsc7501Text(value, maximumBytes) {
+  const encoded = String(value || '').trim();
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) {
+    return null;
+  }
+  const unpadded = encoded.replace(/=+$/, '');
+  if (unpadded.length % 4 === 1) {
+    return null;
+  }
+  try {
+    const binary = atob(`${unpadded}${'='.repeat((4 - (unpadded.length % 4)) % 4)}`);
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    if (bytes.length > maximumBytes) {
+      return null;
+    }
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return /[\u0000-\u001f\u007f-\u009f]/.test(text) ? null : text;
+  } catch (_) {
+    return null;
+  }
+}
+
+// Parses one OSC 7501 report without trusting any presentation field. Unknown
+// pairs are intentionally ignored so later protocol revisions remain safe.
+function parseOsc7501Report(payload) {
+  const text = String(payload || '');
+  if (new TextEncoder().encode(text).length > OSC7501_MAX_REPORT_BYTES) {
+    return null;
+  }
+  const fields = {};
+  for (const pair of text.split(':')) {
+    const separator = pair.indexOf('=');
+    if (separator === -1) {
+      continue;
+    }
+    const key = pair.slice(0, separator).trim();
+    const value = pair.slice(separator + 1).trim();
+    if (!/^[a-z]{1,16}$/.test(key) || !/^[A-Za-z0-9_.,+/=-]*$/.test(value)) {
+      continue;
+    }
+    fields[key] = value;
+  }
+  const state = fields.state;
+  if (!['idle', 'working', 'blocked', 'done', 'error', 'clear'].includes(state)) {
+    return null;
+  }
+  const id = fields.id || '';
+  if (id && !/^[A-Za-z0-9_.-]{1,32}(?:\/[A-Za-z0-9_.-]{1,32}){0,7}$/.test(id)) {
+    return null;
+  }
+  if (state === 'clear') {
+    return { state, id };
+  }
+  const app = fields.app || '';
+  if (app && !/^[A-Za-z0-9_.+-]{1,32}$/.test(app)) {
+    return null;
+  }
+  const kind = ['permission', 'question', 'auth'].includes(fields.kind) ? fields.kind : '';
+  const progress = /^(?:0|[1-9]\d?|100)$/.test(fields.progress || '')
+    ? Number(fields.progress)
+    : null;
+  const title = fields.title === undefined ? '' : decodeOsc7501Text(fields.title, 192);
+  const message = fields.msg === undefined ? '' : decodeOsc7501Text(fields.msg, 2048);
+  if (title === null || message === null) {
+    return null;
+  }
+  return { state, id, app, kind, progress, title, message };
+}
+
+// Removes invisible direction controls before an untrusted status is used in a
+// tooltip. The titlebar never inserts terminal-provided status with HTML.
+function safeOsc7501DisplayText(value, maximumLength = 256) {
+  return String(value || '')
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maximumLength);
+}
+
+function clearOsc7501ProgramStatus(id = '') {
+  if (!id) {
+    terminalProgramStatusRecords.clear();
+    return;
+  }
+  const prefix = `${id}/`;
+  for (const recordId of terminalProgramStatusRecords.keys()) {
+    if (recordId === id || recordId.startsWith(prefix)) {
+      terminalProgramStatusRecords.delete(recordId);
+    }
+  }
+}
+
+function rememberOsc7501ProgramStatus(report) {
+  if (!terminalProgramStatusRecords.has(report.id)
+    && terminalProgramStatusRecords.size >= OSC7501_MAX_RECORDS) {
+    const oldest = terminalProgramStatusRecords.keys().next().value;
+    if (oldest !== undefined) {
+      terminalProgramStatusRecords.delete(oldest);
+    }
+  }
+  terminalProgramStatusRecords.delete(report.id);
+  terminalProgramStatusRecords.set(report.id, report);
+}
+
+// Child records inherit an app identifier from their nearest parent, matching
+// the protocol's grouping rule without exposing that identifier to the UI.
+function osc7501RecordApp(record) {
+  let id = record.id;
+  while (true) {
+    const candidate = terminalProgramStatusRecords.get(id);
+    if (candidate?.app) {
+      return candidate.app;
+    }
+    const separator = id.lastIndexOf('/');
+    if (separator === -1) {
+      return '';
+    }
+    id = id.slice(0, separator);
+  }
+}
+
+// Chooses the most actionable report. A reported idle state still takes
+// precedence over process polling, so an agent can explicitly clear "working".
+function osc7501TerminalActivityStatus() {
+  if (!osc7501Enabled() || terminalProgramStatusRecords.size === 0) {
+    return null;
+  }
+  const priority = { idle: 1, done: 2, working: 3, blocked: 4, error: 5 };
+  let selected = null;
+  for (const record of terminalProgramStatusRecords.values()) {
+    if (!selected || priority[record.state] >= priority[selected.state]) {
+      selected = record;
+    }
+  }
+  if (!selected) {
+    return null;
+  }
+  const app = osc7501RecordApp(selected);
+  return {
+    active: selected.state !== 'idle',
+    kind: app.toLowerCase() === 'codex' ? 'codex' : 'command',
+    state: selected.state,
+    source: 'osc7501',
+    message: safeOsc7501DisplayText(selected.message),
+    title: safeOsc7501DisplayText(selected.title, 96),
+  };
+}
+
+// Replies only to the fixed OSC 7501 capability query. No report field is
+// reflected into PTY input, preventing terminal output from becoming a command
+// or data exfiltration channel.
+function replyToOsc7501Query() {
+  window.fpasoterm?.writeTerminal?.(
+    '\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\',
+  ).catch((error) => {
+    showDiagnostic(`OSC 7501 query reply failed: ${error}`);
+  });
+}
+
+function renderOsc7501OrProcessActivity(fallback = processTerminalActivityStatus) {
+  renderTerminalActivityStatus(osc7501TerminalActivityStatus() || fallback);
+}
+
+function applyOsc7501ProgramStatus(value) {
+  if (!osc7501Enabled()) {
+    return;
+  }
+  if (String(value || '').trim() === '?') {
+    replyToOsc7501Query();
+    return;
+  }
+  const report = parseOsc7501Report(value);
+  if (!report) {
+    showDebugDiagnostic('ignored malformed OSC 7501 program-status report');
+    return;
+  }
+  if (report.state === 'clear') {
+    clearOsc7501ProgramStatus(report.id);
+  } else {
+    rememberOsc7501ProgramStatus(report);
+  }
+  renderOsc7501OrProcessActivity();
+  showDebugDiagnostic(`OSC 7501 state=${report.state}${report.id ? ` id=${report.id}` : ''}`);
+}
+
+// A prompt proves that work or an input wait is over. Completion and error
+// reports deliberately remain visible until the user next sends terminal input.
+function clearVolatileOsc7501ProgramStatus() {
+  let changed = false;
+  for (const [id, report] of terminalProgramStatusRecords.entries()) {
+    if (report.state === 'working' || report.state === 'blocked') {
+      terminalProgramStatusRecords.delete(id);
+      changed = true;
+    }
+  }
+  if (changed) {
+    renderOsc7501OrProcessActivity();
+  }
+}
+
+function acknowledgeOsc7501Completion() {
+  let changed = false;
+  for (const [id, report] of terminalProgramStatusRecords.entries()) {
+    if (report.state === 'done' || report.state === 'error') {
+      terminalProgramStatusRecords.delete(id);
+      changed = true;
+    }
+  }
+  if (changed) {
+    renderOsc7501OrProcessActivity();
+  }
+}
+
 // Limits OSC 52 payloads before base64 decoding to avoid clipboard abuse.
 function osc52MaximumBytes() {
   const configured = Number(oscSecurityConfig().osc52MaxBytes);
@@ -2728,6 +2973,7 @@ function applyOsc133ShellIntegration(value) {
     oscSessionMetadata.lastExitCode = detail.trim();
   } else if (normalized === 'A') {
     oscSessionMetadata.commandState = 'prompt';
+    clearVolatileOsc7501ProgramStatus();
   }
   showDebugDiagnostic(`OSC 133 marker=${normalized}${detail ? ` detail=${detail}` : ''}`);
 }
@@ -3044,6 +3290,12 @@ function applyFpasotermOsc(command) {
 
 // Watches PTY output for runtime OSC commands before xterm draws it.
 function processRuntimeOsc(data) {
+  // RIS is a full terminal reset, which the Program Status protocol defines
+  // as clearing all records. DECSTR deliberately does not take this path.
+  if (String(data || '').includes('\x1bc')) {
+    clearOsc7501ProgramStatus();
+    renderOsc7501OrProcessActivity();
+  }
   pendingOscData = `${pendingOscData}${data}`;
   const oscPattern = /\x1b\](\d+);([\s\S]*?)(?:\x07|\x1b\\)/g;
   let match;
@@ -3064,6 +3316,8 @@ function processRuntimeOsc(data) {
       applyOsc7WorkingDirectory(match[2]);
     } else if (match[1] === '133') {
       applyOsc133ShellIntegration(match[2]);
+    } else if (match[1] === '7501') {
+      applyOsc7501ProgramStatus(match[2]);
     } else if (match[1] === '9' || match[1] === '99') {
       applyOscNotification(match[1], match[2]);
     }
@@ -3073,7 +3327,7 @@ function processRuntimeOsc(data) {
   if (lastMatchEnd > 0) {
     pendingOscData = pendingOscData.slice(lastMatchEnd);
   }
-  if (pendingOscData.length > 8192 || !/\x1b\](777|52|7|133|9|99);/.test(pendingOscData)) {
+  if (pendingOscData.length > 8192 || !/\x1b\](777|52|7|133|7501|9|99);/.test(pendingOscData)) {
     pendingOscData = pendingOscData.slice(-64);
   }
 }
@@ -4237,6 +4491,12 @@ function renderTerminalActivityStatus(status) {
   terminalActivityStatus = {
     active: status?.active === true,
     kind: status?.kind === 'codex' ? 'codex' : 'command',
+    state: ['working', 'blocked', 'done', 'error', 'idle'].includes(status?.state)
+      ? status.state
+      : (status?.active === true ? 'working' : 'idle'),
+    source: status?.source === 'osc7501' ? 'osc7501' : 'process',
+    message: safeOsc7501DisplayText(status?.message),
+    title: safeOsc7501DisplayText(status?.title, 96),
   };
   if (!terminalActivityStatusElement) {
     return;
@@ -4245,11 +4505,20 @@ function renderTerminalActivityStatus(status) {
   const active = terminalActivityStatus.active;
   terminalActivityStatusElement.hidden = !active;
   terminalActivityStatusElement.dataset.kind = terminalActivityStatus.kind;
-  const label = terminalActivityStatus.kind === 'codex'
-    ? labels.codexWorking
-    : labels.commandWorking;
-  terminalActivityStatusElement.setAttribute('aria-label', active ? label : '');
-  terminalActivityStatusElement.title = active ? label : '';
+  terminalActivityStatusElement.dataset.state = terminalActivityStatus.state;
+  const prefix = terminalActivityStatus.kind === 'codex' ? 'codex' : 'command';
+  const statusKey = terminalActivityStatus.state === 'blocked'
+    ? `${prefix}Blocked`
+    : terminalActivityStatus.state === 'done'
+      ? `${prefix}Done`
+      : terminalActivityStatus.state === 'error'
+        ? `${prefix}Error`
+        : `${prefix}Working`;
+  const label = labels[statusKey];
+  const detail = terminalActivityStatus.message || terminalActivityStatus.title;
+  const accessibleLabel = detail ? `${label}: ${detail}` : label;
+  terminalActivityStatusElement.setAttribute('aria-label', active ? accessibleLabel : '');
+  terminalActivityStatusElement.title = active ? accessibleLabel : '';
 }
 
 async function refreshTerminalActivityStatus() {
@@ -4257,13 +4526,21 @@ async function refreshTerminalActivityStatus() {
     return;
   }
   try {
-    renderTerminalActivityStatus(await window.fpasoterm.terminalActivityStatus());
+    const processStatus = await window.fpasoterm.terminalActivityStatus();
+    processTerminalActivityStatus = processStatus;
+    // Process polling is retained to age out a working/blocked report when
+    // its program exits on a shell that does not emit an OSC 133 prompt marker.
+    if (processStatus.active !== true) {
+      clearVolatileOsc7501ProgramStatus();
+    }
+    renderTerminalActivityStatus(osc7501TerminalActivityStatus() || processTerminalActivityStatus);
   } catch (_) {
     // A renderer from a newer bundle may briefly run against an older native
     // binary during an upgrade. Keep the titlebar quiet rather than logging a
     // repeated error every second.
     terminalActivityStatusAvailable = false;
-    renderTerminalActivityStatus({ active: false, kind: 'idle' });
+    processTerminalActivityStatus = { active: false, kind: 'idle' };
+    renderTerminalActivityStatus(osc7501TerminalActivityStatus() || processTerminalActivityStatus);
     if (terminalActivityStatusTimer !== null) {
       window.clearInterval(terminalActivityStatusTimer);
       terminalActivityStatusTimer = null;
@@ -6859,6 +7136,7 @@ async function showTerminalCapabilityTest() {
     `OSC 9/99 notifications: ${oscSecurityConfig().oscNotifications === true ? `enabled; minimum interval ${oscNotificationMinimumInterval()} ms` : 'disabled'}${oscSessionMetadata.lastNotification ? `; last: ${oscSessionMetadata.lastNotification}` : ''}.`,
     `OSC 7 current directory: ${oscSessionMetadata.cwd || '(not reported by shell)'}.`,
     `OSC 133 shell integration: ${oscSessionMetadata.commandState}; last marker: ${oscSessionMetadata.lastMarker || '(none)'}${oscSessionMetadata.lastExitCode ? `; exit: ${oscSessionMetadata.lastExitCode}` : ''}.`,
+    `OSC 7501 program status: ${osc7501Enabled() ? 'enabled; reports override process detection for this terminal' : 'disabled'}.`,
     'Bracketed paste: xterm.js input supports bracketed paste; shell/TUI enables it with DECSET 2004.',
     'Bell: BEL is passed to xterm.js; audible/visual feedback depends on OS and webview settings.',
     '',

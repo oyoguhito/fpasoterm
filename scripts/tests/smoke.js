@@ -2864,7 +2864,7 @@ assert.match(renderer, /Nerd Font \(Powerline\):/);
 assert.match(renderer, /terminalBroadcastTargets/);
 assert.match(renderer, /renderTerminalBroadcastTargets/);
 assert.match(renderer, /targetInstanceIds/);
-assert.match(renderer, /\\x1b\\\]\(777\|52\|7\|133\|9\|99\);/);
+assert.match(renderer, /\\x1b\\\]\(777\|52\|7\|133\|7501\|9\|99\);/);
 assert.match(renderer, /function applyOsc7WorkingDirectory/);
 assert.match(renderer, /function openWindowAtCurrentDirectory/);
 assert.match(renderer, /newWindowAtCwd/);
@@ -3098,6 +3098,51 @@ assert.equal(normalizeUiLocale('ja-JP'), 'ja');
 assert.equal(normalizeUiLocale('ja_JP'), 'ja');
 assert.equal(normalizeUiLocale('en-GB'), 'en');
 assert.equal(normalizeUiLocale('fr-FR'), 'auto');
+const osc7501ParserSource = rendererSource.slice(
+  rendererSource.indexOf('function decodeOsc7501Text'),
+  rendererSource.indexOf('// Removes invisible direction controls'),
+);
+assert.match(osc7501ParserSource, /function parseOsc7501Report/);
+const parseOsc7501Report = vm.runInNewContext(
+  `const OSC7501_MAX_REPORT_BYTES = 4096; ${osc7501ParserSource}; parseOsc7501Report`,
+  { atob, TextDecoder, TextEncoder, Uint8Array },
+);
+const blockedOsc7501 = parseOsc7501Report(
+  'state=blocked:kind=permission:app=codex:msg=UnVuIG5wbSB0ZXN0Pw==',
+);
+assert.equal(blockedOsc7501.state, 'blocked');
+assert.equal(blockedOsc7501.kind, 'permission');
+assert.equal(blockedOsc7501.app, 'codex');
+assert.equal(blockedOsc7501.message, 'Run npm test?');
+assert.equal(parseOsc7501Report('state=clear:id=build/test').id, 'build/test');
+assert.equal(parseOsc7501Report('state=working:msg=AA=='), null);
+assert.equal(parseOsc7501Report('state=unsupported:app=codex'), null);
+assert.equal(parseOsc7501Report(`state=working:msg=${'Q'.repeat(4096)}`), null);
+const osc7501StatusSource = rendererSource.slice(
+  rendererSource.indexOf('function safeOsc7501DisplayText'),
+  rendererSource.indexOf('// Replies only to the fixed OSC 7501 capability query'),
+);
+const osc7501Status = vm.runInNewContext(
+  `const terminalProgramStatusRecords = new Map(); const OSC7501_MAX_RECORDS = 64; function osc7501Enabled() { return true; } ${osc7501StatusSource}; ({ clearOsc7501ProgramStatus, rememberOsc7501ProgramStatus, osc7501TerminalActivityStatus })`,
+  { Map },
+);
+osc7501Status.rememberOsc7501ProgramStatus({
+  state: 'working', id: 'build', app: 'codex', kind: '', progress: null, title: '', message: '',
+});
+osc7501Status.rememberOsc7501ProgramStatus({
+  state: 'blocked', id: 'build/test', app: '', kind: 'permission', progress: null, title: '', message: 'Run tests',
+});
+assert.equal(osc7501Status.osc7501TerminalActivityStatus().state, 'blocked');
+assert.equal(osc7501Status.osc7501TerminalActivityStatus().kind, 'codex');
+osc7501Status.clearOsc7501ProgramStatus('build');
+assert.equal(osc7501Status.osc7501TerminalActivityStatus(), null);
+assert.match(rendererSource, /replyToOsc7501Query/);
+assert.match(rendererSource, /states=idle,working,done,blocked,error/);
+assert.match(rendererSource, /clearVolatileOsc7501ProgramStatus/);
+assert.match(rendererSource, /acknowledgeOsc7501Completion/);
+assert.match(rendererSource, /match\[1\] === '7501'/);
+assert.match(read('src/renderer/styles.css'), /data-state="blocked"/);
+assert.equal(platformDefaultConfig('linux', 'x64').security.osc7501, true);
 assert.match(rendererSource, /saveScreenScreenshot/);
 assert.match(rendererSource, /listScreenScreenshots/);
 assert.match(rendererSource, /showScreenScreenshot/);

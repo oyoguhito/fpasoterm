@@ -46,6 +46,15 @@ printf '\033[38;2;255;80;80mred \033[38;2;80;220;140mgreen \033[38;2;90;150;255m
 - **OSC 133 shell integration:** prompt and command lifecycle markers are
   retained only as diagnostics metadata. They do not execute a command or
   replace the shell, multiplexer, or TUI workflow.
+- **OSC 7501 Program Status:** enabled by default with `security.osc7501 =
+  true`. fpasoterm answers capability queries and uses reported `working`,
+  `blocked`, `done`, and `error` states for the titlebar activity marker. A
+  reported state takes precedence over process detection; tools that do not
+  report OSC 7501 keep the existing process-based marker. `done` and `error`
+  remain until the next terminal input, while `working` and `blocked` clear at
+  the next shell prompt. Reports are untrusted metadata: their text is bounded,
+  validated, shown only as plain tooltip text, and never executes a command.
+  Set `security.osc7501 = false` to ignore reports and leave queries unanswered.
 - **OSC 8 hyperlinks:** clicking a rendered OSC 8 link or plain `http(s)` URL
   opens an explicit confirmation dialog. Copy remains available. External
   browser opening is disabled by default and additionally requires

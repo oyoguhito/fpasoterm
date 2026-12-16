@@ -27,7 +27,7 @@ Broadcast dialogは`rm`や`git reset --hard`など一部の破壊的patternで�
 
 ### Terminal control sequence
 
-terminal outputはauthorization channelではありません。OSC 8 URLは明示的な確認dialogを必ず表示し、自動openしません。外部browserでのopenは既定で無効です（`security.osc8Open = false`）。OSC 9/99 desktop notificationも既定で無効です（`security.oscNotifications = false`）。有効化した場合もrate limitします。OSC 52 clipboard writeは`security.osc52`で設定できるため、trustedではないterminal outputでは無効にしてください。
+terminal outputはauthorization channelではありません。OSC 8 URLは明示的な確認dialogを必ず表示し、自動openしません。外部browserでのopenは既定で無効です（`security.osc8Open = false`）。OSC 9/99 desktop notificationも既定で無効です（`security.oscNotifications = false`）。有効化した場合もrate limitします。OSC 52 clipboard writeは`security.osc52`で設定できるため、trustedではないterminal outputでは無効にしてください。OSC 7501 Program Status reportは既定で有効ですが、local activity indicator用のsize・形式を検証したplain-text metadataとしてだけ扱います。command実行やapprovalは行わず、terminal由来dataをprogramへ返しません。返信するのはfpasoterm固定のcapability-query responseだけです。`security.osc7501 = false`でreportとqueryを無視できます。
 
 ## 報告と保守
 
