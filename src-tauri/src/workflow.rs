@@ -1128,6 +1128,17 @@ fn tile_windows() -> Result<(), String> {
     Ok(())
 }
 
+fn tile_after_launch(options: &Options) {
+    if options.tile && !options.dry_run {
+        // Wait until the spawned process has registered its window. This keeps
+        // the Guided and Develop windows visible side by side from step one.
+        thread::sleep(Duration::from_millis(800));
+        if let Err(error) = tile_windows() {
+            eprintln!("{error}");
+        }
+    }
+}
+
 fn review_artifacts(workflow: &Workflow) -> ReviewArtifacts {
     let directory = PathBuf::from(&workflow.review)
         .join(".codex")
@@ -1295,7 +1306,16 @@ fn open_windows(
                 &codex_command(&codex, &develop, "develop", None, &locale, None),
                 options.dry_run,
             )?;
+            println!(
+                "{}",
+                text(
+                    &locale,
+                    "Develop is open. Enter the task in Codex. After a clean commit, choose 3 in this Guided window to start Review.",
+                    "Develop window を開きました。Codex の入力欄に作業内容を入力してください。clean commit 後は、この Guided window で 3 を選ぶと Review を開始します。",
+                )
+            );
             println!("Review is ready after a clean commit: fpasoterm workflow sync-review --project {} --branch {}", shell_quote(&root.to_string_lossy()), shell_quote(&workflow.branch));
+            tile_after_launch(options);
         }
         WindowAction::Review | WindowAction::ResumeReview => {
             let resume = matches!(action, WindowAction::ResumeReview);
@@ -1362,12 +1382,7 @@ fn open_windows(
                     options.dry_run,
                 )?;
             }
-            if options.tile && !options.dry_run {
-                thread::sleep(Duration::from_millis(800));
-                if let Err(error) = tile_windows() {
-                    eprintln!("{error}");
-                }
-            }
+            tile_after_launch(options);
         }
         WindowAction::Resume => launch_terminal(
             &develop,
@@ -2219,8 +2234,8 @@ fn prompt_saved_workflow_branch(root: &Path, action: &str, locale: &str) -> Resu
 fn guided_menu(locale: &str) -> &str {
     text(
         locale,
-        "1) Set up a project\n2) Start a development task\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n9) Download a GitHub branch or PR and review it\n0) Exit",
-        "1) プロジェクトを設定\n2) 開発を開始\n3) commit 済みの変更を review\n4) 前回の Codex を再開\n5) 中断した Review を再開\n6) 保存済み Review feedback を実行・再試行\n7) 状態を表示\n8) 表示言語\n9) GitHub の branch / PR を取得して review\n0) 終了",
+        "1) Set up a project\n2) Start Develop (enter a task in Codex)\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n9) Download a GitHub branch or PR and review it\n0) Exit",
+        "1) プロジェクトを設定\n2) Develop を開始（Codex に作業内容を入力）\n3) commit 済みの変更を review\n4) 前回の Codex を再開\n5) 中断した Review を再開\n6) 保存済み Review feedback を実行・再試行\n7) 状態を表示\n8) 表示言語\n9) GitHub の branch / PR を取得して review\n0) 終了",
     )
 }
 
@@ -2590,6 +2605,7 @@ sandbox_mode = "danger-full-access"
     #[test]
     fn guided_menu_and_prompts_use_japanese() {
         assert!(guided_menu("ja").contains("1) プロジェクトを設定"));
+        assert!(guided_menu("ja").contains("2) Develop を開始（Codex に作業内容を入力）"));
         assert!(guided_menu("ja").contains("8) 表示言語"));
         assert!(guided_menu("ja").contains("9) GitHub の branch / PR を取得して review"));
         assert!(guided_menu("ja").contains("0) 終了"));
