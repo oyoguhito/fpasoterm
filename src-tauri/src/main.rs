@@ -83,6 +83,10 @@ const INSTANCE_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 const INSTANCE_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 const SCREENSHOT_MAX_BYTES: usize = 64 * 1024 * 1024;
 const SCREENSHOT_MAX_BASE64_BYTES: usize = (SCREENSHOT_MAX_BYTES / 3 + 1) * 4;
+// Media previews are transferred through the trusted Tauri IPC boundary, so
+// keep their in-memory representation bounded even though a recording itself
+// may be much larger on disk.
+const SCREEN_VIDEO_PREVIEW_MAX_BYTES: usize = 64 * 1024 * 1024;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 #[cfg(target_os = "macos")]
 const MACOS_PROCESS_PATH_MAX_BYTES: usize = 4096;
@@ -1351,6 +1355,18 @@ struct ScreenScreenshotPreview {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+// A trusted in-window recording preview. The MIME type comes from the
+// canonical filename and a lightweight container signature check, never from
+// a renderer-provided value.
+struct ScreenVideoRecordingPreview {
+    path: String,
+    bytes_written: u64,
+    mime_type: String,
+    data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 // Result of a screenshot save, open, or delete operation.
 struct ScreenScreenshotStatus {
     path: String,
@@ -1886,6 +1902,7 @@ fn main() {
             screen_video_recording_abort,
             screen_video_recording_list,
             screen_video_recording_show,
+            screen_video_recording_preview,
             screen_video_recording_delete,
             screen_video_recording_clear,
             screen_screenshot_save,
@@ -10465,6 +10482,64 @@ fn selected_screen_video_recording_path(
     Ok(Some(path))
 }
 
+// Resolves either the selected recording, the most recently completed one, or
+// the newest retained item. Each candidate has already been constrained to the
+// configured logging directory before bytes can be returned to the renderer.
+fn resolved_screen_video_recording_path(
+    state: &State<AppState>,
+    request: Option<TerminalLogPathRequest>,
+) -> Result<PathBuf, String> {
+    let requested_path =
+        selected_screen_video_recording_path(request.and_then(|value| value.path))?;
+    let tracked_path = state
+        .last_screen_video_path
+        .lock()
+        .ok()
+        .and_then(|path| path.clone())
+        .map(PathBuf::from)
+        .filter(|path| path.is_file());
+    requested_path
+        .or(tracked_path)
+        .or(latest_screen_video_recording_path()?)
+        .ok_or_else(|| "no completed screen video recording was found".to_string())
+}
+
+fn screen_video_recording_preview_mime_type(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<&'static str, String> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "webm" if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) => Ok("video/webm"),
+        "mp4" if bytes.get(4..8) == Some(b"ftyp") => Ok("video/mp4"),
+        "gif" if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => Ok("image/gif"),
+        _ => Err("saved screen video has an invalid or unsupported media container".to_string()),
+    }
+}
+
+fn read_screen_video_recording_preview(path: &Path) -> Result<(Vec<u8>, &'static str), String> {
+    let bytes_written = fs::metadata(path).map_err(|error| error.to_string())?.len();
+    if bytes_written > SCREEN_VIDEO_PREVIEW_MAX_BYTES as u64 {
+        return Err(format!(
+            "screen video is too large for in-window preview ({} byte limit); make a shorter recording",
+            SCREEN_VIDEO_PREVIEW_MAX_BYTES
+        ));
+    }
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    if bytes.len() > SCREEN_VIDEO_PREVIEW_MAX_BYTES {
+        return Err(format!(
+            "screen video is too large for in-window preview ({} byte limit); make a shorter recording",
+            SCREEN_VIDEO_PREVIEW_MAX_BYTES
+        ));
+    }
+    let mime_type = screen_video_recording_preview_mime_type(path, &bytes)?;
+    Ok((bytes, mime_type))
+}
+
 #[tauri::command]
 // Lists finalized binary recordings for the renderer's Video Show panel.
 fn screen_video_recording_list(
@@ -10496,22 +10571,7 @@ fn screen_video_recording_show(
     {
         return Err("stop the active screen video recording before opening it".to_string());
     }
-    let requested_path =
-        selected_screen_video_recording_path(request.and_then(|value| value.path))?;
-    let tracked_path = state
-        .last_screen_video_path
-        .lock()
-        .ok()
-        .and_then(|path| path.clone())
-        .map(PathBuf::from)
-        .filter(|path| path.is_file());
-    let path = match requested_path
-        .or(tracked_path)
-        .or(latest_screen_video_recording_path()?)
-    {
-        Some(path) => path,
-        None => return Err("no completed screen video recording was found".to_string()),
-    };
+    let path = resolved_screen_video_recording_path(&state, request)?;
     let bytes_written = fs::metadata(&path)
         .map_err(|error| error.to_string())?
         .len();
@@ -10526,6 +10586,36 @@ fn screen_video_recording_show(
         bytes_written,
         max_bytes: video_recording_max_bytes(),
         message: "opened screen video recording in the default application".to_string(),
+    })
+}
+
+#[tauri::command]
+// Returns a bounded, validated recording payload for the in-window Video Show
+// player. Full recordings remain on disk while the preview payload stays
+// bounded in memory.
+fn screen_video_recording_preview(
+    state: State<AppState>,
+    request: Option<TerminalLogPathRequest>,
+) -> Result<ScreenVideoRecordingPreview, String> {
+    if state
+        .screen_video_recording
+        .lock()
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {
+        return Err("stop the active screen video recording before previewing it".to_string());
+    }
+    let path = resolved_screen_video_recording_path(&state, request)?;
+    let (bytes, mime_type) = read_screen_video_recording_preview(&path)?;
+    let path = path.display().to_string();
+    if let Ok(mut last_path) = state.last_screen_video_path.lock() {
+        *last_path = Some(path.clone());
+    }
+    Ok(ScreenVideoRecordingPreview {
+        path,
+        bytes_written: bytes.len() as u64,
+        mime_type: mime_type.to_string(),
+        data_base64: BASE64_STANDARD.encode(bytes),
     })
 }
 
@@ -14253,6 +14343,32 @@ maxSourceBytes = 8388608
             "video-fpasoterm-42-123.txt"
         ));
         assert!(screen_video_recording_extension("avi").is_err());
+        assert_eq!(
+            screen_video_recording_preview_mime_type(
+                Path::new("video-fpasoterm-42-123.webm"),
+                &[0x1a, 0x45, 0xdf, 0xa3, 0x93]
+            ),
+            Ok("video/webm")
+        );
+        assert_eq!(
+            screen_video_recording_preview_mime_type(
+                Path::new("video-fpasoterm-42-123.mp4"),
+                &[0, 0, 0, 20, b'f', b't', b'y', b'p']
+            ),
+            Ok("video/mp4")
+        );
+        assert_eq!(
+            screen_video_recording_preview_mime_type(
+                Path::new("video-fpasoterm-42-123.gif"),
+                b"GIF89a"
+            ),
+            Ok("image/gif")
+        );
+        assert!(screen_video_recording_preview_mime_type(
+            Path::new("video-fpasoterm-42-123.webm"),
+            b"not a WebM"
+        )
+        .is_err());
     }
 
     #[test]

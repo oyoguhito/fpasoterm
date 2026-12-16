@@ -142,9 +142,13 @@
           <button id="screen-screenshot-open-selected" type="button" hidden>Preview Selected</button>
           <button id="screen-screenshot-delete-selected" type="button" hidden>Delete Selected</button>
           <button id="screen-screenshot-delete-all" type="button" hidden>Delete All</button>
-          <button id="screen-video-open-selected" type="button" hidden>Open Selected</button>
+          <button id="screen-video-open-selected" type="button" hidden>Preview Selected</button>
           <button id="screen-video-delete-selected" type="button" hidden>Delete Selected</button>
           <button id="screen-video-delete-all" type="button" hidden>Delete All</button>
+          <button id="screen-media-preview-zoom-out" type="button" hidden aria-label="Zoom media preview out" title="Zoom out">−</button>
+          <button id="screen-media-preview-zoom-reset" type="button" hidden aria-label="Show media preview at actual size" title="Actual size">100%</button>
+          <button id="screen-media-preview-zoom-in" type="button" hidden aria-label="Zoom media preview in" title="Zoom in">+</button>
+          <button id="screen-media-preview-fit" type="button" hidden aria-label="Fit media preview to this window" title="Fit to window">Fit</button>
           <button id="terminal-log-delete-selected" type="button" hidden>Delete Selected</button>
           <button id="terminal-log-delete-all" type="button" hidden>Delete All</button>
           <button id="check-for-updates" type="button" hidden>Check for Updates</button>
@@ -159,7 +163,10 @@
         </div>
       </div>
       <textarea id="diagnostics" readonly aria-label="Diagnostics"></textarea>
-      <img id="screen-screenshot-preview" hidden tabindex="0" alt="Selected fpasoterm screenshot preview">
+      <div id="screen-media-preview" hidden tabindex="0" aria-label="Selected fpasoterm media preview">
+        <img id="screen-screenshot-preview" hidden alt="Selected fpasoterm screenshot preview">
+        <video id="screen-video-preview" hidden controls playsinline aria-label="Selected fpasoterm screen video preview"></video>
+      </div>
       <pre id="font-glyph-preview" hidden tabindex="0" aria-label="Font and glyph diagnostics"></pre>
       <pre id="terminal-capability-preview" hidden tabindex="0" aria-label="Terminal capability diagnostics"></pre>
       <div id="diagnostics-path"></div>

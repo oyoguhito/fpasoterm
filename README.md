@@ -603,8 +603,8 @@ available to terminal applications.
 `logging.directory` at the same synced folder when you want those logs shared.
 `Log → Screenshot` saves the visible terminal surface, or the front RDP/noVNC
 plugin canvas, as a PNG without requesting an operating-system screen capture.
-`Log → Screenshot Show` lists saved images and can open or, after confirmation,
-delete the selected PNG or every saved screenshot. Images are saved beside logs
+`Log → Screenshot Show` lists saved images, previews the selected PNG inside
+fpasoterm, or after confirmation deletes the selected PNG or every saved screenshot. Images are saved beside logs
 as `screenshot-*.png`; terminal logs and video recordings are unaffected. See
 [Screenshots](docs/screenshot.en.md) for the privacy boundary and the 64 MiB
 per-image limit.
@@ -620,8 +620,8 @@ used only when that runtime path is unavailable. It has no keyboard shortcut
 and never records automatically. See
 [Screen video recording](docs/video-recording.en.md)
 for permissions, the `videoMaxBytes` limit, platform limitations, and the
-`Log → Video Show` panel, which lists completed recordings and can open or,
-after confirmation, delete the selected GIF/WebM/MP4 or delete all completed
+`Log → Video Show` panel, which lists completed recordings, previews the
+selected GIF/WebM/MP4 inside fpasoterm, or after confirmation deletes the selected recording or all completed
 video recordings. Text logs are unaffected.
 The log panel includes a search field and `Search` button for selecting and
 scrolling to the next matching string in the displayed log. `N` moves to the

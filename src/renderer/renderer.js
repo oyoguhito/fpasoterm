@@ -3,7 +3,9 @@ const imePreeditElement = document.getElementById('ime-preedit');
 const diagnosticsPanel = document.getElementById('diagnostics-panel');
 const diagnosticsTitleElement = document.getElementById('diagnostics-title');
 const diagnosticsElement = document.getElementById('diagnostics');
+const screenMediaPreviewElement = document.getElementById('screen-media-preview');
 const screenScreenshotPreviewElement = document.getElementById('screen-screenshot-preview');
+const screenVideoPreviewElement = document.getElementById('screen-video-preview');
 const fontGlyphPreviewElement = document.getElementById('font-glyph-preview');
 const terminalCapabilityPreviewElement = document.getElementById('terminal-capability-preview');
 const diagnosticsPathElement = document.getElementById('diagnostics-path');
@@ -30,6 +32,10 @@ const screenScreenshotDeleteAllButton = document.getElementById('screen-screensh
 const screenVideoOpenSelectedButton = document.getElementById('screen-video-open-selected');
 const screenVideoDeleteSelectedButton = document.getElementById('screen-video-delete-selected');
 const screenVideoDeleteAllButton = document.getElementById('screen-video-delete-all');
+const screenMediaPreviewZoomOutButton = document.getElementById('screen-media-preview-zoom-out');
+const screenMediaPreviewZoomResetButton = document.getElementById('screen-media-preview-zoom-reset');
+const screenMediaPreviewZoomInButton = document.getElementById('screen-media-preview-zoom-in');
+const screenMediaPreviewFitButton = document.getElementById('screen-media-preview-fit');
 const terminalLogDeleteSelectedButton = document.getElementById('terminal-log-delete-selected');
 const terminalLogDeleteAllButton = document.getElementById('terminal-log-delete-all');
 const checkForUpdatesButton = document.getElementById('check-for-updates');
@@ -416,6 +422,8 @@ const oscSessionMetadata = {
   lastNotification: '',
 };
 let diagnosticsPanelMode = 'diagnostics';
+let screenMediaPreviewZoom = 1;
+let screenMediaPreviewFit = true;
 // A user may close Diagnostics while background debug events continue. Keep the
 // panel closed until they explicitly open a diagnostics view again.
 let diagnosticsPanelDismissed = false;
@@ -847,6 +855,7 @@ function installTauriApiAdapter() {
     abortScreenVideoRecording: () => invoke('screen_video_recording_abort'),
     listScreenVideoRecordings: () => invoke('screen_video_recording_list'),
     showScreenVideoRecording: (path) => invoke('screen_video_recording_show', { request: { path: path || null } }),
+    previewScreenVideoRecording: (path) => invoke('screen_video_recording_preview', { request: { path: path || null } }),
     deleteScreenVideoRecording: (path) => invoke('screen_video_recording_delete', { request: { path: path || null } }),
     clearScreenVideoRecordings: () => invoke('screen_video_recording_clear'),
     runtimePlatform: () => invoke('runtime_platform'),
@@ -1580,21 +1589,109 @@ function showLiveDiagnosticsView() {
 // remain recorded, but must not immediately undo the user's Close action.
 function closeDiagnosticsPanel() {
   diagnosticsPanelDismissed = true;
+  hideScreenMediaPreview();
   diagnosticsPanel.hidden = true;
   focusTerminalInput();
 }
 
-function hideScreenScreenshotPreview() {
+function setScreenMediaPreviewControlsVisible(visible) {
+  for (const element of [
+    screenMediaPreviewZoomOutButton,
+    screenMediaPreviewZoomResetButton,
+    screenMediaPreviewZoomInButton,
+    screenMediaPreviewFitButton,
+  ]) {
+    if (element) element.hidden = !visible;
+  }
+}
+
+function updateScreenMediaPreviewZoom() {
+  if (screenMediaPreviewElement) {
+    screenMediaPreviewElement.classList.toggle('is-fit', screenMediaPreviewFit);
+    screenMediaPreviewElement.style.setProperty(
+      '--screen-media-preview-zoom',
+      String(screenMediaPreviewZoom),
+    );
+  }
+  if (screenVideoPreviewElement && !screenVideoPreviewElement.hidden) {
+    if (screenMediaPreviewFit || !screenVideoPreviewElement.videoWidth || !screenVideoPreviewElement.videoHeight) {
+      screenVideoPreviewElement.style.removeProperty('width');
+      screenVideoPreviewElement.style.removeProperty('height');
+    } else {
+      screenVideoPreviewElement.style.width = `${screenVideoPreviewElement.videoWidth}px`;
+      screenVideoPreviewElement.style.height = `${screenVideoPreviewElement.videoHeight}px`;
+    }
+  }
+  if (screenMediaPreviewZoomResetButton) {
+    screenMediaPreviewZoomResetButton.setAttribute('aria-pressed', String(!screenMediaPreviewFit && screenMediaPreviewZoom === 1));
+  }
+  if (screenMediaPreviewFitButton) {
+    screenMediaPreviewFitButton.setAttribute('aria-pressed', String(screenMediaPreviewFit));
+  }
+}
+
+// Releases the data URL and returns the shared Diagnostics panel to its usual
+// compact layout. This is also used before switching between preview types.
+function hideScreenMediaPreview() {
   if (screenScreenshotPreviewElement) {
     screenScreenshotPreviewElement.hidden = true;
     screenScreenshotPreviewElement.removeAttribute('src');
   }
+  if (screenVideoPreviewElement) {
+    screenVideoPreviewElement.pause();
+    screenVideoPreviewElement.hidden = true;
+    screenVideoPreviewElement.removeAttribute('src');
+    screenVideoPreviewElement.style.removeProperty('width');
+    screenVideoPreviewElement.style.removeProperty('height');
+    screenVideoPreviewElement.load();
+  }
+  if (screenMediaPreviewElement) {
+    screenMediaPreviewElement.hidden = true;
+    screenMediaPreviewElement.classList.remove('is-fit');
+    screenMediaPreviewElement.style.removeProperty('--screen-media-preview-zoom');
+  }
+  diagnosticsPanel?.classList.remove('media-preview-expanded');
+  setScreenMediaPreviewControlsVisible(false);
+  screenMediaPreviewFit = true;
+  screenMediaPreviewZoom = 1;
 }
+
+// Displays a screenshot, GIF, WebM, or MP4 directly inside fpasoterm. The
+// surrounding panel expands to use the application window; Fit and zoom
+// controls stay in its toolbar so the user never needs an external browser.
+function showScreenMediaPreview({ kind, mimeType, dataBase64 }) {
+  if (!screenMediaPreviewElement || !screenScreenshotPreviewElement || !screenVideoPreviewElement) {
+    throw new Error('media preview elements are unavailable');
+  }
+  const source = `data:${mimeType};base64,${dataBase64}`;
+  hideScreenMediaPreview();
+  diagnosticsElement.hidden = true;
+  screenMediaPreviewElement.hidden = false;
+  diagnosticsPanel?.classList.add('media-preview-expanded');
+  screenMediaPreviewFit = true;
+  screenMediaPreviewZoom = 1;
+  if (kind === 'image') {
+    screenScreenshotPreviewElement.src = source;
+    screenScreenshotPreviewElement.hidden = false;
+  } else if (kind === 'video') {
+    screenVideoPreviewElement.src = source;
+    screenVideoPreviewElement.hidden = false;
+  } else {
+    throw new Error('unsupported in-window media preview type');
+  }
+  setScreenMediaPreviewControlsVisible(true);
+  updateScreenMediaPreviewZoom();
+  requestAnimationFrame(() => screenMediaPreviewElement.focus({ preventScroll: true }));
+}
+
+screenVideoPreviewElement?.addEventListener('loadedmetadata', () => {
+  updateScreenMediaPreviewZoom();
+});
 
 // Restores the shared panel's regular text body after another diagnostics view.
 function showDiagnosticsTextArea() {
   diagnosticsElement.hidden = false;
-  hideScreenScreenshotPreview();
+  hideScreenMediaPreview();
   setDiagnosticsFilterVisible(false);
   setDiagnosticsLiveControlsVisible(false);
   setDiagnosticsCopyVisible(false);
@@ -4802,10 +4899,14 @@ function diagnosticsPanelFocusItems() {
     screenScreenshotOpenSelectedButton,
     screenScreenshotDeleteSelectedButton,
     screenScreenshotDeleteAllButton,
-    screenScreenshotPreviewElement,
     screenVideoOpenSelectedButton,
     screenVideoDeleteSelectedButton,
     screenVideoDeleteAllButton,
+    screenMediaPreviewZoomOutButton,
+    screenMediaPreviewZoomResetButton,
+    screenMediaPreviewZoomInButton,
+    screenMediaPreviewFitButton,
+    screenMediaPreviewElement,
     terminalLogDeleteSelectedButton,
     terminalLogDeleteAllButton,
     checkForUpdatesButton,
@@ -7003,9 +7104,8 @@ function toggleScreenVideoRecording() {
   }).finally(() => setWindowMenuOpen(false));
 }
 
-// Opens the Video Show panel. Binary recordings are intentionally not decoded
-// into the text area; the selected file is opened through the OS viewer only
-// after the user presses Open Selected.
+// Opens the Video Show panel. The selected bounded, validated recording is
+// played in the expanded in-window preview after the user presses Preview.
 async function showScreenVideoRecording() {
   await refreshScreenVideoList();
   renderScreenVideoViewer();
@@ -7029,8 +7129,8 @@ function setTerminalLogPickerVisible(visible) {
 }
 
 // Shows the recording selector only for the Video Show panel. It shares the
-// accessible Diagnostics surface with Log Show, but binary files are never
-// decoded as text and retain their own explicit Open Selected action.
+// accessible Diagnostics surface with Log Show and keeps binary media behind
+// one explicit Preview Selected action.
 function setScreenVideoPickerVisible(visible) {
   for (const element of [
     screenVideoSelectElement,
@@ -7086,7 +7186,7 @@ function showFontGlyphTest() {
   setWindowMenuOpen(false);
   diagnosticsTitleElement.textContent = 'Font / Glyph Diagnostics';
   diagnosticsElement.hidden = true;
-  hideScreenScreenshotPreview();
+  hideScreenMediaPreview();
   fontGlyphPreviewElement.hidden = false;
   if (terminalCapabilityPreviewElement) {
     terminalCapabilityPreviewElement.hidden = true;
@@ -7128,7 +7228,7 @@ async function showTerminalCapabilityTest() {
   setWindowMenuOpen(false);
   diagnosticsTitleElement.textContent = 'Terminal Capability Diagnostics';
   diagnosticsElement.hidden = true;
-  hideScreenScreenshotPreview();
+  hideScreenMediaPreview();
   fontGlyphPreviewElement.hidden = true;
   terminalCapabilityPreviewElement.hidden = false;
   terminalCapabilityPreviewElement.textContent = [
@@ -7214,8 +7314,8 @@ function terminalLogOptionLabel(item) {
 }
 
 // Formats a finalized recording without pretending that binary video is a
-// terminal-output log. The extension makes the external-viewer expectation
-// clear for GIF, WebM, and MP4 entries alike.
+// terminal-output log. The extension keeps GIF, WebM, and MP4 visible before
+// the user opens the in-window preview.
 function screenVideoOptionLabel(item) {
   const size = Number(item.bytes || 0);
   const kib = Math.max(1, Math.ceil(size / 1024));
@@ -7242,8 +7342,8 @@ async function refreshScreenVideoList(selectedPath = '') {
   return items;
 }
 
-// Uses the shared panel in the same style as Log Show while keeping the media
-// itself in the platform-associated viewer selected by the user.
+// Uses the shared panel in the same style as Log Show while keeping completed
+// media inside fpasoterm's own preview surface.
 function renderScreenVideoViewer() {
   diagnosticsPanelMode = 'screen-video';
   setTerminalLogPickerVisible(false);
@@ -7255,7 +7355,7 @@ function renderScreenVideoViewer() {
   const path = screenVideoSelectElement?.value || '';
   const hasRecordings = (screenVideoSelectElement?.options?.length || 0) > 0;
   diagnosticsElement.value = path
-    ? `Select a completed screen recording and choose Open Selected.\n\npath: ${path}`
+    ? `Select a completed screen recording and choose Preview Selected.\n\npath: ${path}`
     : 'No completed screen video recordings were found. Use Log → Video Start, then Video Stop before opening Video Show.';
   diagnosticsElement.scrollTop = 0;
   diagnosticsPathElement.textContent = path;
@@ -7272,27 +7372,36 @@ function renderScreenVideoViewer() {
   focusScreenVideoPanel();
 }
 
-// Opens exactly the currently listed recording in the OS default associated
-// application. The Rust command revalidates the directory and filename.
+// Previews exactly the currently listed recording in the expanded in-window
+// media view. The Rust command revalidates its directory, filename, size, and
+// container before returning any bytes to the renderer.
 async function openSelectedScreenVideoRecording() {
   const path = screenVideoSelectElement?.value || '';
   if (!path) {
     throw new Error('no completed screen video recording was selected');
   }
-  if (!window.fpasoterm?.showScreenVideoRecording) {
-    throw new Error('native screen video show support is unavailable');
+  if (!window.fpasoterm?.previewScreenVideoRecording) {
+    throw new Error('native screen video preview support is unavailable');
   }
-  const status = await window.fpasoterm.showScreenVideoRecording(path);
-  setScreenVideoFeedback('Video opened');
-  diagnosticsElement.value = `${status.message}\npath: ${status.path}\nbytes: ${status.bytesWritten}`;
-  diagnosticsPathElement.textContent = status.path;
-  showDiagnostic(`screen video recording opened path=${status.path} bytes=${status.bytesWritten}`);
-  return status;
+  const preview = await window.fpasoterm.previewScreenVideoRecording(path);
+  const kind = preview.mimeType === 'image/gif' ? 'image' : 'video';
+  showScreenMediaPreview({
+    kind,
+    mimeType: preview.mimeType,
+    dataBase64: preview.dataBase64,
+  });
+  if (diagnosticsTitleElement) {
+    diagnosticsTitleElement.textContent = 'Video Preview';
+  }
+  setScreenVideoFeedback('Video preview ready');
+  diagnosticsPathElement.textContent = preview.path;
+  showDiagnostic(`screen video recording previewed path=${preview.path} bytes=${preview.bytesWritten}`);
+  return preview;
 }
 
 // Deletes one finalized binary recording after an explicit in-panel
 // confirmation. The backend revalidates both filename and logging-directory
-// containment, mirroring the safe Open Selected path.
+// containment, mirroring the safe Preview Selected path.
 async function deleteSelectedScreenVideoRecording() {
   const path = screenVideoSelectElement?.value || '';
   if (!path) {
@@ -7316,7 +7425,7 @@ async function deleteSelectedScreenVideoRecording() {
   renderScreenVideoViewer();
   const remainingPath = screenVideoSelectElement?.value || '';
   diagnosticsElement.value = remainingPath
-    ? `${status.message}\npath: ${status.path}\n\nSelect another recording and choose Open Selected or Delete Selected.`
+    ? `${status.message}\npath: ${status.path}\n\nSelect another recording and choose Preview Selected or Delete Selected.`
     : `${status.message}\npath: ${status.path}\n\nNo completed screen video recordings remain.`;
   diagnosticsPathElement.textContent = remainingPath;
   showDiagnostic(`screen video recording deleted path=${status.path}`);
@@ -7424,12 +7533,11 @@ async function openSelectedScreenScreenshot() {
     throw new Error('native screenshot preview support is unavailable');
   }
   const preview = await window.fpasoterm.previewScreenScreenshot(path);
-  if (!screenScreenshotPreviewElement) {
-    throw new Error('screenshot preview element is unavailable');
-  }
-  diagnosticsElement.hidden = true;
-  screenScreenshotPreviewElement.src = `data:image/png;base64,${preview.dataBase64}`;
-  screenScreenshotPreviewElement.hidden = false;
+  showScreenMediaPreview({
+    kind: 'image',
+    mimeType: 'image/png',
+    dataBase64: preview.dataBase64,
+  });
   if (diagnosticsTitleElement) {
     diagnosticsTitleElement.textContent = 'Screenshot Preview';
   }
@@ -7827,6 +7935,30 @@ screenVideoDeleteAllButton?.addEventListener('click', () => {
     showDiagnostic(`screen video clear failed: ${error}`);
     setScreenVideoFeedback('Video delete failed');
   });
+});
+
+screenMediaPreviewZoomOutButton?.addEventListener('click', () => {
+  screenMediaPreviewFit = false;
+  screenMediaPreviewZoom = Math.max(0.25, Number((screenMediaPreviewZoom * 0.8).toFixed(2)));
+  updateScreenMediaPreviewZoom();
+});
+
+screenMediaPreviewZoomResetButton?.addEventListener('click', () => {
+  screenMediaPreviewFit = false;
+  screenMediaPreviewZoom = 1;
+  updateScreenMediaPreviewZoom();
+});
+
+screenMediaPreviewZoomInButton?.addEventListener('click', () => {
+  screenMediaPreviewFit = false;
+  screenMediaPreviewZoom = Math.min(4, Number((screenMediaPreviewZoom * 1.25).toFixed(2)));
+  updateScreenMediaPreviewZoom();
+});
+
+screenMediaPreviewFitButton?.addEventListener('click', () => {
+  screenMediaPreviewFit = true;
+  screenMediaPreviewZoom = 1;
+  updateScreenMediaPreviewZoom();
 });
 
 screenVideoSelectElement?.addEventListener('change', () => {

@@ -938,6 +938,18 @@ body {
   display: none;
 }
 
+/* A selected screenshot or recording uses the whole app surface instead of
+ * the compact diagnostics area. The native title bar still provides normal
+ * resize and maximize controls. */
+#diagnostics-panel.media-preview-expanded {
+  top: calc(var(--titlebar-height) + 8px);
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
+  width: auto;
+  height: auto;
+}
+
 .diagnostics-toolbar {
   display: flex;
   align-items: center;
@@ -1019,6 +1031,10 @@ body {
 #screen-video-open-selected,
 #screen-video-delete-selected,
 #screen-video-delete-all,
+#screen-media-preview-zoom-out,
+#screen-media-preview-zoom-reset,
+#screen-media-preview-zoom-in,
+#screen-media-preview-fit,
 #terminal-log-search-next,
 #diagnostics-filter-apply,
 #diagnostics-pause,
@@ -1037,14 +1053,39 @@ body {
   font: inherit;
 }
 
-#screen-screenshot-preview {
+#screen-media-preview {
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
   box-sizing: border-box;
-  object-fit: contain;
+  display: grid;
+  place-items: center;
+  overflow: auto;
   background: #0d1116;
+}
+
+#screen-media-preview > img,
+#screen-media-preview > video {
+  display: block;
+  max-width: none;
+  max-height: none;
+  transform: scale(var(--screen-media-preview-zoom, 1));
+  transform-origin: center;
+}
+
+#screen-media-preview:not(.is-fit) > img,
+#screen-media-preview:not(.is-fit) > video {
+  place-self: start;
+  transform-origin: top left;
+}
+
+#screen-media-preview.is-fit > img,
+#screen-media-preview.is-fit > video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transform: none;
 }
 
 #plugin-catalog-updates-only.is-active {
@@ -1069,6 +1110,7 @@ body {
 #diagnostics-panel button:focus,
 #diagnostics-panel a:focus,
 #diagnostics-panel textarea:focus,
+#screen-media-preview:focus,
 #diagnostics-panel select:focus-visible,
 #diagnostics-panel input:focus-visible,
 #diagnostics-panel button:focus-visible,
