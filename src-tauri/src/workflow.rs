@@ -40,6 +40,9 @@ struct Options {
     review_report: Option<PathBuf>,
     review_status: Option<PathBuf>,
     feedback_file: Option<PathBuf>,
+    // Internal ref used by Guided after fetching a remote branch or pull
+    // request. Users provide a branch name, PR number, or PR URL instead.
+    source_ref: Option<String>,
 }
 
 impl Options {
@@ -309,13 +312,43 @@ fn project_root(project: Option<&Path>) -> Result<PathBuf, String> {
         None => env::current_dir()
             .map_err(|error| format!("could not read current directory: {error}"))?,
     };
-    PathBuf::from(command_text(
+    let resolved = PathBuf::from(command_text(
         "git",
         &["rev-parse", "--show-toplevel"],
         &candidate,
     )?)
     .canonicalize()
-    .map_err(|error| format!("could not resolve Git project root: {error}"))
+    .map_err(|error| format!("could not resolve Git project root: {error}"))?;
+    Ok(normalize_windows_path(&resolved))
+}
+
+/// `canonicalize` returns a `\\\\?\\` extended path on Windows. Git for
+/// Windows rejects its slash-normalized spelling (`//?/C:/...`) in
+/// `worktree add`, so use ordinary absolute paths for filesystem and Git work.
+fn normalize_windows_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        return PathBuf::from(remove_windows_extended_path_prefix(&path.to_string_lossy()));
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn remove_windows_extended_path_prefix(value: &str) -> String {
+    if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = value.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else if let Some(rest) = value.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else if let Some(rest) = value.strip_prefix("//?/") {
+        rest.to_string()
+    } else {
+        value.to_string()
+    }
 }
 
 fn command_text(command: &str, args: &[&str], cwd: &Path) -> Result<String, String> {
@@ -348,6 +381,20 @@ fn git_success(root: &Path, args: &[&str]) -> bool {
         .status()
         .map(|status| status.success())
         .unwrap_or(false)
+}
+
+fn cached_origin_branch(root: &Path, branch: &str) -> Option<String> {
+    let reference = format!("refs/remotes/origin/{branch}");
+    git_success(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{reference}^{{commit}}"),
+        ],
+    )
+    .then_some(reference)
 }
 
 fn read_state(root: &Path) -> Result<WorkflowState, String> {
@@ -605,7 +652,14 @@ fn require_branch(options: &Options) -> Result<String, String> {
         .branch
         .as_ref()
         .ok_or_else(|| "--branch is required for this command.".to_string())?;
-    let valid = !branch.is_empty()
+    if !valid_branch_name(branch) {
+        return Err(format!("Unsafe Git branch name: {branch}"));
+    }
+    Ok(branch.clone())
+}
+
+fn valid_branch_name(branch: &str) -> bool {
+    !branch.is_empty()
         && branch
             .chars()
             .next()
@@ -613,11 +667,7 @@ fn require_branch(options: &Options) -> Result<String, String> {
         && branch.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '/' | '-')
         })
-        && !branch.contains("..");
-    if !valid {
-        return Err(format!("Unsafe Git branch name: {branch}"));
-    }
-    Ok(branch.clone())
+        && !branch.contains("..")
 }
 
 fn workflow_key(branch: &str) -> String {
@@ -648,16 +698,25 @@ fn workflow_paths(root: &Path, branch: &str) -> Workflow {
         branch: branch.to_string(),
         base: String::new(),
         key,
-        worktree_root: worktree_root.to_string_lossy().to_string(),
-        develop: worktree_root.join("develop").to_string_lossy().to_string(),
-        review: worktree_root.join("review").to_string_lossy().to_string(),
+        worktree_root: normalized_path_string(&worktree_root),
+        develop: normalized_path_string(&worktree_root.join("develop")),
+        review: normalized_path_string(&worktree_root.join("review")),
         created_at: now_id(),
     }
 }
 
+fn normalized_path_string(path: &Path) -> String {
+    normalize_windows_path(path).to_string_lossy().to_string()
+}
+
 fn workflow_from_state(root: &Path, branch: &str) -> Result<Workflow, String> {
     let state = read_state(root)?;
-    state.workflows.get(&workflow_key(branch)).cloned().ok_or_else(|| format!("No saved workflow for branch {branch}. Run start first, or use sync-review to create it automatically."))
+    let mut workflow = state.workflows.get(&workflow_key(branch)).cloned().ok_or_else(|| format!("No saved workflow for branch {branch}. Run start first, or use sync-review to create it automatically."))?;
+    // Keep state written by an older Windows build usable after the path fix.
+    workflow.worktree_root = normalized_path_string(Path::new(&workflow.worktree_root));
+    workflow.develop = normalized_path_string(Path::new(&workflow.develop));
+    workflow.review = normalized_path_string(Path::new(&workflow.review));
+    Ok(workflow)
 }
 
 fn run_git(root: &Path, args: &[&str], dry_run: bool) -> Result<(), String> {
@@ -777,6 +836,34 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
     let root_path = PathBuf::from(&workflow.worktree_root);
     let develop = PathBuf::from(&workflow.develop);
     let review = PathBuf::from(&workflow.review);
+    let local_branch_exists = git_success(
+        root,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    );
+    let source_ref = options
+        .source_ref
+        .clone()
+        .or_else(|| cached_origin_branch(root, &branch));
+    if let Some(reference) = source_ref.as_deref() {
+        if !git_success(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{reference}^{{commit}}"),
+            ],
+        ) {
+            return Err(format!(
+                "Downloaded review ref does not resolve to a commit: {reference}"
+            ));
+        }
+    }
     if !root_path.starts_with(root.parent().unwrap_or(root)) {
         return Err("Internal workflow path escaped the project parent.".to_string());
     }
@@ -788,23 +875,18 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
         }
     }
     if !develop.exists() {
-        if git_success(
-            root,
-            &[
-                "show-ref",
-                "--verify",
-                "--quiet",
-                &format!("refs/heads/{branch}"),
-            ],
-        ) {
+        let develop_path = normalized_path_string(&develop);
+        if local_branch_exists {
             run_git(
                 root,
-                &[
-                    "worktree",
-                    "add",
-                    develop.to_string_lossy().as_ref(),
-                    &branch,
-                ],
+                &["worktree", "add", &develop_path, &branch],
+                options.dry_run,
+            )?;
+        } else if let Some(reference) = source_ref.as_deref() {
+            println!("creating {branch} from downloaded remote revision {reference}");
+            run_git(
+                root,
+                &["worktree", "add", "-b", &branch, &develop_path, reference],
                 options.dry_run,
             )?;
         } else {
@@ -815,7 +897,7 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
                     "add",
                     "-b",
                     &branch,
-                    develop.to_string_lossy().as_ref(),
+                    &develop_path,
                     &options.base,
                 ],
                 options.dry_run,
@@ -836,15 +918,10 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
         }
     }
     if !review.exists() {
+        let review_path = normalized_path_string(&review);
         run_git(
             root,
-            &[
-                "worktree",
-                "add",
-                "--detach",
-                review.to_string_lossy().as_ref(),
-                &options.base,
-            ],
+            &["worktree", "add", "--detach", &review_path, &options.base],
             options.dry_run,
         )?;
     } else if !options.dry_run {
@@ -1942,6 +2019,137 @@ fn default_branch() -> String {
     format!("wip/codex-{}", now_id())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RemoteReviewTarget {
+    Branch { branch: String },
+    PullRequest { number: u64 },
+}
+
+impl RemoteReviewTarget {
+    fn workflow_branch(&self) -> String {
+        match self {
+            Self::Branch { branch } => branch.clone(),
+            Self::PullRequest { number } => format!("review/pr-{number}"),
+        }
+    }
+
+    fn fetch_spec(&self) -> String {
+        match self {
+            Self::Branch { branch } => {
+                format!("refs/heads/{branch}:refs/remotes/origin/{branch}")
+            }
+            Self::PullRequest { number } => {
+                format!("+refs/pull/{number}/head:refs/remotes/origin/fpasoterm-review/pr-{number}")
+            }
+        }
+    }
+
+    fn source_ref(&self) -> String {
+        match self {
+            Self::Branch { branch } => format!("refs/remotes/origin/{branch}"),
+            Self::PullRequest { number } => {
+                format!("refs/remotes/origin/fpasoterm-review/pr-{number}")
+            }
+        }
+    }
+}
+
+fn remote_review_target(value: &str) -> Result<RemoteReviewTarget, String> {
+    let value = value.trim();
+    if let Ok(number) = value.parse::<u64>() {
+        if number > 0 {
+            return Ok(RemoteReviewTarget::PullRequest { number });
+        }
+    }
+    if value.contains("github.com/") {
+        let mut parts = value.split(['/', '?', '#']);
+        while let Some(part) = parts.next() {
+            if part == "pull" {
+                if let Some(number) = parts.next().and_then(|number| number.parse::<u64>().ok()) {
+                    if number > 0 {
+                        return Ok(RemoteReviewTarget::PullRequest { number });
+                    }
+                }
+                break;
+            }
+        }
+        return Err("GitHub PR URL must contain /pull/<number>.".to_string());
+    }
+    if valid_branch_name(value) {
+        Ok(RemoteReviewTarget::Branch {
+            branch: value.to_string(),
+        })
+    } else {
+        Err("Enter a branch name, a positive PR number, or a GitHub PR URL.".to_string())
+    }
+}
+
+fn fetch_remote_review_target(
+    root: &Path,
+    target: &RemoteReviewTarget,
+    dry_run: bool,
+) -> Result<String, String> {
+    command_text("git", &["remote", "get-url", "origin"], root).map_err(|_| {
+        "This project has no Git remote named origin. Add the GitHub repository as origin before using remote review."
+            .to_string()
+    })?;
+    let fetch_spec = target.fetch_spec();
+    run_git(
+        root,
+        &["fetch", "--no-tags", "origin", &fetch_spec],
+        dry_run,
+    )?;
+    Ok(target.source_ref())
+}
+
+/// Downloads a review target, isolates it in worktrees, and launches Codex in
+/// review-only mode. This is deliberately a Guided-only path: it makes the
+/// safe source/ref mapping without asking a new user to understand Git refs.
+fn review_remote_target(root: &Path, target_input: &str, options: &Options) -> Result<(), String> {
+    let target = remote_review_target(target_input)?;
+    let source_ref = fetch_remote_review_target(root, &target, options.dry_run)?;
+    let branch = target.workflow_branch();
+    let mut setup = options.clone();
+    setup.branch = Some(branch.clone());
+    setup.source_ref = Some(source_ref.clone());
+    setup.launch = false;
+    setup.tile = false;
+    start(root, &setup)?;
+    if options.dry_run {
+        println!("would start a read-only review for {branch}");
+        return Ok(());
+    }
+    fast_forward_downloaded_review(root, &branch, &source_ref)?;
+    let mut review = options.clone();
+    review.branch = Some(branch);
+    review.source_ref = None;
+    sync_review(root, &review)
+}
+
+/// Re-running Guided remote review must review the newly fetched commit, not a
+/// stale local review branch. Only fast-forwards are allowed and the generated
+/// Develop worktree must be clean, so this cannot silently overwrite work.
+fn fast_forward_downloaded_review(
+    root: &Path,
+    branch: &str,
+    source_ref: &str,
+) -> Result<(), String> {
+    let workflow = workflow_from_state(root, branch)?;
+    let develop = PathBuf::from(&workflow.develop);
+    verify_worktree(&develop, root, "Develop worktree")?;
+    let actual = command_text("git", &["symbolic-ref", "--short", "-q", "HEAD"], &develop)?;
+    if actual != branch {
+        return Err(format!(
+            "Develop worktree is on {}, expected {branch} before updating the downloaded review target.",
+            if actual.is_empty() { "a detached HEAD" } else { &actual }
+        ));
+    }
+    if !command_text("git", &["status", "--porcelain"], &develop)?.is_empty() {
+        return Err("Develop worktree has uncommitted changes. Commit or stash them before refreshing the downloaded review target.".to_string());
+    }
+    run_git(&develop, &["merge", "--ff-only", source_ref], false)
+}
+
 fn saved_workflows(root: &Path) -> Result<Vec<Workflow>, String> {
     let mut workflows = read_state(root)?
         .workflows
@@ -2011,8 +2219,8 @@ fn prompt_saved_workflow_branch(root: &Path, action: &str, locale: &str) -> Resu
 fn guided_menu(locale: &str) -> &str {
     text(
         locale,
-        "1) Set up a project\n2) Start a development task\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n0) Exit",
-        "1) プロジェクトを設定\n2) 開発を開始\n3) commit 済みの変更を review\n4) 前回の Codex を再開\n5) 中断した Review を再開\n6) 保存済み Review feedback を実行・再試行\n7) 状態を表示\n8) 表示言語\n0) 終了",
+        "1) Set up a project\n2) Start a development task\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n9) Download a GitHub branch or PR and review it\n0) Exit",
+        "1) プロジェクトを設定\n2) 開発を開始\n3) commit 済みの変更を review\n4) 前回の Codex を再開\n5) 中断した Review を再開\n6) 保存済み Review feedback を実行・再試行\n7) 状態を表示\n8) 表示言語\n9) GitHub の branch / PR を取得して review\n0) 終了",
     )
 }
 
@@ -2080,14 +2288,14 @@ fn guided(options: Options) -> Result<(), String> {
         }
         if !matches!(
             choice.as_str(),
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8"
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
         ) {
             println!(
                 "{}",
                 text(
                     &locale,
-                    "Please enter 0 through 8.",
-                    "0 から 8 を入力してください。",
+                    "Please enter 0 through 9.",
+                    "0 から 9 を入力してください。",
                 )
             );
             continue;
@@ -2201,6 +2409,38 @@ fn guided(options: Options) -> Result<(), String> {
                 .starts_with('y')
                 {
                     sync_review(&root, &action)?;
+                }
+            }
+            "9" => {
+                let target = prompt(text(
+                    &locale,
+                    "GitHub branch, PR number, or PR URL: ",
+                    "GitHub の branch 名、PR 番号、または PR URL: ",
+                ))?;
+                let description = match remote_review_target(&target) {
+                    Ok(RemoteReviewTarget::Branch { branch }) => {
+                        format!("branch {branch}")
+                    }
+                    Ok(RemoteReviewTarget::PullRequest { number }) => format!("PR #{number}"),
+                    Err(error) => {
+                        println!("{error}");
+                        project = root;
+                        continue;
+                    }
+                };
+                if prompt(text(
+                    &locale,
+                    &format!(
+                        "Download {description}, create isolated worktrees, and start a read-only Codex review? [y/N]: "
+                    ),
+                    &format!(
+                        "{description} を取得し、隔離した worktree を作成して、読み取り専用の Codex review を開始しますか? [y/N]: "
+                    ),
+                ))?
+                .to_ascii_lowercase()
+                .starts_with('y')
+                {
+                    review_remote_target(&root, &target, &options)?;
                 }
             }
             "4" => {
@@ -2351,10 +2591,46 @@ sandbox_mode = "danger-full-access"
     fn guided_menu_and_prompts_use_japanese() {
         assert!(guided_menu("ja").contains("1) プロジェクトを設定"));
         assert!(guided_menu("ja").contains("8) 表示言語"));
+        assert!(guided_menu("ja").contains("9) GitHub の branch / PR を取得して review"));
         assert!(guided_menu("ja").contains("0) 終了"));
         assert_eq!(
             text("ja", "Choose a number: ", "番号を選択: "),
             "番号を選択: "
+        );
+    }
+
+    #[test]
+    fn remote_review_accepts_a_branch_pr_number_or_pr_url() {
+        assert_eq!(
+            remote_review_target("fix/v1.8.2-native-workflow"),
+            Ok(RemoteReviewTarget::Branch {
+                branch: "fix/v1.8.2-native-workflow".to_string(),
+            })
+        );
+        assert_eq!(
+            remote_review_target("98"),
+            Ok(RemoteReviewTarget::PullRequest { number: 98 })
+        );
+        assert_eq!(
+            remote_review_target("https://github.com/oyoguhito/fpasoterm/pull/98/files"),
+            Ok(RemoteReviewTarget::PullRequest { number: 98 })
+        );
+        assert!(remote_review_target("../unsafe").is_err());
+    }
+
+    #[test]
+    fn windows_extended_paths_are_reduced_before_git_receives_them() {
+        assert_eq!(
+            remove_windows_extended_path_prefix(r"\\?\C:\repo\worktree"),
+            r"C:\repo\worktree"
+        );
+        assert_eq!(
+            remove_windows_extended_path_prefix(r"\\?\UNC\server\share\repo"),
+            r"\\server\share\repo"
+        );
+        assert_eq!(
+            remove_windows_extended_path_prefix("//?/C:/repo/worktree"),
+            "C:/repo/worktree"
         );
     }
 }
