@@ -1481,6 +1481,7 @@ fn codex_arguments(
     arguments
 }
 
+#[cfg(not(windows))]
 fn stream_to_file<R: Read + Send + 'static>(
     mut reader: R,
     mut file: File,
@@ -1502,6 +1503,75 @@ fn stream_to_file<R: Read + Send + 'static>(
         }
         Ok(())
     })
+}
+
+#[cfg(windows)]
+fn stream_to_file<R: Read + Send + 'static>(
+    mut reader: R,
+    mut file: File,
+    _stderr: bool,
+) -> thread::JoinHandle<io::Result<()>> {
+    thread::spawn(move || {
+        let mut buffer = [0_u8; 8192];
+        let mut pending_console_bytes = Vec::new();
+        loop {
+            let count = reader.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            // Preserve the exact Codex transcript, including any non-UTF-8
+            // diagnostic bytes. Only the live Windows console rendering needs
+            // to be valid Unicode.
+            file.write_all(&buffer[..count])?;
+            pending_console_bytes.extend_from_slice(&buffer[..count]);
+            for text in take_complete_utf8(&mut pending_console_bytes, false) {
+                super::print_cli_text(&text);
+            }
+        }
+        for text in take_complete_utf8(&mut pending_console_bytes, true) {
+            super::print_cli_text(&text);
+        }
+        Ok(())
+    })
+}
+
+/// Takes complete UTF-8 text from a byte stream and retains an incomplete
+/// trailing character for the next read. Windows console output rejects a
+/// partial UTF-8 sequence; Codex pipes may split Japanese text anywhere.
+fn take_complete_utf8(pending: &mut Vec<u8>, final_chunk: bool) -> Vec<String> {
+    let mut completed = Vec::new();
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(text) => {
+                if !text.is_empty() {
+                    completed.push(text.to_string());
+                }
+                pending.clear();
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                if valid > 0 {
+                    completed.push(
+                        String::from_utf8(pending.drain(..valid).collect())
+                            .expect("valid UTF-8 prefix"),
+                    );
+                    continue;
+                }
+                if let Some(invalid) = error.error_len() {
+                    completed.push(String::from_utf8_lossy(&pending[..invalid]).into_owned());
+                    pending.drain(..invalid);
+                    continue;
+                }
+                if final_chunk && !pending.is_empty() {
+                    completed.push(String::from_utf8_lossy(pending).into_owned());
+                    pending.clear();
+                }
+                break;
+            }
+        }
+    }
+    completed
 }
 
 fn run_codex_to_log(
@@ -2648,5 +2718,16 @@ sandbox_mode = "danger-full-access"
             remove_windows_extended_path_prefix("//?/C:/repo/worktree"),
             "C:/repo/worktree"
         );
+    }
+
+    #[test]
+    fn console_stream_buffers_split_utf8_characters() {
+        let text = "日本語\n";
+        let mut pending = text.as_bytes()[..4].to_vec();
+        assert_eq!(take_complete_utf8(&mut pending, false), vec!["日"]);
+        assert_eq!(pending, text.as_bytes()[3..4]);
+        pending.extend_from_slice(&text.as_bytes()[4..]);
+        assert_eq!(take_complete_utf8(&mut pending, false), vec!["本語\n"]);
+        assert!(pending.is_empty());
     }
 }
