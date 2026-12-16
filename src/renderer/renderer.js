@@ -3,6 +3,7 @@ const imePreeditElement = document.getElementById('ime-preedit');
 const diagnosticsPanel = document.getElementById('diagnostics-panel');
 const diagnosticsTitleElement = document.getElementById('diagnostics-title');
 const diagnosticsElement = document.getElementById('diagnostics');
+const screenScreenshotPreviewElement = document.getElementById('screen-screenshot-preview');
 const fontGlyphPreviewElement = document.getElementById('font-glyph-preview');
 const terminalCapabilityPreviewElement = document.getElementById('terminal-capability-preview');
 const diagnosticsPathElement = document.getElementById('diagnostics-path');
@@ -831,6 +832,7 @@ function installTauriApiAdapter() {
       request: { dataBase64 },
     }),
     listScreenScreenshots: () => invoke('screen_screenshot_list'),
+    previewScreenScreenshot: (path) => invoke('screen_screenshot_preview', { request: { path: path || null } }),
     showScreenScreenshot: (path) => invoke('screen_screenshot_show', { request: { path: path || null } }),
     deleteScreenScreenshot: (path) => invoke('screen_screenshot_delete', { request: { path: path || null } }),
     clearScreenScreenshots: () => invoke('screen_screenshot_clear'),
@@ -1582,9 +1584,17 @@ function closeDiagnosticsPanel() {
   focusTerminalInput();
 }
 
+function hideScreenScreenshotPreview() {
+  if (screenScreenshotPreviewElement) {
+    screenScreenshotPreviewElement.hidden = true;
+    screenScreenshotPreviewElement.removeAttribute('src');
+  }
+}
+
 // Restores the shared panel's regular text body after another diagnostics view.
 function showDiagnosticsTextArea() {
   diagnosticsElement.hidden = false;
+  hideScreenScreenshotPreview();
   setDiagnosticsFilterVisible(false);
   setDiagnosticsLiveControlsVisible(false);
   setDiagnosticsCopyVisible(false);
@@ -4792,6 +4802,7 @@ function diagnosticsPanelFocusItems() {
     screenScreenshotOpenSelectedButton,
     screenScreenshotDeleteSelectedButton,
     screenScreenshotDeleteAllButton,
+    screenScreenshotPreviewElement,
     screenVideoOpenSelectedButton,
     screenVideoDeleteSelectedButton,
     screenVideoDeleteAllButton,
@@ -7075,6 +7086,7 @@ function showFontGlyphTest() {
   setWindowMenuOpen(false);
   diagnosticsTitleElement.textContent = 'Font / Glyph Diagnostics';
   diagnosticsElement.hidden = true;
+  hideScreenScreenshotPreview();
   fontGlyphPreviewElement.hidden = false;
   if (terminalCapabilityPreviewElement) {
     terminalCapabilityPreviewElement.hidden = true;
@@ -7116,6 +7128,7 @@ async function showTerminalCapabilityTest() {
   setWindowMenuOpen(false);
   diagnosticsTitleElement.textContent = 'Terminal Capability Diagnostics';
   diagnosticsElement.hidden = true;
+  hideScreenScreenshotPreview();
   fontGlyphPreviewElement.hidden = true;
   terminalCapabilityPreviewElement.hidden = false;
   terminalCapabilityPreviewElement.textContent = [
@@ -7367,8 +7380,8 @@ async function refreshScreenScreenshotList(selectedPath = '') {
   return items;
 }
 
-// Reuses the Video Show panel pattern, while keeping PNG images separate from
-// recordings so each Delete All action has an unambiguous, safe scope.
+// Keeps PNG images inside fpasoterm rather than opening a file:// URL in an
+// external browser. ChromeOS cannot always reopen Crostini/FUSE paths there.
 function renderScreenScreenshotViewer() {
   diagnosticsPanelMode = 'screen-screenshot';
   setTerminalLogPickerVisible(false);
@@ -7380,7 +7393,7 @@ function renderScreenScreenshotViewer() {
   const path = screenScreenshotSelectElement?.value || '';
   const hasScreenshots = (screenScreenshotSelectElement?.options?.length || 0) > 0;
   diagnosticsElement.value = path
-    ? `Select a saved PNG screenshot and choose Open Selected.\n\npath: ${path}`
+    ? `Select a saved PNG screenshot and choose Preview Selected.\n\npath: ${path}`
     : 'No screenshots were found. Choose Log → Screenshot to save the visible terminal or plugin canvas.';
   diagnosticsElement.scrollTop = 0;
   diagnosticsPathElement.textContent = path;
@@ -7407,14 +7420,22 @@ async function openSelectedScreenScreenshot() {
   if (!path) {
     throw new Error('no screenshot was selected');
   }
-  if (!window.fpasoterm?.showScreenScreenshot) {
-    throw new Error('native screenshot show support is unavailable');
+  if (!window.fpasoterm?.previewScreenScreenshot) {
+    throw new Error('native screenshot preview support is unavailable');
   }
-  const status = await window.fpasoterm.showScreenScreenshot(path);
-  diagnosticsElement.value = `${status.message}\npath: ${status.path}\nbytes: ${status.bytesWritten}`;
-  diagnosticsPathElement.textContent = status.path;
-  showDiagnostic(`screen screenshot opened path=${status.path} bytes=${status.bytesWritten}`);
-  return status;
+  const preview = await window.fpasoterm.previewScreenScreenshot(path);
+  if (!screenScreenshotPreviewElement) {
+    throw new Error('screenshot preview element is unavailable');
+  }
+  diagnosticsElement.hidden = true;
+  screenScreenshotPreviewElement.src = `data:image/png;base64,${preview.dataBase64}`;
+  screenScreenshotPreviewElement.hidden = false;
+  if (diagnosticsTitleElement) {
+    diagnosticsTitleElement.textContent = 'Screenshot Preview';
+  }
+  diagnosticsPathElement.textContent = preview.path;
+  showDiagnostic(`screen screenshot previewed path=${preview.path} bytes=${preview.bytesWritten}`);
+  return preview;
 }
 
 async function deleteSelectedScreenScreenshot() {
@@ -7440,7 +7461,7 @@ async function deleteSelectedScreenScreenshot() {
   renderScreenScreenshotViewer();
   const remainingPath = screenScreenshotSelectElement?.value || '';
   diagnosticsElement.value = remainingPath
-    ? `${status.message}\npath: ${status.path}\n\nSelect another screenshot and choose Open Selected or Delete Selected.`
+    ? `${status.message}\npath: ${status.path}\n\nSelect another screenshot and choose Preview Selected or Delete Selected.`
     : `${status.message}\npath: ${status.path}\n\nNo saved screenshots remain.`;
   diagnosticsPathElement.textContent = remainingPath;
   showDiagnostic(`screen screenshot deleted path=${status.path}`);

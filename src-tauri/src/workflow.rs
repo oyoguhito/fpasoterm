@@ -1455,7 +1455,10 @@ fn codex_arguments(
     match action {
         "review" => {
             if locale == "ja" {
-                arguments.extend(["--config".to_string(), "developer_instructions = \"Write the review summary, every finding, and the final recommendation in Japanese. Keep code identifiers and exact source text unchanged.\"".to_string()]);
+                // A TOML literal string has no embedded double quotes. That
+                // survives the `cmd.exe /c` invocation used for codex.cmd on
+                // Windows, unlike the prior escaped basic string.
+                arguments.extend(["--config".to_string(), "developer_instructions = 'Write the review summary, every finding, and the final recommendation in Japanese. Keep code identifiers and exact source text unchanged.'".to_string()]);
             }
             arguments.extend([
                 "exec".to_string(),
@@ -1700,7 +1703,7 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
     let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
     write_json(&artifacts.status, &status, false)?;
     if exit_code != 0 {
-        return Err(format!("Codex review did not complete successfully; the transcript was kept at {}. Run fpasoterm workflow resume-review --project {} --branch {} after access returns.", artifacts.report.display(), shell_quote(&root.to_string_lossy()), shell_quote(&workflow.branch)));
+        return Err(format!("Codex review exited with code {exit_code}; the transcript was kept at {}. Run fpasoterm workflow resume-review --project {} --branch {} after access returns.", artifacts.report.display(), shell_quote(&root.to_string_lossy()), shell_quote(&workflow.branch)));
     }
     println!(
         "Review completed. Transcript: {}\nYou can close this Review window.",
@@ -2729,5 +2732,17 @@ sandbox_mode = "danger-full-access"
         pending.extend_from_slice(&text.as_bytes()[4..]);
         assert_eq!(take_complete_utf8(&mut pending, false), vec!["本語\n"]);
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn japanese_review_instruction_is_safe_for_windows_cmd() {
+        let arguments = codex_arguments(Path::new("C:/review"), "review", Some("main"), "ja", None);
+        let config = arguments
+            .iter()
+            .position(|argument| argument == "--config")
+            .and_then(|index| arguments.get(index + 1))
+            .expect("Japanese review config");
+        assert!(config.contains("developer_instructions = '"));
+        assert!(!config.contains('"'));
     }
 }

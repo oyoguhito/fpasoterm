@@ -139,7 +139,7 @@
           <button id="plugin-catalog-updates-only" type="button" hidden aria-pressed="false" aria-label="Show only plugins with updates available">Updates only</button>
           <span id="plugin-catalog-search-status" hidden aria-live="polite"></span>
           <button id="terminal-log-show-selected" type="button" hidden>Show Selected</button>
-          <button id="screen-screenshot-open-selected" type="button" hidden>Open Selected</button>
+          <button id="screen-screenshot-open-selected" type="button" hidden>Preview Selected</button>
           <button id="screen-screenshot-delete-selected" type="button" hidden>Delete Selected</button>
           <button id="screen-screenshot-delete-all" type="button" hidden>Delete All</button>
           <button id="screen-video-open-selected" type="button" hidden>Open Selected</button>
@@ -159,6 +159,7 @@
         </div>
       </div>
       <textarea id="diagnostics" readonly aria-label="Diagnostics"></textarea>
+      <img id="screen-screenshot-preview" hidden tabindex="0" alt="Selected fpasoterm screenshot preview">
       <pre id="font-glyph-preview" hidden tabindex="0" aria-label="Font and glyph diagnostics"></pre>
       <pre id="terminal-capability-preview" hidden tabindex="0" aria-label="Terminal capability diagnostics"></pre>
       <div id="diagnostics-path"></div>

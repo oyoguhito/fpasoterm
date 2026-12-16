@@ -1341,6 +1341,16 @@ struct ScreenScreenshotItem {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+// A trusted in-window PNG preview. Keeping the bytes in the Tauri response
+// avoids delegating a Crostini/FUSE file URL to an external Chrome browser.
+struct ScreenScreenshotPreview {
+    path: String,
+    bytes_written: u64,
+    data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 // Result of a screenshot save, open, or delete operation.
 struct ScreenScreenshotStatus {
     path: String,
@@ -1881,6 +1891,7 @@ fn main() {
             screen_screenshot_save,
             screen_screenshot_list,
             screen_screenshot_show,
+            screen_screenshot_preview,
             screen_screenshot_delete,
             screen_screenshot_clear,
             runtime_platform,
@@ -10738,6 +10749,42 @@ fn latest_screen_screenshot_path() -> Result<Option<PathBuf>, String> {
         .map(|item| PathBuf::from(item.path)))
 }
 
+fn resolved_screen_screenshot_path(
+    state: &State<AppState>,
+    request: Option<TerminalLogPathRequest>,
+) -> Result<PathBuf, String> {
+    let requested_path = selected_screen_screenshot_path(request.and_then(|value| value.path))?;
+    let tracked_path = state
+        .last_screen_screenshot_path
+        .lock()
+        .ok()
+        .and_then(|path| path.clone())
+        .map(PathBuf::from)
+        .filter(|path| path.is_file());
+    requested_path
+        .or(tracked_path)
+        .or(latest_screen_screenshot_path()?)
+        .ok_or_else(|| "no saved screenshot was found".to_string())
+}
+
+fn read_screen_screenshot_preview(path: &Path) -> Result<Vec<u8>, String> {
+    let bytes_written = fs::metadata(path).map_err(|error| error.to_string())?.len();
+    if bytes_written > SCREENSHOT_MAX_BYTES as u64 {
+        return Err(format!(
+            "screenshot PNG exceeds the {} byte limit",
+            SCREENSHOT_MAX_BYTES
+        ));
+    }
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    if bytes.len() > SCREENSHOT_MAX_BYTES
+        || !bytes.starts_with(&PNG_SIGNATURE)
+        || bytes.get(12..16) != Some(b"IHDR")
+    {
+        return Err("saved screenshot is not a valid PNG image".to_string());
+    }
+    Ok(bytes)
+}
+
 // Canonicalization makes the renderer-selected Show/Delete path safe even if
 // developer tools or a plugin attempt to pass a path outside logging.directory.
 fn selected_screen_screenshot_path(
@@ -10832,21 +10879,7 @@ fn screen_screenshot_show(
     state: State<AppState>,
     request: Option<TerminalLogPathRequest>,
 ) -> Result<ScreenScreenshotStatus, String> {
-    let requested_path = selected_screen_screenshot_path(request.and_then(|value| value.path))?;
-    let tracked_path = state
-        .last_screen_screenshot_path
-        .lock()
-        .ok()
-        .and_then(|path| path.clone())
-        .map(PathBuf::from)
-        .filter(|path| path.is_file());
-    let path = match requested_path
-        .or(tracked_path)
-        .or(latest_screen_screenshot_path()?)
-    {
-        Some(path) => path,
-        None => return Err("no saved screenshot was found".to_string()),
-    };
+    let path = resolved_screen_screenshot_path(&state, request)?;
     let bytes_written = fs::metadata(&path)
         .map_err(|error| error.to_string())?
         .len();
@@ -10859,6 +10892,24 @@ fn screen_screenshot_show(
         path,
         bytes_written,
         message: "opened screenshot in the default application".to_string(),
+    })
+}
+
+#[tauri::command]
+fn screen_screenshot_preview(
+    state: State<AppState>,
+    request: Option<TerminalLogPathRequest>,
+) -> Result<ScreenScreenshotPreview, String> {
+    let path = resolved_screen_screenshot_path(&state, request)?;
+    let bytes = read_screen_screenshot_preview(&path)?;
+    let path = path.display().to_string();
+    if let Ok(mut last_path) = state.last_screen_screenshot_path.lock() {
+        *last_path = Some(path.clone());
+    }
+    Ok(ScreenScreenshotPreview {
+        path,
+        bytes_written: bytes.len() as u64,
+        data_base64: BASE64_STANDARD.encode(bytes),
     })
 }
 
@@ -14231,6 +14282,19 @@ maxSourceBytes = 8388608
         assert_eq!(decode_screen_screenshot_png(&encoded), Ok(png));
         assert!(decode_screen_screenshot_png("not-base64").is_err());
         assert!(decode_screen_screenshot_png(&BASE64_STANDARD.encode(b"not a png")).is_err());
+
+        let preview_path = std::env::temp_dir().join(format!(
+            "fpasoterm-screenshot-preview-{}-{}.png",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::write(
+            &preview_path,
+            BASE64_STANDARD.decode(encoded).expect("PNG bytes"),
+        )
+        .expect("write preview PNG");
+        assert!(read_screen_screenshot_preview(&preview_path).is_ok());
+        let _ = fs::remove_file(preview_path);
     }
 
     #[test]
