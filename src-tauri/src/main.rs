@@ -7666,9 +7666,11 @@ fn print_cli_text_windows(text: &str) {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileA, WriteFile, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileA, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
-    use windows_sys::Win32::System::Console::{AttachConsole, FreeConsole, ATTACH_PARENT_PROCESS};
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, FreeConsole, WriteConsoleW, ATTACH_PARENT_PROCESS,
+    };
 
     const GENERIC_WRITE: u32 = 0x4000_0000;
 
@@ -7684,14 +7686,22 @@ fn print_cli_text_windows(text: &str) {
             null_mut(),
         );
         if handle != INVALID_HANDLE_VALUE {
+            // CONOUT$ is a console handle, not a UTF-8 byte stream. Writing
+            // UTF-8 bytes with WriteFile makes Windows interpret them using
+            // the active code page (usually CP932 on Japanese systems), while
+            // Rust's ordinary println! path uses UTF-16. Keep CLI errors on
+            // that same Unicode path so their Japanese text cannot mojibake.
+            let wide: Vec<u16> = text.encode_utf16().collect();
             let mut written = 0;
-            let _ = WriteFile(
-                handle,
-                text.as_ptr().cast(),
-                text.len() as u32,
-                &mut written,
-                null_mut(),
-            );
+            if !wide.is_empty() {
+                let _ = WriteConsoleW(
+                    handle,
+                    wide.as_ptr().cast(),
+                    wide.len() as u32,
+                    &mut written,
+                    null_mut(),
+                );
+            }
             CloseHandle(handle);
             if attached_parent_console {
                 FreeConsole();
