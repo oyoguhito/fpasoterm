@@ -37,6 +37,7 @@ const screenMediaPreviewZoomOutButton = document.getElementById('screen-media-pr
 const screenMediaPreviewZoomResetButton = document.getElementById('screen-media-preview-zoom-reset');
 const screenMediaPreviewZoomInButton = document.getElementById('screen-media-preview-zoom-in');
 const screenMediaPreviewFitButton = document.getElementById('screen-media-preview-fit');
+const screenMediaPreviewCloseButton = document.getElementById('screen-media-preview-close');
 const terminalLogDeleteSelectedButton = document.getElementById('terminal-log-delete-selected');
 const terminalLogDeleteAllButton = document.getElementById('terminal-log-delete-all');
 const checkForUpdatesButton = document.getElementById('check-for-updates');
@@ -1601,6 +1602,7 @@ function setScreenMediaPreviewControlsVisible(visible) {
     screenMediaPreviewZoomResetButton,
     screenMediaPreviewZoomInButton,
     screenMediaPreviewFitButton,
+    screenMediaPreviewCloseButton,
   ]) {
     if (element) element.hidden = !visible;
   }
@@ -1655,6 +1657,25 @@ function hideScreenMediaPreview() {
   setScreenMediaPreviewControlsVisible(false);
   screenMediaPreviewFit = true;
   screenMediaPreviewZoom = 1;
+}
+
+// Returns from an expanded preview to the selector that opened it. This keeps
+// the saved path and the selected item available without making the user open
+// Screenshot Show or Video Show from the menu again.
+function returnScreenMediaPreviewToList() {
+  if (!screenMediaPreviewElement || screenMediaPreviewElement.hidden) {
+    return false;
+  }
+  if (diagnosticsPanelMode === 'screen-screenshot') {
+    renderScreenScreenshotViewer();
+  } else if (diagnosticsPanelMode === 'screen-video') {
+    renderScreenVideoViewer();
+  } else {
+    hideScreenMediaPreview();
+    diagnosticsElement.hidden = false;
+    showDiagnosticsPanel();
+  }
+  return true;
 }
 
 // Displays a screenshot, GIF, WebM, or MP4 directly inside fpasoterm. The
@@ -4908,6 +4929,7 @@ function diagnosticsPanelFocusItems() {
     screenMediaPreviewZoomResetButton,
     screenMediaPreviewZoomInButton,
     screenMediaPreviewFitButton,
+    screenMediaPreviewCloseButton,
     screenMediaPreviewElement,
     terminalLogDeleteSelectedButton,
     terminalLogDeleteAllButton,
@@ -7997,6 +8019,10 @@ screenMediaPreviewFitButton?.addEventListener('click', () => {
   updateScreenMediaPreviewZoom();
 });
 
+screenMediaPreviewCloseButton?.addEventListener('click', () => {
+  returnScreenMediaPreviewToList();
+});
+
 screenVideoSelectElement?.addEventListener('change', () => {
   if (diagnosticsPanelMode === 'screen-video') {
     renderScreenVideoViewer();
@@ -8338,6 +8364,11 @@ diagnosticsPanel.addEventListener('keydown', (event) => {
       event.preventDefault();
       focusDiagnosticsPanelItem(event.shiftKey ? -1 : 1);
     }
+    return;
+  }
+
+  if (event.key === 'Escape' && returnScreenMediaPreviewToList()) {
+    event.preventDefault();
     return;
   }
 

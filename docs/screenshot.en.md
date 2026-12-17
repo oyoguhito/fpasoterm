@@ -8,8 +8,9 @@ inside fpasoterm. It is separate from text logging and video recording.
 3. Choose **Screenshot Show** to list saved images. Select an item and choose
    **Preview Selected** to view it inside fpasoterm. The preview expands to use
    the application window; use **−**, **100%**, **+**, or **Fit** to inspect
-   the image. **Delete Selected** and **Delete All** always ask for
-   confirmation.
+   the image. Choose **Back to List**, or press **Esc**, to return to the same
+   selected screenshot without reopening the menu. **Delete Selected** and
+   **Delete All** always ask for confirmation.
 
 The capture uses the visible terminal buffer, or the front reviewed RDP/noVNC
 plugin canvas when one is open. Terminal text is recreated with its ANSI,

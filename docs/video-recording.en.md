@@ -40,7 +40,9 @@ cursor-capture behavior.
    **Log Show** lists text logs. Select one and choose **Preview Selected** to
    play it inside fpasoterm. The preview expands to use the application window;
    use **−**, **100%**, **+**, or **Fit** to inspect the media. Choose
-   **Delete Selected** and confirm to permanently remove that recording, or
+   **Back to List**, or press **Esc**, to return to the same selected recording
+   without reopening the menu. Choose **Delete Selected** and confirm to
+   permanently remove that recording, or
    choose **Delete All** and confirm to remove every completed video recording.
 
 The completed file is a video-only WebM (preferred), MP4, or animated GIF named

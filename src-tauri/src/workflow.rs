@@ -5,6 +5,8 @@
 //! fpasoterm windows through `current_exe()` without depending on npm's .cmd
 //! launchers or on a separately installed Node runtime.
 
+#[cfg(any(windows, test))]
+use encoding_rs::SHIFT_JIS;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1548,79 +1550,56 @@ fn stream_to_file<R: Read + Send + 'static>(
     mut reader: R,
     file: Arc<Mutex<File>>,
     _stderr: bool,
-    console_lock: Arc<Mutex<()>>,
+    _console_lock: Arc<Mutex<()>>,
 ) -> thread::JoinHandle<io::Result<()>> {
     thread::spawn(move || {
         let mut buffer = [0_u8; 8192];
-        let mut pending_console_bytes = Vec::new();
         loop {
             let count = reader.read(&mut buffer)?;
             if count == 0 {
                 break;
             }
             // Preserve the exact Codex transcript, including any non-UTF-8
-            // diagnostic bytes. Only the live Windows console rendering needs
-            // to be valid Unicode.
+            // diagnostic bytes. It is decoded only when a compact final error
+            // needs to be presented to the Windows console.
             file.lock()
                 .map_err(|_| {
                     io::Error::new(io::ErrorKind::Other, "Codex transcript lock poisoned")
                 })?
                 .write_all(&buffer[..count])?;
-            pending_console_bytes.extend_from_slice(&buffer[..count]);
-            for text in take_complete_utf8(&mut pending_console_bytes, false) {
-                let _console = console_lock.lock().map_err(|_| {
-                    io::Error::new(io::ErrorKind::Other, "Codex console lock poisoned")
-                })?;
-                super::print_cli_text(&text);
-            }
-        }
-        for text in take_complete_utf8(&mut pending_console_bytes, true) {
-            let _console = console_lock
-                .lock()
-                .map_err(|_| io::Error::new(io::ErrorKind::Other, "Codex console lock poisoned"))?;
-            super::print_cli_text(&text);
         }
         Ok(())
     })
 }
 
-/// Takes complete UTF-8 text from a byte stream and retains an incomplete
-/// trailing character for the next read. Windows console output rejects a
-/// partial UTF-8 sequence; Codex pipes may split Japanese text anywhere.
-fn take_complete_utf8(pending: &mut Vec<u8>, final_chunk: bool) -> Vec<String> {
-    let mut completed = Vec::new();
-    loop {
-        match std::str::from_utf8(pending) {
-            Ok(text) => {
-                if !text.is_empty() {
-                    completed.push(text.to_string());
-                }
-                pending.clear();
-                break;
-            }
-            Err(error) => {
-                let valid = error.valid_up_to();
-                if valid > 0 {
-                    completed.push(
-                        String::from_utf8(pending.drain(..valid).collect())
-                            .expect("valid UTF-8 prefix"),
-                    );
-                    continue;
-                }
-                if let Some(invalid) = error.error_len() {
-                    completed.push(String::from_utf8_lossy(&pending[..invalid]).into_owned());
-                    pending.drain(..invalid);
-                    continue;
-                }
-                if final_chunk && !pending.is_empty() {
-                    completed.push(String::from_utf8_lossy(pending).into_owned());
-                    pending.clear();
-                }
-                break;
-            }
-        }
+// Codex normally emits UTF-8. Its Windows command wrapper and an underlying
+// tool can still emit the active Japanese console code page (CP932). Decode
+// each completed transcript line independently so an UTF-8 JSON event and a
+// CP932 error message can coexist in the same transcript.
+#[cfg(any(windows, test))]
+fn decode_windows_codex_line(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
     }
-    completed
+    let (text, _, had_errors) = SHIFT_JIS.decode(bytes);
+    if !had_errors {
+        return text.into_owned();
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn decode_codex_transcript(bytes: &[u8]) -> String {
+    #[cfg(windows)]
+    {
+        return bytes
+            .split_inclusive(|byte| *byte == b'\n')
+            .map(decode_windows_codex_line)
+            .collect();
+    }
+    #[cfg(not(windows))]
+    {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
 }
 
 fn run_codex_to_log(
@@ -1641,9 +1620,10 @@ fn run_codex_to_log(
         .open(log)
         .map_err(|error| format!("could not open {}: {error}", log.display()))?;
     let file = Arc::new(Mutex::new(file));
-    // stdout and stderr are drained concurrently. Serialize writes to the log
-    // and Windows console so UTF-8 sequences cannot be spliced together by
-    // the two reader threads.
+    // stdout and stderr are drained concurrently. Serialize writes to the
+    // transcript so chunks from the two streams cannot overwrite each other.
+    // On Windows raw output stays in that transcript; printing it while the
+    // command is running can corrupt CP932 diagnostics in the ConPTY host.
     let console_lock = Arc::new(Mutex::new(()));
     let mut command = codex_process(codex, arguments, cwd)?;
     let mut child = command
@@ -1680,8 +1660,7 @@ fn run_codex_to_log(
 // large transcript or terminal-control bytes back into the Review window.
 fn codex_failure_hint(log: &Path) -> Option<String> {
     let bytes = fs::read(log).ok()?;
-    let start = bytes.len().saturating_sub(16 * 1024);
-    let text = String::from_utf8_lossy(&bytes[start..]);
+    let text = decode_codex_transcript(&bytes);
     let candidate = text
         .lines()
         .rev()
@@ -1764,6 +1743,14 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
         },
         artifacts.report.display()
     );
+    super::print_cli_text(&format!(
+        "{}\n",
+        text(
+            &locale,
+            "Codex Review is running. Its conclusion or a readable error will appear here when it finishes.",
+            "Codex Review を実行中です。終了後に結果または読めるエラーをここへ表示します。",
+        )
+    ));
     let codex = options
         .codex
         .clone()
@@ -2824,14 +2811,11 @@ sandbox_mode = "danger-full-access"
     }
 
     #[test]
-    fn console_stream_buffers_split_utf8_characters() {
-        let text = "日本語\n";
-        let mut pending = text.as_bytes()[..4].to_vec();
-        assert_eq!(take_complete_utf8(&mut pending, false), vec!["日"]);
-        assert_eq!(pending, text.as_bytes()[3..4]);
-        pending.extend_from_slice(&text.as_bytes()[4..]);
-        assert_eq!(take_complete_utf8(&mut pending, false), vec!["本語\n"]);
-        assert!(pending.is_empty());
+    fn windows_codex_console_falls_back_to_shift_jis() {
+        let (encoded, _, had_errors) = SHIFT_JIS.encode("日本語のエラー");
+        assert!(!had_errors);
+        assert_eq!(decode_windows_codex_line(&encoded), "日本語のエラー");
+        assert_eq!(decode_windows_codex_line(b"UTF-8 error"), "UTF-8 error");
     }
 
     #[test]

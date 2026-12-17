@@ -4,7 +4,7 @@
 
 1. titlebarのhamburger menuから **Log** を開きます。
 2. **Screenshot** を選択します。保存中はbuttonが一時的に **Saving Screenshot…** になります。
-3. **Screenshot Show** を選択すると保存済みimageを一覧できます。itemを選び **Preview Selected** を押すとfpasoterm内で表示します。previewはapplication window全体へ広がるため、**−**、**100%**、**+**、**Fit** でimageを確認できます。**Delete Selected** と **Delete All** は必ず確認を表示します。
+3. **Screenshot Show** を選択すると保存済みimageを一覧できます。itemを選び **Preview Selected** を押すとfpasoterm内で表示します。previewはapplication window全体へ広がるため、**−**、**100%**、**+**、**Fit** でimageを確認できます。**Back to List** または **Esc** で同じ選択済みimageの一覧へ戻るため、menuを開き直す必要はありません。**Delete Selected** と **Delete All** は必ず確認を表示します。
 
 capture対象は表示中のterminal buffer、または開いているreview済みRDP/noVNC pluginの前面canvasです。terminal textはANSI色、256色、truecolor、background、bold、inverseをセル単位で再現するため、PNGも完了したterminal videoと同じ最終color経路を使います。Kitty/SIXELのimage layerはそのtextの上にcopyします。OSのdisplay pickerは使わないため、他application、desktop、native menu、canvas外のiframeをcaptureできません。
 

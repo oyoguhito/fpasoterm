@@ -11,7 +11,7 @@ terminal と前面 plugin canvas の録画では、primary button の押下状�
 3. macOSではterminal画面から開始する場合も **fpasoterm window** を選択して共有を承認します。同じrecordingに、後から開いたRDP local bridgeなどreview済みplugin、remote desktop、controls、popupが続けて記録されます。picker APIが利用できない場合はfpasoterm自身のnative window PNGを使うため、開始後にterminalとpluginを切り替えても同じrecordingに残ります。このnative captureも利用できない場合だけ、開始時に見えているremote canvasまたはterminalへfallbackします。その他platformでcanvas pluginが前面の場合は従来どおり直ちにcanvas録画を開始します。そうでない場合、OSのcapture pickerが開いたら録画対象のscreenまたはwindowを選択して共有を承認します。どちらも利用できないplatformではterminal surface recording fallbackが直ちに開始します。
 4. titlebarは **Recording** に、menu actionは **Video Stop** に変わります。通常どおりfpasotermを操作できます。
 5. **Log → Video Stop** を選択します。最後のchunkを書き込む間は **Saving video** と表示されます。
-6. **Log → Video Show** を選択します。**Log Show** と同様に完了済みrecordingの一覧が表示されるため、fileを選択して **Preview Selected** を押すとfpasoterm内で再生します。previewはapplication window全体へ広がるため、**−**、**100%**、**+**、**Fit** でmediaを確認できます。**Delete Selected** を選び確認すると、そのrecordingを完全に削除できます。**Delete All** を選び確認すると、完了済みvideo recordingを全て削除できます。
+6. **Log → Video Show** を選択します。**Log Show** と同様に完了済みrecordingの一覧が表示されるため、fileを選択して **Preview Selected** を押すとfpasoterm内で再生します。previewはapplication window全体へ広がるため、**−**、**100%**、**+**、**Fit** でmediaを確認できます。**Back to List** または **Esc** で同じ選択済みrecordingの一覧へ戻るため、menuを開き直す必要はありません。**Delete Selected** を選び確認すると、そのrecordingを完全に削除できます。**Delete All** を選び確認すると、完了済みvideo recordingを全て削除できます。
 
 完了したfileは音声なしのWebM（優先）、MP4、またはanimated GIFで、`logging.directory`、または空の場合は
 `~/.config/fpasoterm/User/logs`に
