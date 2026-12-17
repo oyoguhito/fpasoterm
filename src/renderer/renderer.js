@@ -2973,7 +2973,7 @@ function clearVolatileOsc7501ProgramStatus() {
 function acknowledgeOsc7501Completion() {
   let changed = false;
   for (const [id, report] of terminalProgramStatusRecords.entries()) {
-    if (report.state === 'done' || report.state === 'error') {
+    if (report.state === 'done' || report.state === 'error' || report.state === 'idle') {
       terminalProgramStatusRecords.delete(id);
       changed = true;
     }

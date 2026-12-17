@@ -656,7 +656,15 @@ fn ensure_config(root: &Path, options: &Options) -> Result<(), String> {
             .unwrap_or(false)
             || (!existed && content != original),
         backup_path: backup,
-        managed_content_sha256: sha256(&content),
+        managed_content_sha256: state
+            .config
+            .as_ref()
+            .filter(|previous| {
+                !previous.managed_content_sha256.is_empty()
+                    && sha256(&original) != previous.managed_content_sha256
+            })
+            .map(|previous| previous.managed_content_sha256.clone())
+            .unwrap_or_else(|| sha256(&content)),
         updated_at: now_id(),
     });
     write_state(root, &state, options.dry_run)?;
@@ -1128,7 +1136,10 @@ fn launch_terminal(cwd: &Path, title: &str, command: &str, dry_run: bool) -> Res
     if dry_run {
         return Ok(());
     }
-    Command::new(executable)
+    let mut process = Command::new(executable);
+    #[cfg(windows)]
+    process.env("FPASOTERM_SHELL", windows_workflow_powershell());
+    process
         .args([
             "--cwd",
             cwd.to_string_lossy().as_ref(),
