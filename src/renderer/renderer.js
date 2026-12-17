@@ -1708,6 +1708,14 @@ function showScreenMediaPreview({ kind, mimeType, dataBase64 }) {
 
 screenVideoPreviewElement?.addEventListener('loadedmetadata', () => {
   updateScreenMediaPreviewZoom();
+  if (!screenVideoPreviewElement.hidden) setScreenVideoFeedback('Video preview ready');
+});
+
+screenVideoPreviewElement?.addEventListener('error', () => {
+  if (screenVideoPreviewElement.hidden || !screenVideoPreviewElement.getAttribute('src')) return;
+  renderScreenVideoViewer();
+  diagnosticsElement.value = `Cannot decode this recording in fpasoterm.\n\nChoose Open in Default Player to play this file outside fpasoterm.\n\npath: ${screenVideoSelectElement?.value || '(none)'}`;
+  setScreenVideoFeedback('Preview unavailable');
 });
 
 // Restores the shared panel's regular text body after another diagnostics view.
@@ -7419,7 +7427,7 @@ async function openSelectedScreenVideoRecording() {
   if (diagnosticsTitleElement) {
     diagnosticsTitleElement.textContent = 'Video Preview';
   }
-  setScreenVideoFeedback('Video preview ready');
+  setScreenVideoFeedback(kind === 'video' ? 'Loading video preview' : 'Video preview ready');
   diagnosticsPathElement.textContent = preview.path;
   showDiagnostic(`screen video recording previewed path=${preview.path} bytes=${preview.bytesWritten}`);
   return preview;

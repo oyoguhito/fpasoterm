@@ -5070,8 +5070,8 @@ fn attach_parent_console_for_cli() {
             CreateFileA, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
         };
         use windows_sys::Win32::System::Console::{
-            AttachConsole, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
-            STD_OUTPUT_HANDLE,
+            AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
+            STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
         };
 
         const GENERIC_READ: u32 = 0x8000_0000;
@@ -5090,8 +5090,13 @@ fn attach_parent_console_for_cli() {
             0,
             null_mut(),
         );
-        if input != INVALID_HANDLE_VALUE {
+        if input != INVALID_HANDLE_VALUE
+            && (GetStdHandle(STD_INPUT_HANDLE).is_null()
+                || GetStdHandle(STD_INPUT_HANDLE) == INVALID_HANDLE_VALUE)
+        {
             let _ = SetStdHandle(STD_INPUT_HANDLE, input);
+        } else if input != INVALID_HANDLE_VALUE {
+            let _ = windows_sys::Win32::Foundation::CloseHandle(input);
         }
 
         let output = CreateFileA(
@@ -5104,8 +5109,21 @@ fn attach_parent_console_for_cli() {
             null_mut(),
         );
         if output != INVALID_HANDLE_VALUE {
-            let _ = SetStdHandle(STD_OUTPUT_HANDLE, output);
-            let _ = SetStdHandle(STD_ERROR_HANDLE, output);
+            let stdout = GetStdHandle(STD_OUTPUT_HANDLE);
+            let stderr = GetStdHandle(STD_ERROR_HANDLE);
+            if stdout.is_null() || stdout == INVALID_HANDLE_VALUE {
+                let _ = SetStdHandle(STD_OUTPUT_HANDLE, output);
+            }
+            if stderr.is_null() || stderr == INVALID_HANDLE_VALUE {
+                let _ = SetStdHandle(STD_ERROR_HANDLE, output);
+            }
+            if !stdout.is_null()
+                && stdout != INVALID_HANDLE_VALUE
+                && !stderr.is_null()
+                && stderr != INVALID_HANDLE_VALUE
+            {
+                let _ = windows_sys::Win32::Foundation::CloseHandle(output);
+            }
         }
     }
 }
@@ -7685,6 +7703,24 @@ fn default_config_toml_for_terminal_defaults(
 
 // Writes CLI errors through the same console-aware path used for normal output.
 fn print_cli_error(text: &str) {
+    #[cfg(windows)]
+    {
+        use std::io::IsTerminal;
+        let handle = unsafe {
+            windows_sys::Win32::System::Console::GetStdHandle(
+                windows_sys::Win32::System::Console::STD_ERROR_HANDLE,
+            )
+        };
+        if !handle.is_null()
+            && handle != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE
+            && !std::io::stderr().is_terminal()
+        {
+            let mut stderr = std::io::stderr().lock();
+            let _ = stderr.write_all(text.as_bytes());
+            let _ = stderr.flush();
+            return;
+        }
+    }
     print_cli_text(text);
 }
 
@@ -7692,6 +7728,21 @@ fn print_cli_error(text: &str) {
 // Opens the active console output buffer directly, including when the process
 // inherited an unusual stdout handle from a launcher.
 fn print_cli_text_windows(text: &str) {
+    use std::io::IsTerminal;
+    let stdout_handle = unsafe {
+        windows_sys::Win32::System::Console::GetStdHandle(
+            windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE,
+        )
+    };
+    if !stdout_handle.is_null()
+        && stdout_handle != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE
+        && !std::io::stdout().is_terminal()
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(text.as_bytes());
+        let _ = stdout.flush();
+        return;
+    }
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{

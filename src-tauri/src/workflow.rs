@@ -1254,7 +1254,43 @@ fn feedback_artifacts(workflow: &Workflow, feedback: &Path) -> Result<FeedbackAr
 }
 
 fn path_within(parent: &Path, child: &Path) -> bool {
-    child.strip_prefix(parent).is_ok()
+    let Ok(relative) = child.strip_prefix(parent) else {
+        return false;
+    };
+    if relative.components().count() != 1
+        || !matches!(
+            relative.components().next(),
+            Some(std::path::Component::Normal(_))
+        )
+    {
+        return false;
+    }
+    // Existing output symlinks must not redirect reads or writes elsewhere.
+    if fs::symlink_metadata(child).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return false;
+    }
+    let Some(worktree) = parent.ancestors().nth(3) else {
+        return false;
+    };
+    let Ok(root) = worktree.canonicalize() else {
+        return false;
+    };
+    let mut current = worktree.to_path_buf();
+    let Ok(suffix) = parent.strip_prefix(worktree) else {
+        return false;
+    };
+    for component in suffix.components() {
+        current.push(component);
+        if current.exists() {
+            match current.canonicalize() {
+                Ok(resolved) if resolved.starts_with(&root) => {}
+                _ => return false,
+            }
+        } else if fs::symlink_metadata(&current).is_ok() {
+            return false;
+        }
+    }
+    true
 }
 
 fn latest_file(directory: &Path, suffix: &str) -> Result<Option<PathBuf>, String> {
@@ -1959,6 +1995,38 @@ fn feedback_prompt(path: &Path, locale: &str) -> String {
     }
 }
 
+// Missing process metadata is treated conservatively: an unknown owner must
+// not be mistaken for a stopped task and started twice.
+fn feedback_still_running(status: &Value) -> bool {
+    if status.get("inProgress").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    let Some(pid) = status
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|pid| *pid > 0)
+    else {
+        return true;
+    };
+    #[cfg(windows)]
+    {
+        super::process_is_live(pid)
+    }
+    #[cfg(unix)]
+    {
+        unsafe {
+            libc::kill(pid as i32, 0) == 0
+                || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
 fn capture_feedback(root: &Path, options: &Options) -> Result<(), String> {
     let workflow = workflow_from_state(root, &require_branch(options)?)?;
     let develop = PathBuf::from(&workflow.develop);
@@ -1986,11 +2054,7 @@ fn capture_feedback(root: &Path, options: &Options) -> Result<(), String> {
     {
         return Err(format!("This Review feedback handoff already completed: {}. Use resume for later Develop work.", artifacts.log.display()));
     }
-    if prior
-        .get("inProgress")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    if feedback_still_running(&prior) {
         return Err(format!(
             "This Review feedback handoff is already running: {}",
             artifacts.log.display()
@@ -2132,11 +2196,7 @@ fn resume_feedback(root: &Path, options: &Options) -> Result<(), String> {
         {
             return Err(format!("The latest Review feedback already completed: {}. Use resume to continue the Develop conversation.", artifacts.log.display()));
         }
-        if status
-            .get("inProgress")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
+        if feedback_still_running(&status) {
             return Err(format!(
                 "The latest Review feedback handoff is still running: {}",
                 artifacts.log.display()
@@ -2268,7 +2328,9 @@ fn restore(root: &Path, options: &Options) -> Result<(), String> {
     Ok(())
 }
 
-fn prompt(prompt: &str) -> Result<String, String> {
+const GUIDED_CANCELLED: &str = "__fpasoterm_guided_cancelled__";
+
+fn prompt_raw(prompt: &str) -> Result<String, String> {
     print!("{prompt}");
     io::stdout().flush().map_err(|error| error.to_string())?;
     let mut value = String::new();
@@ -2279,6 +2341,14 @@ fn prompt(prompt: &str) -> Result<String, String> {
         return Err("Interactive input was closed.".to_string());
     }
     Ok(value.trim().to_string())
+}
+
+fn prompt(message: &str) -> Result<String, String> {
+    let value = prompt_raw(message)?;
+    if value.eq_ignore_ascii_case("q") || value.eq_ignore_ascii_case("quit") {
+        return Err(GUIDED_CANCELLED.to_string());
+    }
+    Ok(value)
 }
 
 fn default_branch() -> String {
@@ -2519,6 +2589,17 @@ fn choose_guided_locale(root: &Path, options: &Options, locale: &str) -> Result<
 }
 
 fn guided(options: Options) -> Result<(), String> {
+    loop {
+        match guided_session(options.clone()) {
+            Err(error) if error == GUIDED_CANCELLED => {
+                println!("Cancelled. Returning to the menu. / キャンセルしてメニューに戻ります。");
+            }
+            result => return result,
+        }
+    }
+}
+
+fn guided_session(options: Options) -> Result<(), String> {
     let mut project = options
         .project
         .clone()
@@ -2547,7 +2628,15 @@ fn guided(options: Options) -> Result<(), String> {
             )
         );
         println!("{}", guided_menu(&locale));
-        let choice = prompt(text(&locale, "Choose a number: ", "番号を選択: "))?;
+        println!(
+            "{}",
+            text(
+                &locale,
+                "Enter q at any following prompt to return to this menu.",
+                "以降の入力で q を入力するとメニューに戻ります。"
+            )
+        );
+        let choice = prompt_raw(text(&locale, "Choose a number: ", "番号を選択: "))?;
         if choice == "0" || choice.eq_ignore_ascii_case("q") || choice.eq_ignore_ascii_case("quit")
         {
             return Ok(());
@@ -2590,8 +2679,8 @@ fn guided(options: Options) -> Result<(), String> {
                         "{} {}",
                         text(
                             &locale,
-                            "Review result copied:",
-                            "Review 結果をコピーしました:"
+                            "Review result copied to this computer's clipboard (remote clipboard sharing is separate):",
+                            "Review 結果をこのコンピューターのクリップボードにコピーしました（RDP 接続元への共有は別途必要です）:"
                         ),
                         path.display()
                     ),
@@ -2886,6 +2975,34 @@ sandbox_mode = "danger-full-access"
             text("ja", "Choose a number: ", "番号を選択: "),
             "番号を選択: "
         );
+    }
+
+    #[test]
+    fn feedback_running_requires_a_live_owner() {
+        assert!(feedback_still_running(
+            &json!({"inProgress": true, "pid": std::process::id()})
+        ));
+        assert!(feedback_still_running(&json!({"inProgress": true})));
+        assert!(!feedback_still_running(
+            &json!({"inProgress": false, "pid": std::process::id()})
+        ));
+    }
+
+    #[test]
+    fn artifact_paths_reject_parent_traversal() {
+        let worktree = env::temp_dir();
+        let directory = worktree
+            .join(".codex")
+            .join("fpasoterm-agent-workflow")
+            .join("reviews");
+        assert!(!path_within(
+            &directory,
+            &directory.join("..").join("outside.json")
+        ));
+        assert!(!path_within(
+            &directory,
+            &directory.join("nested").join("outside.json")
+        ));
     }
 
     #[test]
