@@ -4760,6 +4760,9 @@ function enableFloatingPanelDrag(panel, handle) {
     return;
   }
   handle.addEventListener('pointerdown', (event) => {
+    if (panel.classList.contains('media-preview-expanded')) {
+      return;
+    }
     if (event.button !== 0 || event.target.closest('button, input, select, textarea, label')) {
       return;
     }

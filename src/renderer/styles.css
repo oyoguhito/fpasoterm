@@ -942,12 +942,13 @@ body {
  * the compact diagnostics area. The native title bar still provides normal
  * resize and maximize controls. */
 #diagnostics-panel.media-preview-expanded {
-  top: calc(var(--titlebar-height) + 8px);
-  right: 8px;
-  bottom: 8px;
-  left: 8px;
+  top: calc(var(--titlebar-height) + 8px) !important;
+  right: 8px !important;
+  bottom: 8px !important;
+  left: 8px !important;
   width: auto;
   height: auto;
+  grid-template-rows: auto minmax(0, 1fr) 22px;
 }
 
 .diagnostics-toolbar {
@@ -1074,6 +1075,11 @@ body {
   max-height: none;
   transform: scale(var(--screen-media-preview-zoom, 1));
   transform-origin: center;
+}
+
+#screen-media-preview[hidden],
+#screen-media-preview > [hidden] {
+  display: none;
 }
 
 #screen-media-preview:not(.is-fit) > img,
