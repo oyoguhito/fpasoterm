@@ -4657,11 +4657,6 @@ async function refreshTerminalActivityStatus() {
   try {
     const processStatus = await window.fpasoterm.terminalActivityStatus();
     processTerminalActivityStatus = processStatus;
-    // Process polling is retained to age out a working/blocked report when
-    // its program exits on a shell that does not emit an OSC 133 prompt marker.
-    if (processStatus.active !== true) {
-      clearVolatileOsc7501ProgramStatus();
-    }
     renderTerminalActivityStatus(osc7501TerminalActivityStatus() || processTerminalActivityStatus);
   } catch (_) {
     // A renderer from a newer bundle may briefly run against an older native

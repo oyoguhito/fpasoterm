@@ -63,6 +63,12 @@ guided workflow の入力を直接受け取ります。
 .\src-tauri\target\release\fpasoterm.exe
 ```
 
+レビュー完了後、`workflow guided` の **10) 完了した Review 結果をコピー** から
+対象 workflow を選ぶと、画面外の内容を含む Review 要約全体を OS のクリップボードへ
+コピーできます。Windows、macOS、Linux に対応します。RDP で接続元に貼り付ける場合は、
+RDP のクリップボード共有も有効にしてください。Linux では `wl-copy`、`xclip`、
+または `xsel` が必要です。
+
 CLI startupを変更するPRでは、実際のNode launcherも確認します。status lineを表示し、
 windowを待たずPowerShell promptが戻ることを確認してください。
 

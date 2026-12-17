@@ -433,12 +433,37 @@ fn write_json(path: &Path, value: &impl Serialize, dry_run: bool) -> Result<(), 
     let text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())? + "\n";
     fs::write(&temporary, text)
         .map_err(|error| format!("could not write {}: {error}", temporary.display()))?;
-    if path.exists() {
-        fs::remove_file(path)
-            .map_err(|error| format!("could not replace {}: {error}", path.display()))?;
+    replace_state_file(&temporary, path)
+        .map_err(|error| format!("could not replace workflow state: {error}"))
+}
+
+#[cfg(not(windows))]
+fn replace_state_file(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::rename(source, destination)
+}
+
+#[cfg(windows)]
+fn replace_state_file(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
+    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let destination: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    if unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING,
+        )
+    } == 0
+    {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
     }
-    fs::rename(&temporary, path)
-        .map_err(|error| format!("could not rename workflow state: {error}"))
 }
 
 fn write_state(root: &Path, state: &WorkflowState, dry_run: bool) -> Result<(), String> {
@@ -853,15 +878,17 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
         .clone()
         .or_else(|| cached_origin_branch(root, &branch));
     if let Some(reference) = source_ref.as_deref() {
-        if !git_success(
-            root,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{reference}^{{commit}}"),
-            ],
-        ) {
+        if !(options.dry_run && options.source_ref.is_some())
+            && !git_success(
+                root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{reference}^{{commit}}"),
+                ],
+            )
+        {
             return Err(format!(
                 "Downloaded review ref does not resolve to a commit: {reference}"
             ));
@@ -1287,6 +1314,25 @@ fn latest_review(workflow: &Workflow) -> Result<Option<(ReviewArtifacts, Value)>
         },
         metadata,
     )))
+}
+
+// Copy the explicit final summary, never raw JSONL or an incomplete review.
+fn copy_review_result(root: &Path, branch: &str) -> Result<PathBuf, String> {
+    let workflow = workflow_from_state(root, branch)?;
+    verify_worktree(Path::new(&workflow.review), root, "Review worktree")?;
+    let (artifacts, status) = latest_review(&workflow)?
+        .ok_or_else(|| "No Review result was found for this workflow.".to_string())?;
+    if status.get("succeeded").and_then(Value::as_bool) != Some(true) {
+        return Err("The latest Review has not completed successfully.".to_string());
+    }
+    let summary = review_summary_path(&artifacts);
+    let contents = fs::read_to_string(&summary)
+        .map_err(|error| format!("Cannot read {}: {error}", summary.display()))?;
+    if contents.trim().is_empty() {
+        return Err(format!("Review result is empty: {}", summary.display()));
+    }
+    super::clipboard_write_cli(contents)?;
+    Ok(summary)
 }
 
 fn latest_feedback(workflow: &Workflow) -> Result<Option<FeedbackArtifacts>, String> {
@@ -2439,8 +2485,8 @@ fn prompt_saved_workflow_branch(root: &Path, action: &str, locale: &str) -> Resu
 fn guided_menu(locale: &str) -> &str {
     text(
         locale,
-        "1) Set up a project\n2) Start Develop (enter a task in Codex)\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n9) Download a GitHub branch or PR and review it\n0) Exit",
-        "1) プロジェクトを設定\n2) Develop を開始（Codex に作業内容を入力）\n3) commit 済みの変更を review\n4) 前回の Codex を再開\n5) 中断した Review を再開\n6) 保存済み Review feedback を実行・再試行\n7) 状態を表示\n8) 表示言語\n9) GitHub の branch / PR を取得して review\n0) 終了",
+        "1) Set up a project\n2) Start Develop (enter a task in Codex)\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n9) Download a GitHub branch or PR and review it\n10) Copy completed Review result\n0) Exit",
+        "1) プロジェクトを設定\n2) Develop を開始（Codex に作業内容を入力）\n3) commit 済みの変更を review\n4) 前回の Codex を再開\n5) 中断した Review を再開\n6) 保存済み Review feedback を実行・再試行\n7) 状態を表示\n8) 表示言語\n9) GitHub の branch / PR を取得して review\n10) 完了した Review 結果をコピー\n0) 終了",
     )
 }
 
@@ -2508,14 +2554,14 @@ fn guided(options: Options) -> Result<(), String> {
         }
         if !matches!(
             choice.as_str(),
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10"
         ) {
             println!(
                 "{}",
                 text(
                     &locale,
-                    "Please enter 0 through 9.",
-                    "0 から 9 を入力してください。",
+                    "Please enter 0 through 10.",
+                    "0 から 10 を入力してください。",
                 )
             );
             continue;
@@ -2537,6 +2583,28 @@ fn guided(options: Options) -> Result<(), String> {
             project_root(Some(&project))?
         };
         match choice.as_str() {
+            "10" => {
+                let branch = prompt_saved_workflow_branch(&root, "copy review", &locale)?;
+                match copy_review_result(&root, &branch) {
+                    Ok(path) => println!(
+                        "{} {}",
+                        text(
+                            &locale,
+                            "Review result copied:",
+                            "Review 結果をコピーしました:"
+                        ),
+                        path.display()
+                    ),
+                    Err(error) => println!(
+                        "{} {error}",
+                        text(
+                            &locale,
+                            "Could not copy Review result:",
+                            "Review 結果をコピーできませんでした:"
+                        )
+                    ),
+                }
+            }
             "1" => {
                 if prompt(text(
                     &locale,
