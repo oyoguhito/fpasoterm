@@ -426,6 +426,7 @@ const oscSessionMetadata = {
 let diagnosticsPanelMode = 'diagnostics';
 let screenMediaPreviewZoom = 1;
 let screenMediaPreviewFit = true;
+let screenMediaPreviewRequest = 0;
 // A user may close Diagnostics while background debug events continue. Keep the
 // panel closed until they explicitly open a diagnostics view again.
 let diagnosticsPanelDismissed = false;
@@ -1590,6 +1591,7 @@ function showLiveDiagnosticsView() {
 // Hides the panel without discarding collected diagnostics. Background events
 // remain recorded, but must not immediately undo the user's Close action.
 function closeDiagnosticsPanel() {
+  screenMediaPreviewRequest += 1;
   diagnosticsPanelDismissed = true;
   hideScreenMediaPreview();
   diagnosticsPanel.hidden = true;
@@ -1720,6 +1722,7 @@ screenVideoPreviewElement?.addEventListener('error', () => {
 
 // Restores the shared panel's regular text body after another diagnostics view.
 function showDiagnosticsTextArea() {
+  screenMediaPreviewRequest += 1;
   diagnosticsElement.hidden = false;
   hideScreenMediaPreview();
   setDiagnosticsFilterVisible(false);
@@ -7417,7 +7420,15 @@ async function openSelectedScreenVideoRecording() {
   if (!window.fpasoterm?.previewScreenVideoRecording) {
     throw new Error('native screen video preview support is unavailable');
   }
-  const preview = await window.fpasoterm.previewScreenVideoRecording(path);
+  const request = ++screenMediaPreviewRequest;
+  let preview;
+  try {
+    preview = await window.fpasoterm.previewScreenVideoRecording(path);
+  } catch (error) {
+    if (request !== screenMediaPreviewRequest) return null;
+    throw error;
+  }
+  if (request !== screenMediaPreviewRequest || diagnosticsPanel.hidden || diagnosticsPanelMode !== 'screen-video' || screenVideoSelectElement?.value !== path) return null;
   const kind = preview.mimeType === 'image/gif' ? 'image' : 'video';
   showScreenMediaPreview({
     kind,
@@ -7584,7 +7595,15 @@ async function openSelectedScreenScreenshot() {
   if (!window.fpasoterm?.previewScreenScreenshot) {
     throw new Error('native screenshot preview support is unavailable');
   }
-  const preview = await window.fpasoterm.previewScreenScreenshot(path);
+  const request = ++screenMediaPreviewRequest;
+  let preview;
+  try {
+    preview = await window.fpasoterm.previewScreenScreenshot(path);
+  } catch (error) {
+    if (request !== screenMediaPreviewRequest) return null;
+    throw error;
+  }
+  if (request !== screenMediaPreviewRequest || diagnosticsPanel.hidden || diagnosticsPanelMode !== 'screen-screenshot' || screenScreenshotSelectElement?.value !== path) return null;
   showScreenMediaPreview({
     kind: 'image',
     mimeType: 'image/png',

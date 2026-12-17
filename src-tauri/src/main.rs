@@ -11639,7 +11639,15 @@ fn write_windows_clipboard_native(text: &str) -> Result<(), String> {
     wide_text.push(0);
     let byte_len = wide_text.len() * std::mem::size_of::<u16>();
 
-    open_windows_clipboard()?;
+    // EmptyClipboard after OpenClipboard(NULL) leaves no clipboard owner and
+    // SetClipboardData can fail. The attached workflow console supplies one.
+    let owner = unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() };
+    if owner.is_null() {
+        return Err("No console window available as clipboard owner".to_string());
+    }
+    if unsafe { OpenClipboard(owner) } == 0 {
+        return Err("OpenClipboard failed".to_string());
+    }
     let result = unsafe {
         let handle = GlobalAlloc(GMEM_MOVEABLE, byte_len);
         if handle.is_null() {

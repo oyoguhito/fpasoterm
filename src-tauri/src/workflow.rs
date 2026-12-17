@@ -2438,11 +2438,36 @@ fn fetch_remote_review_target(
     Ok(target.source_ref())
 }
 
+fn github_repo_identity(value: &str) -> Option<String> {
+    let value = value.trim().trim_end_matches('/');
+    let path = value
+        .strip_prefix("https://github.com/")
+        .or_else(|| value.strip_prefix("http://github.com/"))
+        .or_else(|| value.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| value.strip_prefix("git@github.com:"))?;
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?.trim_end_matches(".git");
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some(format!("{owner}/{repo}").to_ascii_lowercase())
+}
+
 /// Downloads a review target, isolates it in worktrees, and launches Codex in
 /// review-only mode. This is deliberately a Guided-only path: it makes the
 /// safe source/ref mapping without asking a new user to understand Git refs.
 fn review_remote_target(root: &Path, target_input: &str, options: &Options) -> Result<(), String> {
     let target = remote_review_target(target_input)?;
+    if target_input.contains("github.com/") {
+        let requested = github_repo_identity(target_input).ok_or("Invalid GitHub PR URL.")?;
+        let origin = command_text("git", &["remote", "get-url", "origin"], root)?;
+        if github_repo_identity(&origin).as_deref() != Some(requested.as_str()) {
+            return Err(format!(
+                "The PR URL repository {requested} does not match origin {origin}."
+            ));
+        }
+    }
     let source_ref = fetch_remote_review_target(root, &target, options.dry_run)?;
     let branch = target.workflow_branch();
     let mut setup = options.clone();
@@ -2483,7 +2508,13 @@ fn fast_forward_downloaded_review(
     if !command_text("git", &["status", "--porcelain"], &develop)?.is_empty() {
         return Err("Develop worktree has uncommitted changes. Commit or stash them before refreshing the downloaded review target.".to_string());
     }
-    run_git(&develop, &["merge", "--ff-only", source_ref], false)
+    run_git(&develop, &["merge", "--ff-only", source_ref], false)?;
+    let head = command_text("git", &["rev-parse", "HEAD"], &develop)?;
+    let fetched = command_text("git", &["rev-parse", source_ref], &develop)?;
+    if head != fetched {
+        return Err("Develop branch does not match the fetched revision; refusing to review a different commit.".to_string());
+    }
+    Ok(())
 }
 
 fn saved_workflows(root: &Path) -> Result<Vec<Workflow>, String> {
@@ -3022,6 +3053,26 @@ sandbox_mode = "danger-full-access"
             Ok(RemoteReviewTarget::PullRequest { number: 98 })
         );
         assert!(remote_review_target("../unsafe").is_err());
+    }
+
+    #[test]
+    fn github_url_identity_matches_origin_without_losing_repository() {
+        assert_eq!(
+            github_repo_identity("https://github.com/Org/Repo/pull/98"),
+            Some("org/repo".to_string())
+        );
+        assert_eq!(
+            github_repo_identity("git@github.com:org/repo.git"),
+            Some("org/repo".to_string())
+        );
+        assert_ne!(
+            github_repo_identity("https://github.com/other/repo/pull/98"),
+            github_repo_identity("git@github.com:org/repo.git")
+        );
+        assert_eq!(
+            github_repo_identity("https://github.com.evil.invalid/org/repo"),
+            None
+        );
     }
 
     #[test]
