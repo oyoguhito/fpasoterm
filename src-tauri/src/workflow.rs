@@ -1022,6 +1022,13 @@ fn shell_quote(value: &str) -> String {
     }
 }
 
+// Quotes one PowerShell argument independently of the build platform so the
+// Windows invocation can be unit-tested on the Linux/macOS CI hosts too.
+#[cfg(any(windows, test))]
+fn powershell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
 fn native_workflow_command(arguments: &[String]) -> Result<String, String> {
     let executable = env::current_exe()
         .map_err(|error| format!("could not locate fpasoterm executable: {error}"))?;
@@ -1440,18 +1447,15 @@ fn codex_process(codex: &str, arguments: &[String], cwd: &Path) -> Result<Comman
         // The interactive Develop window uses PowerShell. `codex` can be a
         // PowerShell function or an executable directory added by its profile,
         // neither of which `cmd.exe /c codex ...` can resolve. Invoke the
-        // captured Review through that same command resolver. Passing the
-        // executable and every argument after the script keeps paths and the
-        // TOML --config value out of a shell-constructed command line.
+        // captured Review through that same command resolver. Every value is
+        // a PowerShell single-quoted literal, avoiding both cmd.exe quoting
+        // and the PowerShell argument-array parsing that broke reviews.
+        let command_line = std::iter::once(powershell_quote(codex))
+            .chain(arguments.iter().map(|argument| powershell_quote(argument)))
+            .collect::<Vec<_>>()
+            .join(" ");
         let mut command = Command::new(windows_workflow_powershell());
-        command
-            .args([
-                "-NoLogo",
-                "-Command",
-                "$command = $args[0]; $commandArguments = if ($args.Length -gt 1) { $args[1..($args.Length - 1)] } else { @() }; & $command @commandArguments",
-            ])
-            .arg(codex)
-            .args(arguments);
+        command.args(["-NoLogo", "-Command", &format!("& {command_line}")]);
         command.current_dir(cwd);
         Ok(command)
     }
@@ -2857,6 +2861,24 @@ sandbox_mode = "danger-full-access"
         assert!(!had_errors);
         assert_eq!(decode_windows_codex_line(&encoded), "日本語のエラー");
         assert_eq!(decode_windows_codex_line(b"UTF-8 error"), "UTF-8 error");
+    }
+
+    #[test]
+    fn powershell_review_invocation_quotes_every_argument() {
+        let arguments = vec![
+            "--cd".to_string(),
+            r"C:\Users\Ada O'Neil\review".to_string(),
+            "--config".to_string(),
+            "developer_instructions = 'Japanese review'".to_string(),
+        ];
+        let command = std::iter::once(powershell_quote("codex"))
+            .chain(arguments.iter().map(|argument| powershell_quote(argument)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            format!("& {command}"),
+            "& 'codex' '--cd' 'C:\\Users\\Ada O''Neil\\review' '--config' 'developer_instructions = ''Japanese review'''"
+        );
     }
 
     #[test]
