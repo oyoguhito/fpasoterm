@@ -15,7 +15,7 @@ terminal と前面 plugin canvas の録画では、primary button の押下状�
 
 完了したfileは音声なしのWebM（優先）、MP4、またはanimated GIFで、`logging.directory`、または空の場合は
 `~/.config/fpasoterm/User/logs`に
-`video-<title>-<pid>-<timestamp>.webm`、`.mp4`、または`.gif`として保存されます。Diagnostics logには最終pathとbyte数を記録します。既存のtext log操作は`terminal-*.log`だけを対象にするため、**Log Show**と**Delete All**はvideo fileを表示・削除しません。GIF/WebM/MP4をtext diagnostics panelへdecodeせず、**Video Show**は**Log Show**と同じpanelでfileを選択してmediaとしてpreviewします。in-window previewはapplicationの応答性を保つため1本64 MiBまでで、上限を超える場合は短いrecordingを作成してください。**Delete Selected** は確認後に、設定済みlogging directory内の選択済み`video-*.(gif|webm|mp4)` fileだけを削除します。**Delete All** も同じ制限と確認を使い、`terminal-*.log` text logは削除しません。
+`video-<title>-<pid>-<timestamp>.webm`、`.mp4`、または`.gif`として保存されます。Diagnostics logには最終pathとbyte数を記録します。既存のtext log操作は`terminal-*.log`だけを対象にするため、**Log Show**と**Delete All**はvideo fileを表示・削除しません。GIF/WebM/MP4をtext diagnostics panelへdecodeせず、**Video Show**は**Log Show**と同じpanelでfileを選択してmediaとしてpreviewします。in-window previewはapplicationの応答性を保つため1本64 MiBまでです。上限を超える場合、またはWebViewがcodecをdecodeできない場合は、**Preview Selected** の隣にある **Open in Default Player** を選択します。**Delete Selected** は確認後に、設定済みlogging directory内の選択済み`video-*.(gif|webm|mp4)` fileだけを削除します。**Delete All** も同じ制限と確認を使い、`terminal-*.log` text logは削除しません。
 
 組込みGIF fallbackは標準の無限repeat extensionを書き込みます。in-window previewではanimationをfpasoterm内で継続表示します。fileを別のviewerで開いた場合に一度だけ再生して止まるなら、そのviewerがこのextensionを反映していません。
 

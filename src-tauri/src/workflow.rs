@@ -14,6 +14,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1151,6 +1152,18 @@ fn review_artifacts(workflow: &Workflow) -> ReviewArtifacts {
     }
 }
 
+// Codex writes its final human-readable response separately from the JSONL
+// event transcript. Keep that generated file adjacent to its owning transcript
+// without accepting a path from the renderer or shell command line.
+fn review_summary_path(artifacts: &ReviewArtifacts) -> PathBuf {
+    let stem = artifacts
+        .report
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("review");
+    artifacts.directory.join(format!("{stem}-summary.md"))
+}
+
 fn review_artifacts_from_options(
     workflow: &Workflow,
     options: &Options,
@@ -1450,6 +1463,7 @@ fn codex_arguments(
     base: Option<&str>,
     locale: &str,
     prompt: Option<String>,
+    output_last_message: Option<&Path>,
 ) -> Vec<String> {
     let mut arguments = vec!["--cd".to_string(), cwd.to_string_lossy().to_string()];
     match action {
@@ -1481,14 +1495,28 @@ fn codex_arguments(
         ]),
         _ => {}
     }
+    if matches!(action, "review" | "review-resume") {
+        // JSONL keeps progress output machine-readable and prevents Codex's
+        // terminal UI control bytes from being rendered as mojibake by a
+        // Windows ConPTY host. The final answer remains available as a normal
+        // Markdown file for both the user and the optional handoff.
+        arguments.push("--json".to_string());
+        if let Some(path) = output_last_message {
+            arguments.extend([
+                "--output-last-message".to_string(),
+                path.to_string_lossy().to_string(),
+            ]);
+        }
+    }
     arguments
 }
 
 #[cfg(not(windows))]
 fn stream_to_file<R: Read + Send + 'static>(
     mut reader: R,
-    mut file: File,
+    file: Arc<Mutex<File>>,
     stderr: bool,
+    console_lock: Arc<Mutex<()>>,
 ) -> thread::JoinHandle<io::Result<()>> {
     thread::spawn(move || {
         let mut buffer = [0_u8; 8192];
@@ -1497,7 +1525,14 @@ fn stream_to_file<R: Read + Send + 'static>(
             if count == 0 {
                 break;
             }
-            file.write_all(&buffer[..count])?;
+            file.lock()
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::Other, "Codex transcript lock poisoned")
+                })?
+                .write_all(&buffer[..count])?;
+            let _console = console_lock
+                .lock()
+                .map_err(|_| io::Error::new(io::ErrorKind::Other, "Codex console lock poisoned"))?;
             if stderr {
                 io::stderr().write_all(&buffer[..count])?;
             } else {
@@ -1511,8 +1546,9 @@ fn stream_to_file<R: Read + Send + 'static>(
 #[cfg(windows)]
 fn stream_to_file<R: Read + Send + 'static>(
     mut reader: R,
-    mut file: File,
+    file: Arc<Mutex<File>>,
     _stderr: bool,
+    console_lock: Arc<Mutex<()>>,
 ) -> thread::JoinHandle<io::Result<()>> {
     thread::spawn(move || {
         let mut buffer = [0_u8; 8192];
@@ -1525,13 +1561,23 @@ fn stream_to_file<R: Read + Send + 'static>(
             // Preserve the exact Codex transcript, including any non-UTF-8
             // diagnostic bytes. Only the live Windows console rendering needs
             // to be valid Unicode.
-            file.write_all(&buffer[..count])?;
+            file.lock()
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::Other, "Codex transcript lock poisoned")
+                })?
+                .write_all(&buffer[..count])?;
             pending_console_bytes.extend_from_slice(&buffer[..count]);
             for text in take_complete_utf8(&mut pending_console_bytes, false) {
+                let _console = console_lock.lock().map_err(|_| {
+                    io::Error::new(io::ErrorKind::Other, "Codex console lock poisoned")
+                })?;
                 super::print_cli_text(&text);
             }
         }
         for text in take_complete_utf8(&mut pending_console_bytes, true) {
+            let _console = console_lock
+                .lock()
+                .map_err(|_| io::Error::new(io::ErrorKind::Other, "Codex console lock poisoned"))?;
             super::print_cli_text(&text);
         }
         Ok(())
@@ -1594,6 +1640,11 @@ fn run_codex_to_log(
     let file = file_options
         .open(log)
         .map_err(|error| format!("could not open {}: {error}", log.display()))?;
+    let file = Arc::new(Mutex::new(file));
+    // stdout and stderr are drained concurrently. Serialize writes to the log
+    // and Windows console so UTF-8 sequences cannot be spliced together by
+    // the two reader threads.
+    let console_lock = Arc::new(Mutex::new(()));
     let mut command = codex_process(codex, arguments, cwd)?;
     let mut child = command
         .stdin(Stdio::null())
@@ -1609,12 +1660,8 @@ fn run_codex_to_log(
         .stderr
         .take()
         .ok_or_else(|| "could not capture Codex stderr".to_string())?;
-    let out_thread = stream_to_file(
-        stdout,
-        file.try_clone().map_err(|error| error.to_string())?,
-        false,
-    );
-    let err_thread = stream_to_file(stderr, file, true);
+    let out_thread = stream_to_file(stdout, Arc::clone(&file), false, Arc::clone(&console_lock));
+    let err_thread = stream_to_file(stderr, file, true, console_lock);
     let status = child
         .wait()
         .map_err(|error| format!("could not wait for Codex: {error}"))?;
@@ -1627,6 +1674,37 @@ fn run_codex_to_log(
         .map_err(|_| "Codex stderr reader panicked".to_string())?
         .map_err(|error| error.to_string())?;
     Ok(status.code().unwrap_or(1))
+}
+
+// Makes the final meaningful Codex error visible without dumping a potentially
+// large transcript or terminal-control bytes back into the Review window.
+fn codex_failure_hint(log: &Path) -> Option<String> {
+    let bytes = fs::read(log).ok()?;
+    let start = bytes.len().saturating_sub(16 * 1024);
+    let text = String::from_utf8_lossy(&bytes[start..]);
+    let candidate = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| {
+            !line.is_empty()
+                && (line.to_ascii_lowercase().contains("error")
+                    || line.to_ascii_lowercase().contains("failed")
+                    || line.to_ascii_lowercase().contains("limit")
+                    || line.to_ascii_lowercase().contains("auth"))
+        })
+        .or_else(|| {
+            text.lines()
+                .rev()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+        })?;
+    let clean = candidate
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(480)
+        .collect::<String>();
+    (!clean.is_empty()).then_some(clean)
 }
 
 fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
@@ -1697,17 +1775,32 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
         Some(&workflow.base),
         &locale,
         None,
+        Some(&review_summary_path(&artifacts)),
     );
     let exit_code = run_codex_to_log(&codex, &arguments, &review, &artifacts.report, resume)?;
     let attempt = prior.get("attempt").and_then(Value::as_u64).unwrap_or(1);
-    let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
+    let summary = review_summary_path(&artifacts);
+    let status = json!({ "version": 2, "report": artifacts.report, "summary": summary, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
     write_json(&artifacts.status, &status, false)?;
     if exit_code != 0 {
-        return Err(format!("Codex review exited with code {exit_code}; the transcript was kept at {}. Run fpasoterm workflow resume-review --project {} --branch {} after access returns.", artifacts.report.display(), shell_quote(&root.to_string_lossy()), shell_quote(&workflow.branch)));
+        let hint = codex_failure_hint(&artifacts.report);
+        return Err(format!(
+            "Codex review exited with code {exit_code}.{}\nTranscript: {}\nFix the reported Codex error, then choose Guided 4 or run fpasoterm workflow resume-review --project {} --branch {}.",
+            hint.map(|value| format!(" Last record: {value}")).unwrap_or_default(),
+            artifacts.report.display(),
+            shell_quote(&root.to_string_lossy()),
+            shell_quote(&workflow.branch),
+        ));
+    }
+    if let Ok(conclusion) = fs::read_to_string(&summary) {
+        if !conclusion.trim().is_empty() {
+            super::print_cli_text(&format!("\nReview conclusion:\n{}\n", conclusion.trim()));
+        }
     }
     println!(
-        "Review completed. Transcript: {}\nYou can close this Review window.",
-        artifacts.report.display()
+        "Review completed. Transcript: {}\nConclusion: {}\nYou can close this Review window.",
+        artifacts.report.display(),
+        summary.display(),
     );
     Ok(())
 }
@@ -1845,6 +1938,7 @@ fn capture_feedback(root: &Path, options: &Options) -> Result<(), String> {
         None,
         &locale,
         Some(feedback_prompt(relative, &locale)),
+        None,
     );
     let append = artifacts.log.exists();
     if append {
@@ -1905,8 +1999,14 @@ fn wait_review_handoff(root: &Path, options: &Options) -> Result<(), String> {
             artifacts.report.display()
         ));
     }
-    let report = fs::read_to_string(&artifacts.report)
-        .map_err(|error| format!("could not read {}: {error}", artifacts.report.display()))?;
+    let summary = review_summary_path(&artifacts);
+    let handoff_source = if summary.is_file() {
+        &summary
+    } else {
+        &artifacts.report
+    };
+    let report = fs::read_to_string(handoff_source)
+        .map_err(|error| format!("could not read {}: {error}", handoff_source.display()))?;
     if report.trim().is_empty() {
         return Err(format!(
             "Review completed without a transcript: {}",
@@ -2736,7 +2836,14 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn japanese_review_instruction_is_safe_for_windows_cmd() {
-        let arguments = codex_arguments(Path::new("C:/review"), "review", Some("main"), "ja", None);
+        let arguments = codex_arguments(
+            Path::new("C:/review"),
+            "review",
+            Some("main"),
+            "ja",
+            None,
+            Some(Path::new("C:/review/review-summary.md")),
+        );
         let config = arguments
             .iter()
             .position(|argument| argument == "--config")
@@ -2744,5 +2851,7 @@ sandbox_mode = "danger-full-access"
             .expect("Japanese review config");
         assert!(config.contains("developer_instructions = '"));
         assert!(!config.contains('"'));
+        assert!(arguments.contains(&"--json".to_string()));
+        assert!(arguments.contains(&"--output-last-message".to_string()));
     }
 }

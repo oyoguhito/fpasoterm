@@ -51,8 +51,9 @@ operate on `terminal-*.log`; **Log Show** and **Delete All** do not inspect or
 remove video files. **Video Show** is separate from **Log Show** because GIF,
 WebM, and MP4 files are selected and previewed as media rather than decoded
 into the text diagnostics area. In-window preview is limited to 64 MiB per
-recording so the application stays responsive; make a shorter recording when
-it exceeds that limit. Its **Delete Selected** action is limited to a selected `video-*.(gif|webm|mp4)` file in
+recording so the application stays responsive. When it exceeds that limit, or
+the WebView cannot decode the selected codec, use **Open in Default Player**
+beside **Preview Selected**. Its **Delete Selected** action is limited to a selected `video-*.(gif|webm|mp4)` file in
 the configured logging directory and always requires confirmation. **Delete
 All** has the same directory/file-name restriction, always requires
 confirmation, and never removes `terminal-*.log` text logs.

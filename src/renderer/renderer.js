@@ -30,6 +30,7 @@ const screenScreenshotOpenSelectedButton = document.getElementById('screen-scree
 const screenScreenshotDeleteSelectedButton = document.getElementById('screen-screenshot-delete-selected');
 const screenScreenshotDeleteAllButton = document.getElementById('screen-screenshot-delete-all');
 const screenVideoOpenSelectedButton = document.getElementById('screen-video-open-selected');
+const screenVideoOpenExternalButton = document.getElementById('screen-video-open-external');
 const screenVideoDeleteSelectedButton = document.getElementById('screen-video-delete-selected');
 const screenVideoDeleteAllButton = document.getElementById('screen-video-delete-all');
 const screenMediaPreviewZoomOutButton = document.getElementById('screen-media-preview-zoom-out');
@@ -4900,6 +4901,7 @@ function diagnosticsPanelFocusItems() {
     screenScreenshotDeleteSelectedButton,
     screenScreenshotDeleteAllButton,
     screenVideoOpenSelectedButton,
+    screenVideoOpenExternalButton,
     screenVideoDeleteSelectedButton,
     screenVideoDeleteAllButton,
     screenMediaPreviewZoomOutButton,
@@ -7135,6 +7137,7 @@ function setScreenVideoPickerVisible(visible) {
   for (const element of [
     screenVideoSelectElement,
     screenVideoOpenSelectedButton,
+    screenVideoOpenExternalButton,
     screenVideoDeleteSelectedButton,
     screenVideoDeleteAllButton,
   ]) {
@@ -7362,6 +7365,9 @@ function renderScreenVideoViewer() {
   if (screenVideoOpenSelectedButton) {
     screenVideoOpenSelectedButton.disabled = !path;
   }
+  if (screenVideoOpenExternalButton) {
+    screenVideoOpenExternalButton.disabled = !path;
+  }
   if (screenVideoDeleteSelectedButton) {
     screenVideoDeleteSelectedButton.disabled = !path;
   }
@@ -7397,6 +7403,24 @@ async function openSelectedScreenVideoRecording() {
   diagnosticsPathElement.textContent = preview.path;
   showDiagnostic(`screen video recording previewed path=${preview.path} bytes=${preview.bytesWritten}`);
   return preview;
+}
+
+// Keeps an explicit OS-player fallback for recordings that exceed the bounded
+// in-window preview limit or use a platform media codec the WebView cannot
+// decode. The native command repeats the safe selected-path validation.
+async function openSelectedScreenVideoRecordingExternally() {
+  const path = screenVideoSelectElement?.value || '';
+  if (!path) {
+    throw new Error('no completed screen video recording was selected');
+  }
+  if (!window.fpasoterm?.showScreenVideoRecording) {
+    throw new Error('native external screen video support is unavailable');
+  }
+  const status = await window.fpasoterm.showScreenVideoRecording(path);
+  setScreenVideoFeedback('Video opened in default player');
+  diagnosticsPathElement.textContent = status.path;
+  showDiagnostic(`screen video recording opened externally path=${status.path} bytes=${status.bytesWritten}`);
+  return status;
 }
 
 // Deletes one finalized binary recording after an explicit in-panel
@@ -7919,7 +7943,19 @@ screenScreenshotDeleteAllButton?.addEventListener('click', () => {
 screenVideoOpenSelectedButton?.addEventListener('click', () => {
   openSelectedScreenVideoRecording().catch((error) => {
     showDiagnostic(`screen video selected open failed: ${error}`);
-    setScreenVideoFeedback(String(error).includes('no completed') ? 'No video found' : 'Video unavailable');
+    hideScreenMediaPreview();
+    diagnosticsElement.hidden = false;
+    if (diagnosticsTitleElement) diagnosticsTitleElement.textContent = 'Screen Video';
+    diagnosticsElement.value = `Cannot preview this recording in fpasoterm.\n\n${error}\n\nChoose Open in Default Player to play this file outside fpasoterm.\n\npath: ${screenVideoSelectElement?.value || '(none)'}`;
+    diagnosticsElement.scrollTop = 0;
+    setScreenVideoFeedback(String(error).includes('no completed') ? 'No video found' : 'Preview unavailable');
+  });
+});
+
+screenVideoOpenExternalButton?.addEventListener('click', () => {
+  openSelectedScreenVideoRecordingExternally().catch((error) => {
+    showDiagnostic(`screen video external open failed: ${error}`);
+    setScreenVideoFeedback(String(error).includes('no completed') ? 'No video found' : 'Default player unavailable');
   });
 });
 
