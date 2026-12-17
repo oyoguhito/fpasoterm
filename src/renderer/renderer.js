@@ -3430,18 +3430,15 @@ function applyFpasotermOsc(command) {
 
 // Watches PTY output for runtime OSC commands before xterm draws it.
 function processRuntimeOsc(data) {
-  // RIS is a full terminal reset, which the Program Status protocol defines
-  // as clearing all records. DECSTR deliberately does not take this path.
-  if (String(data || '').includes('\x1bc')) {
-    clearOsc7501ProgramStatus();
-    renderOsc7501OrProcessActivity();
-  }
   pendingOscData = `${pendingOscData}${data}`;
-  const oscPattern = /\x1b\](\d+);([\s\S]*?)(?:\x07|\x1b\\)/g;
+  const oscPattern = /\x1bc|\x1b\](\d+);([\s\S]*?)(?:\x07|\x1b\\)/g;
   let match;
   let lastMatchEnd = 0;
   while ((match = oscPattern.exec(pendingOscData)) !== null) {
-    if (match[1] === '777') {
+    if (match[0] === '\x1bc') {
+      clearOsc7501ProgramStatus();
+      renderOsc7501OrProcessActivity();
+    } else if (match[1] === '777') {
       if (String(match[2]).startsWith('graphics;v=1;')) {
         pendingFpasotermGraphicsOsc.push(match[2]);
       } else {

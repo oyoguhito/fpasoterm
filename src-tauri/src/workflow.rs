@@ -1872,6 +1872,9 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
         writeln!(file, "\n\n===== Review continuation {} =====", now_id())
             .map_err(|error| error.to_string())?;
     }
+    let attempt = prior.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+    let started = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": true, "succeeded": false, "pid": std::process::id(), "startedAt": now_id()});
+    write_json(&artifacts.status, &started, false)?;
     println!(
         "{} {}",
         if resume {
@@ -1902,8 +1905,14 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
         None,
         Some(&review_summary_path(&artifacts)),
     );
-    let exit_code = run_codex_to_log(&codex, &arguments, &review, &artifacts.report, resume)?;
-    let attempt = prior.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+    let exit_code = match run_codex_to_log(&codex, &arguments, &review, &artifacts.report, resume) {
+        Ok(code) => code,
+        Err(error) => {
+            let failed = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "attempt": attempt, "handoff": options.handoff, "inProgress": false, "succeeded": false, "error": error});
+            write_json(&artifacts.status, &failed, false)?;
+            return Err(error);
+        }
+    };
     let summary = review_summary_path(&artifacts);
     let status = json!({ "version": 2, "report": artifacts.report, "summary": summary, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
     write_json(&artifacts.status, &status, false)?;
@@ -1944,11 +1953,7 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
     let (artifacts, metadata) = latest_review(&workflow)?.ok_or_else(|| {
         "No saved Review transcript was found. Start a new sync-review first.".to_string()
     })?;
-    if metadata
-        .get("inProgress")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    if feedback_still_running(&metadata) {
         return Err(format!(
             "The latest Review is still running: {}",
             artifacts.report.display()
@@ -1974,7 +1979,7 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
             return Err("Review worktree revision changed after the interruption. Start a new sync-review instead.".to_string());
         }
     }
-    let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "attempt": metadata.get("attempt").and_then(Value::as_u64).unwrap_or(1) + 1, "handoff": options.handoff || metadata.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": true, "resumedAt": now_id() });
+    let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "attempt": metadata.get("attempt").and_then(Value::as_u64).unwrap_or(1) + 1, "handoff": options.handoff || metadata.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": true, "pid": std::process::id(), "resumedAt": now_id() });
     write_json(&artifacts.status, &status, false)?;
     let mut resumed = options.clone();
     resumed.handoff = status
@@ -2652,7 +2657,16 @@ fn guided_session(options: Options) -> Result<(), String> {
     // when a new workflow command is started.
     let mut selected_locale = None;
     loop {
-        let root = project_root(Some(&project))?;
+        let root = match project_root(Some(&project)) {
+            Ok(current) => {
+                if options.project.is_none() {
+                    guided_source_project(&current).unwrap_or(current)
+                } else {
+                    current
+                }
+            }
+            Err(_) => project.clone(),
+        };
         let locale = selected_locale
             .clone()
             .unwrap_or_else(|| effective_locale(&root, options.locale.as_ref()));
@@ -2698,6 +2712,10 @@ fn guided_session(options: Options) -> Result<(), String> {
             continue;
         }
         if choice == "8" {
+            if project_root(Some(&root)).is_err() {
+                println!("Choose a Git project before saving the language / 言語を保存する前に Git プロジェクトを選択してください。");
+                continue;
+            }
             selected_locale = Some(choose_guided_locale(&root, &options, &locale)?);
             project = root;
             continue;
@@ -2708,7 +2726,13 @@ fn guided_session(options: Options) -> Result<(), String> {
             &format!("プロジェクト directory [{}]: ", root.display()),
         ))?;
         let root = if project_input.is_empty() {
-            root
+            match project_root(Some(&root)) {
+                Ok(root) => root,
+                Err(error) => {
+                    println!("Select a Git project directory: {error}");
+                    continue;
+                }
+            }
         } else {
             project = PathBuf::from(project_input);
             project_root(Some(&project))?
@@ -2919,6 +2943,28 @@ fn guided_session(options: Options) -> Result<(), String> {
         }
         project = root;
     }
+}
+
+fn guided_source_project(current: &Path) -> Option<PathBuf> {
+    let common = command_text("git", &["rev-parse", "--git-common-dir"], current).ok()?;
+    let common = PathBuf::from(common);
+    let common = if common.is_absolute() {
+        common
+    } else {
+        current.join(common)
+    };
+    let common = common.canonicalize().ok()?;
+    let source = common.parent()?.canonicalize().ok()?;
+    if source == current {
+        return Some(source);
+    }
+    let state = read_state(&source).ok()?;
+    let is_managed = state.workflows.values().any(|workflow| {
+        [&workflow.develop, &workflow.review]
+            .iter()
+            .any(|path| Path::new(path).canonicalize().ok().as_deref() == Some(current))
+    });
+    is_managed.then_some(source)
 }
 
 #[cfg(test)]
