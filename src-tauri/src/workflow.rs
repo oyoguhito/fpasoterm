@@ -1437,17 +1437,21 @@ fn open_windows(
 fn codex_process(codex: &str, arguments: &[String], cwd: &Path) -> Result<Command, String> {
     #[cfg(windows)]
     {
-        // Codex is normally installed by npm and exposed as codex.cmd. Use the
-        // Windows command processor only for that external shim; fpasoterm's
-        // own windows are always launched directly through current_exe().
-        let quote = |value: &str| format!("\"{}\"", value.replace('"', "\\\""));
-        let command_line = std::iter::once(quote(codex))
-            .chain(arguments.iter().map(|value| quote(value)))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let mut command =
-            Command::new(env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string()));
-        command.args(["/d", "/s", "/c", &command_line]);
+        // The interactive Develop window uses PowerShell. `codex` can be a
+        // PowerShell function or an executable directory added by its profile,
+        // neither of which `cmd.exe /c codex ...` can resolve. Invoke the
+        // captured Review through that same command resolver. Passing the
+        // executable and every argument after the script keeps paths and the
+        // TOML --config value out of a shell-constructed command line.
+        let mut command = Command::new(windows_workflow_powershell());
+        command
+            .args([
+                "-NoLogo",
+                "-Command",
+                "$command = $args[0]; $commandArguments = if ($args.Length -gt 1) { $args[1..($args.Length - 1)] } else { @() }; & $command @commandArguments",
+            ])
+            .arg(codex)
+            .args(arguments);
         command.current_dir(cwd);
         Ok(command)
     }
@@ -1457,6 +1461,44 @@ fn codex_process(codex: &str, arguments: &[String], cwd: &Path) -> Result<Comman
         command.args(arguments).current_dir(cwd);
         Ok(command)
     }
+}
+
+#[cfg(windows)]
+// Uses the same PowerShell 7 location selection as the terminal host, without
+// depending on that directory already being present in the GUI process PATH.
+fn windows_workflow_powershell() -> String {
+    if let Ok(shell) = env::var("FPASOTERM_SHELL") {
+        let normalized = shell.trim().to_ascii_lowercase();
+        if normalized.ends_with("pwsh")
+            || normalized.ends_with("pwsh.exe")
+            || normalized.ends_with("powershell")
+            || normalized.ends_with("powershell.exe")
+        {
+            return shell;
+        }
+    }
+    for variable in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Ok(directory) = env::var(variable) {
+            let candidate = PathBuf::from(directory)
+                .join("PowerShell")
+                .join("7")
+                .join("pwsh.exe");
+            if candidate.is_file() {
+                return candidate.to_string_lossy().to_string();
+            }
+        }
+    }
+    if let Ok(directory) = env::var("LOCALAPPDATA") {
+        let candidate = PathBuf::from(directory)
+            .join("Microsoft")
+            .join("powershell")
+            .join("7")
+            .join("pwsh.exe");
+        if candidate.is_file() {
+            return candidate.to_string_lossy().to_string();
+        }
+    }
+    "powershell.exe".to_string()
 }
 
 fn codex_arguments(
@@ -1471,9 +1513,8 @@ fn codex_arguments(
     match action {
         "review" => {
             if locale == "ja" {
-                // A TOML literal string has no embedded double quotes. That
-                // survives the `cmd.exe /c` invocation used for codex.cmd on
-                // Windows, unlike the prior escaped basic string.
+                // A TOML literal string avoids an embedded-quote layer when
+                // the value passes through a Windows shell and Codex's CLI.
                 arguments.extend(["--config".to_string(), "developer_instructions = 'Write the review summary, every finding, and the final recommendation in Japanese. Keep code identifiers and exact source text unchanged.'".to_string()]);
             }
             arguments.extend([
