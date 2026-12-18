@@ -10572,21 +10572,22 @@ fn screen_video_recording_preview_mime_type(
     }
 }
 
+fn read_bounded_preview(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > limit {
+        return Err(format!(
+            "media exceeds the {limit} byte in-window preview limit"
+        ));
+    }
+    Ok(bytes)
+}
+
 fn read_screen_video_recording_preview(path: &Path) -> Result<(Vec<u8>, &'static str), String> {
-    let bytes_written = fs::metadata(path).map_err(|error| error.to_string())?.len();
-    if bytes_written > SCREEN_VIDEO_PREVIEW_MAX_BYTES as u64 {
-        return Err(format!(
-            "screen video is too large for in-window preview ({} byte limit); make a shorter recording",
-            SCREEN_VIDEO_PREVIEW_MAX_BYTES
-        ));
-    }
-    let bytes = fs::read(path).map_err(|error| error.to_string())?;
-    if bytes.len() > SCREEN_VIDEO_PREVIEW_MAX_BYTES {
-        return Err(format!(
-            "screen video is too large for in-window preview ({} byte limit); make a shorter recording",
-            SCREEN_VIDEO_PREVIEW_MAX_BYTES
-        ));
-    }
+    let bytes = read_bounded_preview(path, SCREEN_VIDEO_PREVIEW_MAX_BYTES)?;
     let mime_type = screen_video_recording_preview_mime_type(path, &bytes)?;
     Ok((bytes, mime_type))
 }
@@ -10909,18 +10910,8 @@ fn resolved_screen_screenshot_path(
 }
 
 fn read_screen_screenshot_preview(path: &Path) -> Result<Vec<u8>, String> {
-    let bytes_written = fs::metadata(path).map_err(|error| error.to_string())?.len();
-    if bytes_written > SCREENSHOT_MAX_BYTES as u64 {
-        return Err(format!(
-            "screenshot PNG exceeds the {} byte limit",
-            SCREENSHOT_MAX_BYTES
-        ));
-    }
-    let bytes = fs::read(path).map_err(|error| error.to_string())?;
-    if bytes.len() > SCREENSHOT_MAX_BYTES
-        || !bytes.starts_with(&PNG_SIGNATURE)
-        || bytes.get(12..16) != Some(b"IHDR")
-    {
+    let bytes = read_bounded_preview(path, SCREENSHOT_MAX_BYTES)?;
+    if !bytes.starts_with(&PNG_SIGNATURE) || bytes.get(12..16) != Some(b"IHDR") {
         return Err("saved screenshot is not a valid PNG image".to_string());
     }
     Ok(bytes)
@@ -14469,6 +14460,8 @@ maxSourceBytes = 8388608
         )
         .expect("write preview PNG");
         assert!(read_screen_screenshot_preview(&preview_path).is_ok());
+        assert!(read_bounded_preview(&preview_path, 16).is_ok());
+        assert!(read_bounded_preview(&preview_path, 15).is_err());
         let _ = fs::remove_file(preview_path);
     }
 

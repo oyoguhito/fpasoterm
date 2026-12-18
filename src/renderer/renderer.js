@@ -2807,6 +2807,9 @@ function parseOsc7501Report(payload) {
     }
     const key = pair.slice(0, separator).trim();
     const value = pair.slice(separator + 1).trim();
+    if (key === 'id' && !/^[A-Za-z0-9_.-]{1,32}(?:\/[A-Za-z0-9_.-]{1,32}){0,7}$/.test(value)) {
+      return null;
+    }
     if (!/^[a-z]{1,16}$/.test(key) || !/^[A-Za-z0-9_.,+/=-]*$/.test(value)) {
       continue;
     }

@@ -69,6 +69,10 @@ guided workflow の入力を直接受け取ります。
 RDP のクリップボード共有も有効にしてください。Linux では `wl-copy`、`xclip`、
 または `xsel` が必要です。
 
+**9) GitHub の branch / PR を取得して review** では、PR のマージ先 branch を
+比較先として明示してください。たとえば `release/1.x` 宛ての PR は `main` ではなく
+`release/1.x` を指定します。比較先がローカルに存在しない場合は、先に取得してください。
+
 CLI startupを変更するPRでは、実際のNode launcherも確認します。status lineを表示し、
 windowを待たずPowerShell promptが戻ることを確認してください。
 

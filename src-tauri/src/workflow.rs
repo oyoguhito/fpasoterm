@@ -2871,6 +2871,22 @@ fn guided_session(options: Options) -> Result<(), String> {
                         continue;
                     }
                 };
+                let base = prompt(text(
+                    &locale,
+                    "Comparison base branch (for a PR, enter its target branch; q cancels): ",
+                    "比較先の base branch（PR の場合はそのマージ先を入力、q で戻る）: ",
+                ))?;
+                if base.is_empty() {
+                    println!(
+                        "{}",
+                        text(
+                            &locale,
+                            "A comparison base is required.",
+                            "比較先の base branch を入力してください。"
+                        )
+                    );
+                    continue;
+                }
                 if prompt(text(
                     &locale,
                     &format!(
@@ -2883,7 +2899,9 @@ fn guided_session(options: Options) -> Result<(), String> {
                 .to_ascii_lowercase()
                 .starts_with('y')
                 {
-                    review_remote_target(&root, &target, &options)?;
+                    let mut action = options.clone();
+                    action.base = base;
+                    review_remote_target(&root, &target, &action)?;
                 }
             }
             "4" => {

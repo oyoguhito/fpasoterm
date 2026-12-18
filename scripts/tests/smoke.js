@@ -3128,6 +3128,8 @@ assert.equal(blockedOsc7501.kind, 'permission');
 assert.equal(blockedOsc7501.app, 'codex');
 assert.equal(blockedOsc7501.message, 'Run npm test?');
 assert.equal(parseOsc7501Report('state=clear:id=build/test').id, 'build/test');
+assert.equal(parseOsc7501Report('state=clear:id=bad!'), null);
+assert.equal(parseOsc7501Report('state=clear:id='), null);
 assert.equal(parseOsc7501Report('state=working:msg=AA=='), null);
 assert.equal(parseOsc7501Report('state=unsupported:app=codex'), null);
 assert.equal(parseOsc7501Report(`state=working:msg=${'Q'.repeat(4096)}`), null);
