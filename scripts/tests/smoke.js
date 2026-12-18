@@ -3131,6 +3131,9 @@ assert.equal(parseOsc7501Report('state=clear:id=build/test').id, 'build/test');
 assert.equal(parseOsc7501Report('state=clear:id=bad!'), null);
 assert.equal(parseOsc7501Report('state=clear:id='), null);
 assert.equal(parseOsc7501Report('state=working:msg=AA=='), null);
+assert.equal(parseOsc7501Report('state=blocked:title=%%%'), null);
+assert.equal(parseOsc7501Report('state=working:msg=@@@'), null);
+assert.equal(parseOsc7501Report('state=blocked:unknown=%%%').state, 'blocked');
 assert.equal(parseOsc7501Report('state=unsupported:app=codex'), null);
 assert.equal(parseOsc7501Report(`state=working:msg=${'Q'.repeat(4096)}`), null);
 const osc7501StatusSource = rendererSource.slice(

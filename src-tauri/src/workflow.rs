@@ -824,24 +824,28 @@ fn ensure_generated_worktree_config(
         write_file(&target_config, &content, dry_run)?;
     }
     let agents = target.join("AGENTS.md");
-    if !agents.exists() {
+    let generated_agents = !agents.exists();
+    if generated_agents {
         write_file(&agents, GENERATED_AGENTS, dry_run)?;
-        let exclusion = command_text("git", &["rev-parse", "--git-path", "info/exclude"], target)?;
-        let exclusion = absolute_from(target, Path::new(&exclusion));
-        let current = fs::read_to_string(&exclusion).unwrap_or_default();
-        let mut next = current.clone();
-        for entry in ["/.codex/", "/AGENTS.md"] {
-            if !current.lines().any(|line| line == entry) {
-                if !next.is_empty() && !next.ends_with('\n') {
-                    next.push('\n');
-                }
-                next.push_str(entry);
+    }
+    let exclusion = command_text("git", &["rev-parse", "--git-path", "info/exclude"], target)?;
+    let exclusion = absolute_from(target, Path::new(&exclusion));
+    let current = fs::read_to_string(&exclusion).unwrap_or_default();
+    let mut next = current.clone();
+    for entry in [Some("/.codex/"), generated_agents.then_some("/AGENTS.md")]
+        .into_iter()
+        .flatten()
+    {
+        if !current.lines().any(|line| line == entry) {
+            if !next.is_empty() && !next.ends_with('\n') {
                 next.push('\n');
             }
+            next.push_str(entry);
+            next.push('\n');
         }
-        if next != current {
-            write_file(&exclusion, &next, dry_run)?;
-        }
+    }
+    if next != current {
+        write_file(&exclusion, &next, dry_run)?;
     }
     Ok(())
 }
@@ -3002,6 +3006,47 @@ mod tests {
             ..Options::defaults()
         })
         .is_err());
+    }
+
+    #[test]
+    fn existing_agents_does_not_leave_generated_config_untracked() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-exclude-test-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir_all(root.join(".codex")).expect("create fixture");
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        fs::write(root.join("AGENTS.md"), "Existing instructions\n").unwrap();
+        assert!(Command::new("git")
+            .args(["add", "AGENTS.md"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        fs::write(
+            root.join(".codex/config.toml"),
+            "sandbox_mode = 'workspace-write'\n",
+        )
+        .unwrap();
+        ensure_generated_worktree_config(&root, &root, false).expect("exclude generated config");
+        let status = command_text(
+            "git",
+            &["status", "--porcelain", "--untracked-files=all"],
+            &root,
+        )
+        .unwrap();
+        assert!(!status.contains(".codex"), "{status}");
+        assert!(
+            status.contains("AGENTS.md"),
+            "tracked instructions must not be hidden"
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
