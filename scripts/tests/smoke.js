@@ -824,10 +824,15 @@ fs.writeFileSync(path.join(stateTestDir, 'fpasoterm', 'User', 'config.toml'), [
   '[keybindings]',
   'prefix = "Ctrl+Alt"',
   '',
+  '[plugins]',
+  'enabled = ["plugins/versioned.js"]',
 ].join('\n'));
+fs.mkdirSync(path.join(stateTestDir, 'fpasoterm', 'User', 'plugins'), { recursive: true });
+fs.writeFileSync(path.join(stateTestDir, 'fpasoterm', 'User', 'plugins', 'versioned.js'), '// @fpasoterm-plugin version: 1.2.3\n');
 fs.writeFileSync(path.join(stateTestDir, 'fpasoterm', 'User', 'config.toml.example'), 'old example\n');
 writeWindowState({ window: { width: 1200, height: 900 } });
 const stateConfig = loadConfig();
+assert.equal(stateConfig.pluginUrls[0].version, '1.2.3');
 const generatedExample = fs.readFileSync(path.join(stateTestDir, 'fpasoterm', 'User', 'config.toml.example'), 'utf8');
 assert.match(generatedExample, /# fpasoterm user configuration/);
 assert.match(generatedExample, /rememberBounds = true/);

@@ -237,17 +237,50 @@ fn detected_locale() -> String {
         "FPASOTERM_LOCALE",
     ] {
         if let Ok(value) = env::var(key) {
-            if value
-                .trim()
-                .to_ascii_lowercase()
-                .replace('_', "-")
-                .starts_with("ja")
-            {
-                return "ja".to_string();
+            if let Ok(locale) = normalize_locale(&value) {
+                if locale != "auto" {
+                    return locale;
+                }
+            }
+        }
+    }
+    if let Some(locale) = operating_system_locale() {
+        if let Ok(normalized) = normalize_locale(&locale) {
+            if normalized != "auto" {
+                return normalized;
             }
         }
     }
     "en".to_string()
+}
+
+#[cfg(target_os = "windows")]
+fn operating_system_locale() -> Option<String> {
+    let mut buffer = [0u16; 85];
+    let length = unsafe {
+        windows_sys::Win32::Globalization::GetUserDefaultLocaleName(
+            buffer.as_mut_ptr(),
+            buffer.len() as i32,
+        )
+    };
+    (length > 1).then(|| String::from_utf16_lossy(&buffer[..length as usize - 1]))
+}
+
+#[cfg(target_os = "macos")]
+fn operating_system_locale() -> Option<String> {
+    let output = Command::new("defaults")
+        .args(["read", "-g", "AppleLocale"])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn operating_system_locale() -> Option<String> {
+    None
 }
 
 fn effective_locale(root: &Path, requested: Option<&String>) -> String {

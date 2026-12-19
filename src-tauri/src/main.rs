@@ -890,6 +890,8 @@ struct PluginUrl {
     name: String,
     url: String,
     #[serde(default)]
+    version: String,
+    #[serde(default)]
     allowed_origins: Vec<String>,
     #[serde(default)]
     allowed_tcp_targets: Vec<String>,
@@ -4725,6 +4727,7 @@ fn resolve_direct_plugin_urls(config: &Config, config_dir: &Path) -> Vec<PluginU
             urls.push(PluginUrl {
                 name: name.replace('\\', "/"),
                 url,
+                version: plugin_metadata(&source).version,
                 allowed_origins: plugin_allowed_origins(&source),
                 allowed_tcp_targets: plugin_allowed_tcp_targets(&source),
             });
@@ -14896,10 +14899,12 @@ maxSourceBytes = 8388608
         let value = serde_json::to_value(PluginUrl {
             name: "plugins/example.ts".to_string(),
             url: "file:///tmp/example.js".to_string(),
+            version: "1.2.3".to_string(),
             allowed_origins: vec!["https://www.youtube-nocookie.com".to_string()],
             allowed_tcp_targets: vec!["tcp://127.0.0.1:5900".to_string()],
         })
         .expect("serialize plugin URL");
+        assert_eq!(value["version"], "1.2.3");
         assert_eq!(
             value["allowedOrigins"],
             serde_json::json!(["https://www.youtube-nocookie.com"])

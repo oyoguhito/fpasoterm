@@ -102,6 +102,7 @@ const windowActionsMenuItems = document.getElementById('window-actions-menu-item
 const pluginMenuSection = document.getElementById('plugin-menu-section');
 const pluginMenuToggleButton = document.getElementById('plugin-menu-toggle');
 const pluginCatalogButton = document.getElementById('plugin-catalog');
+const pluginLoadedVersionsButton = document.getElementById('plugin-loaded-versions');
 const terminalKillButton = document.getElementById('terminal-kill');
 const terminalResetButton = document.getElementById('terminal-reset');
 const terminalCopyButton = document.getElementById('terminal-copy');
@@ -364,6 +365,7 @@ const fallbackConfig = {
 let appConfig = fallbackConfig;
 let activeConfigPath = '';
 let pluginUrls = [];
+const loadedPluginVersions = [];
 let pendingPluginCommand = null;
 let pluginVersion = 'unknown';
 let pluginsReady = false;
@@ -698,6 +700,7 @@ function menuText() {
       paste: '貼り付け',
       plugins: 'プラグイン',
       catalog: 'プラグインカタログ',
+      loadedPlugins: '読み込み済みプラグイン',
       window: 'ウィンドウ',
       newWindow: '新規',
       newCwd: '新規 CWD',
@@ -730,6 +733,7 @@ function menuText() {
     paste: 'Paste',
     plugins: 'Plugins',
     catalog: 'Plugin Catalog',
+    loadedPlugins: 'Loaded Plugins',
     window: 'Window',
     newWindow: 'New',
     newCwd: 'New CWD',
@@ -765,6 +769,7 @@ function applyUiLocale() {
   if (languageMenuToggleButton) languageMenuToggleButton.textContent = labels.language;
   if (pluginMenuToggleButton) pluginMenuToggleButton.textContent = labels.plugins;
   if (pluginCatalogButton) pluginCatalogButton.textContent = labels.catalog;
+  if (pluginLoadedVersionsButton) pluginLoadedVersionsButton.textContent = labels.loadedPlugins;
   if (windowActionsMenuToggleButton) windowActionsMenuToggleButton.textContent = labels.window;
   if (uiLocaleAutoButton) {
     uiLocaleAutoButton.textContent = labels.automatic;
@@ -4395,6 +4400,7 @@ async function loadPlugins() {
       script.async = false;
       script.onload = () => {
         const registeredCommandCount = pluginCommands.size - commandCountBeforeLoad;
+        loadedPluginVersions.push({ name: plugin.name, version: plugin.version || '(not declared)' });
         showDiagnostic(`plugin loaded ${plugin.name} commands=${registeredCommandCount} source=${source}`);
         resolve();
       };
@@ -7916,6 +7922,26 @@ diagnosticsLogButton.addEventListener('click', () => {
 
 pluginMenuToggleButton.addEventListener('click', () => {
   setWindowMenuSubmenuOpen('plugins', pluginCommandItems.hidden);
+});
+
+// Report only scripts successfully loaded by this window, with the version
+// captured when that script was cached; an updated file requires a restart.
+pluginLoadedVersionsButton?.addEventListener('click', () => {
+  const japanese = effectiveUiLocale() === 'ja';
+  diagnosticsPanelMode = 'loaded-plugins';
+  setTerminalLogPickerVisible(false);
+  showDiagnosticsTextArea();
+  diagnosticsTitleElement.textContent = menuText().loadedPlugins;
+  diagnosticsElement.value = loadedPluginVersions.length
+    ? loadedPluginVersions.map((plugin) => `${plugin.name}  —  ${plugin.version}`).join('\n')
+    : (japanese ? '読み込み済みのプラグインはありません。' : 'No plugins are loaded.');
+  diagnosticsElement.scrollTop = 0;
+  diagnosticsPathElement.textContent = japanese
+    ? 'このウィンドウの起動時に読み込まれたバージョンです。更新後は再起動してください。'
+    : 'Versions loaded when this window started. Restart after updating plugins.';
+  showDiagnosticsPanel();
+  setWindowMenuOpen(false);
+  diagnosticsElement.focus({ preventScroll: true });
 });
 
 pluginPanelsToggleButton?.addEventListener('click', () => {

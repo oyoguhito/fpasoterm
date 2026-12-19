@@ -912,6 +912,7 @@ function resolvePluginUrls(config, rootDir) {
     return [{
       name: path.relative(rootDir, pluginPath),
       url: pathToFileURL(compiledPath).toString(),
+      version: pluginMetadata(source).version,
       allowedOrigins: pluginAllowedOrigins(source),
       allowedTcpTargets: pluginAllowedTcpTargets(source),
     }];
