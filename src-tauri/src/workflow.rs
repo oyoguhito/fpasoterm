@@ -1147,7 +1147,14 @@ fn launch_terminal(
     }
     let mut process = Command::new(executable);
     #[cfg(windows)]
-    process.env("FPASOTERM_SHELL", windows_workflow_powershell());
+    {
+        use std::os::windows::process::CommandExt;
+        // Give the GUI process its own hidden console rather than inheriting
+        // the Guided console, whose closure would otherwise terminate it.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        process.creation_flags(CREATE_NO_WINDOW);
+        process.env("FPASOTERM_SHELL", windows_workflow_powershell());
+    }
     let child = process
         .args([
             "--cwd",
@@ -1385,7 +1392,7 @@ fn latest_review(workflow: &Workflow) -> Result<Option<(ReviewArtifacts, Value)>
     )))
 }
 
-// Copy the explicit final summary, never raw JSONL or an incomplete review.
+// Copy the explicit final summary or a successful legacy helper transcript.
 fn copy_review_result(root: &Path, branch: &str, locale: &str) -> Result<PathBuf, String> {
     let workflow = workflow_from_state(root, branch)?;
     verify_worktree(Path::new(&workflow.review), root, "Review worktree")?;
@@ -1394,14 +1401,47 @@ fn copy_review_result(root: &Path, branch: &str, locale: &str) -> Result<PathBuf
     if status.get("succeeded").and_then(Value::as_bool) != Some(true) {
         return Err(review_not_ready_message(&status, &artifacts.report, locale));
     }
-    let summary = review_summary_path(&artifacts);
-    let contents = fs::read_to_string(&summary)
-        .map_err(|error| format!("Cannot read {}: {error}", summary.display()))?;
+    let (source, contents) = read_review_copy_content(&artifacts, &status)?;
     if contents.trim().is_empty() {
-        return Err(format!("Review result is empty: {}", summary.display()));
+        return Err(format!("Review result is empty: {}", source.display()));
     }
     super::clipboard_write_cli(contents)?;
-    Ok(summary)
+    Ok(source)
+}
+
+fn read_review_copy_content(
+    artifacts: &ReviewArtifacts,
+    status: &Value,
+) -> Result<(PathBuf, String), String> {
+    const MAX_COPY_BYTES: u64 = 4 * 1024 * 1024;
+    let summary = review_summary_path(artifacts);
+    let source = if summary.exists() || status.get("summary").is_some() {
+        summary
+    } else {
+        // The former Node helper recorded successful plain-text transcripts
+        // without a summary field; native captures do not use this fallback.
+        artifacts.report.clone()
+    };
+    if !path_within(&artifacts.directory, &source) {
+        return Err(
+            "Review artifacts must remain inside the generated Review worktree.".to_string(),
+        );
+    }
+    let mut bytes = Vec::new();
+    File::open(&source)
+        .map_err(|error| format!("Cannot read {}: {error}", source.display()))?
+        .take(MAX_COPY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Cannot read {}: {error}", source.display()))?;
+    if bytes.len() as u64 > MAX_COPY_BYTES {
+        return Err(format!(
+            "Review result is too large to copy: {}",
+            source.display()
+        ));
+    }
+    let contents =
+        String::from_utf8(bytes).map_err(|error| format!("Review result is not UTF-8: {error}"))?;
+    Ok((source, contents))
 }
 
 fn review_not_ready_message(status: &Value, report: &Path, locale: &str) -> String {
@@ -3186,6 +3226,42 @@ sandbox_mode = "danger-full-access"
         );
         assert!(interrupted.contains("中断または失敗"));
         assert!(interrupted.contains('5'));
+    }
+
+    #[test]
+    fn review_copy_supports_legacy_transcripts_without_falling_back_for_native_reviews() {
+        let worktree = env::temp_dir().join(format!(
+            "fpasoterm-review-copy-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let directory = worktree.join(".codex").join(REVIEW_DIRECTORY);
+        fs::create_dir_all(&directory).unwrap();
+        let artifacts = ReviewArtifacts {
+            report: directory.join("review-test.log"),
+            status: directory.join("review-test.json"),
+            directory: directory.clone(),
+        };
+        fs::write(&artifacts.report, "legacy review result").unwrap();
+        let (source, result) =
+            read_review_copy_content(&artifacts, &json!({"succeeded": true})).unwrap();
+        assert_eq!(source, artifacts.report);
+        assert_eq!(result, "legacy review result");
+        assert!(read_review_copy_content(
+            &artifacts,
+            &json!({"succeeded": true, "summary": "missing"})
+        )
+        .is_err());
+        let summary = review_summary_path(&artifacts);
+        fs::write(&summary, "native result").unwrap();
+        let (source, result) = read_review_copy_content(
+            &artifacts,
+            &json!({"succeeded": true, "summary": "present"}),
+        )
+        .unwrap();
+        assert_eq!(source, summary);
+        assert_eq!(result, "native result");
+        fs::remove_dir_all(worktree).unwrap();
     }
 
     #[test]
