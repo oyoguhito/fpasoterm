@@ -890,15 +890,17 @@ fn init(root: &Path, options: &Options) -> Result<(), String> {
 fn start(root: &Path, options: &Options) -> Result<(), String> {
     let branch = require_branch(options)?;
     ensure_config(root, options)?;
-    if !git_success(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{}^{{commit}}", options.base),
-        ],
-    ) {
+    if !(options.dry_run && options.source_ref.is_some())
+        && !git_success(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{}^{{commit}}", options.base),
+            ],
+        )
+    {
         return Err(format!(
             "Base ref does not resolve to a commit: {}",
             options.base
@@ -1288,16 +1290,20 @@ fn review_artifacts_from_options(
     })?;
     let report = absolute(report)?;
     let status = absolute(status)?;
-    if !path_within(&directory, &report) || !path_within(&directory, &status) {
+    let artifacts = ReviewArtifacts {
+        directory,
+        report,
+        status,
+    };
+    if !path_within(&artifacts.directory, &artifacts.report)
+        || !path_within(&artifacts.directory, &artifacts.status)
+        || !path_within(&artifacts.directory, &review_summary_path(&artifacts))
+    {
         return Err(
             "Review artifacts must remain inside the generated Review worktree.".to_string(),
         );
     }
-    Ok(ReviewArtifacts {
-        directory,
-        report,
-        status,
-    })
+    Ok(artifacts)
 }
 
 fn feedback_artifacts(workflow: &Workflow, feedback: &Path) -> Result<FeedbackArtifacts, String> {
@@ -1415,14 +1421,15 @@ fn latest_review(workflow: &Workflow) -> Result<Option<(ReviewArtifacts, Value)>
             "Review artifacts must remain inside the generated Review worktree.".to_string(),
         );
     }
-    Ok(Some((
-        ReviewArtifacts {
-            directory,
-            report,
-            status,
-        },
-        metadata,
-    )))
+    let artifacts = ReviewArtifacts {
+        directory,
+        report,
+        status,
+    };
+    if !path_within(&artifacts.directory, &review_summary_path(&artifacts)) {
+        return Err("Review summary must remain inside the generated Review worktree.".to_string());
+    }
+    Ok(Some((artifacts, metadata)))
 }
 
 // Copy the explicit final summary or a successful legacy helper transcript.
@@ -2451,14 +2458,17 @@ fn restore(root: &Path, options: &Options) -> Result<(), String> {
 }
 
 const GUIDED_CANCELLED: &str = "__fpasoterm_guided_cancelled__";
+const GUIDED_INPUT_ERROR: &str = "Interactive input error: ";
 
 fn prompt_raw(prompt: &str) -> Result<String, String> {
     print!("{prompt}");
-    io::stdout().flush().map_err(|error| error.to_string())?;
+    io::stdout()
+        .flush()
+        .map_err(|error| format!("{GUIDED_INPUT_ERROR}{error}"))?;
     let mut value = String::new();
     let read = io::stdin()
         .read_line(&mut value)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("{GUIDED_INPUT_ERROR}{error}"))?;
     if read == 0 {
         return Err("Interactive input was closed.".to_string());
     }
@@ -2560,6 +2570,21 @@ fn fetch_remote_review_target(
     Ok(target.source_ref())
 }
 
+fn fetch_remote_review_base(root: &Path, base: &str, dry_run: bool) -> Result<String, String> {
+    let branch = base
+        .strip_prefix("refs/heads/")
+        .or_else(|| base.strip_prefix("refs/remotes/origin/"))
+        .or_else(|| base.strip_prefix("origin/"))
+        .unwrap_or(base);
+    if !valid_branch_name(branch) {
+        return Err("Enter a valid origin comparison branch.".to_string());
+    }
+    let destination = format!("refs/remotes/origin/fpasoterm-review/base/{branch}");
+    let spec = format!("+refs/heads/{branch}:{destination}");
+    run_git(root, &["fetch", "--no-tags", "origin", &spec], dry_run)?;
+    Ok(destination)
+}
+
 fn github_repo_identity(value: &str) -> Option<String> {
     let value = value.trim().trim_end_matches('/');
     let path = value
@@ -2591,8 +2616,10 @@ fn review_remote_target(root: &Path, target_input: &str, options: &Options) -> R
         }
     }
     let source_ref = fetch_remote_review_target(root, &target, options.dry_run)?;
+    let base_ref = fetch_remote_review_base(root, &options.base, options.dry_run)?;
     let branch = target.workflow_branch();
     let mut setup = options.clone();
+    setup.base = base_ref;
     setup.branch = Some(branch.clone());
     setup.source_ref = Some(source_ref.clone());
     setup.launch = false;
@@ -2742,28 +2769,38 @@ fn choose_guided_locale(root: &Path, options: &Options, locale: &str) -> Result<
 }
 
 fn guided(options: Options) -> Result<(), String> {
+    let mut project = options
+        .project
+        .clone()
+        .unwrap_or(env::current_dir().map_err(|error| error.to_string())?);
+    let mut selected_locale = None;
     loop {
-        match guided_session(options.clone()) {
+        match guided_session(&options, &mut project, &mut selected_locale) {
             Err(error) if error == GUIDED_CANCELLED => {
                 println!("Cancelled. Returning to the menu. / キャンセルしてメニューに戻ります。");
+            }
+            Err(error)
+                if error != "Interactive input was closed."
+                    && !error.starts_with(GUIDED_INPUT_ERROR) =>
+            {
+                eprintln!("{error}\nReturning to the menu. / メニューに戻ります。");
             }
             result => return result,
         }
     }
 }
 
-fn guided_session(options: Options) -> Result<(), String> {
-    let mut project = options
-        .project
-        .clone()
-        .unwrap_or(env::current_dir().map_err(|error| error.to_string())?);
+fn guided_session(
+    options: &Options,
+    project: &mut PathBuf,
+    selected_locale: &mut Option<String>,
+) -> Result<(), String> {
     // Keep the selection made in this session ahead of command-line or
     // environment overrides until the menu is closed. This makes changing the
     // language visible in the very next redraw; those overrides still apply
     // when a new workflow command is started.
-    let mut selected_locale = None;
     loop {
-        let root = match project_root(Some(&project)) {
+        let root = match project_root(Some(project)) {
             Ok(current) => {
                 if options.project.is_none() {
                     guided_source_project(&current).unwrap_or(current)
@@ -2822,8 +2859,8 @@ fn guided_session(options: Options) -> Result<(), String> {
                 println!("Choose a Git project before saving the language / 言語を保存する前に Git プロジェクトを選択してください。");
                 continue;
             }
-            selected_locale = Some(choose_guided_locale(&root, &options, &locale)?);
-            project = root;
+            *selected_locale = Some(choose_guided_locale(&root, options, &locale)?);
+            *project = root;
             continue;
         }
         let project_input = prompt(text(
@@ -2840,8 +2877,8 @@ fn guided_session(options: Options) -> Result<(), String> {
                 }
             }
         } else {
-            project = PathBuf::from(project_input);
-            project_root(Some(&project))?
+            *project = PathBuf::from(project_input);
+            project_root(Some(project))?
         };
         match choice.as_str() {
             "10" => {
@@ -2973,7 +3010,7 @@ fn guided_session(options: Options) -> Result<(), String> {
                     Ok(RemoteReviewTarget::PullRequest { number }) => format!("PR #{number}"),
                     Err(error) => {
                         println!("{error}");
-                        project = root;
+                        *project = root;
                         continue;
                     }
                 };
@@ -3065,7 +3102,7 @@ fn guided_session(options: Options) -> Result<(), String> {
             "7" => status(&root, &options)?,
             _ => unreachable!("guided choice was validated before dispatch"),
         }
-        project = root;
+        *project = root;
     }
 }
 
@@ -3312,6 +3349,103 @@ sandbox_mode = "danger-full-access"
             &directory,
             &directory.join("nested").join("outside.json")
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn review_summary_rejects_symlinks_before_capture() {
+        use std::os::unix::fs::symlink;
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-summary-test-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let directory = root.join(".codex").join(REVIEW_DIRECTORY);
+        fs::create_dir_all(&directory).unwrap();
+        let artifacts = ReviewArtifacts {
+            report: directory.join("review-test.log"),
+            status: directory.join("review-test.json"),
+            directory: directory.clone(),
+        };
+        let outside = root.join("outside.md");
+        fs::write(&outside, "outside").unwrap();
+        symlink(&outside, review_summary_path(&artifacts)).unwrap();
+        let workflow = Workflow {
+            branch: "test".to_string(),
+            base: "main".to_string(),
+            key: "test".to_string(),
+            worktree_root: root.to_string_lossy().to_string(),
+            develop: root.to_string_lossy().to_string(),
+            review: root.to_string_lossy().to_string(),
+            created_at: String::new(),
+        };
+        let mut options = Options::defaults();
+        options.review_report = Some(artifacts.report);
+        options.review_status = Some(artifacts.status);
+        assert!(review_artifacts_from_options(&workflow, &options).is_err());
+        assert_eq!(fs::read_to_string(outside).unwrap(), "outside");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remote_base_is_fetched_even_without_a_local_tracking_ref() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-base-test-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let origin = root.join("origin.git");
+        let producer = root.join("producer");
+        let consumer = root.join("consumer");
+        fs::create_dir_all(&root).unwrap();
+        assert!(Command::new("git")
+            .args(["init", "--bare", "-q"])
+            .arg(&origin)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .arg(&producer)
+            .status()
+            .unwrap()
+            .success());
+        run_git(
+            &producer,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&producer, &["config", "user.name", "Test"], false).unwrap();
+        fs::write(producer.join("file"), "content").unwrap();
+        run_git(&producer, &["add", "file"], false).unwrap();
+        run_git(&producer, &["commit", "-qm", "initial"], false).unwrap();
+        run_git(&producer, &["branch", "release/1.8"], false).unwrap();
+        run_git(
+            &producer,
+            &["push", origin.to_str().unwrap(), "release/1.8"],
+            false,
+        )
+        .unwrap();
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .arg(&consumer)
+            .status()
+            .unwrap()
+            .success());
+        run_git(
+            &consumer,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+            false,
+        )
+        .unwrap();
+        let reference = fetch_remote_review_base(&consumer, "release/1.8", false).unwrap();
+        assert!(git_success(
+            &consumer,
+            &["rev-parse", "--verify", &format!("{reference}^{{commit}}")]
+        ));
+        assert!(fetch_remote_review_base(&consumer, "../bad", false).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
