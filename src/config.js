@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -913,6 +914,7 @@ function resolvePluginUrls(config, rootDir) {
       name: path.relative(rootDir, pluginPath),
       url: pathToFileURL(compiledPath).toString(),
       version: pluginMetadata(source).version,
+      fingerprint: crypto.createHash('sha256').update(source, 'utf8').digest('hex'),
       allowedOrigins: pluginAllowedOrigins(source),
       allowedTcpTargets: pluginAllowedTcpTargets(source),
     }];

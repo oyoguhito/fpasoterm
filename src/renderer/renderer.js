@@ -4400,7 +4400,7 @@ async function loadPlugins() {
       script.async = false;
       script.onload = () => {
         const registeredCommandCount = pluginCommands.size - commandCountBeforeLoad;
-        loadedPluginVersions.push({ name: plugin.name, version: plugin.version || '(not declared)' });
+        loadedPluginVersions.push({ name: plugin.name, version: plugin.version || '(not declared)', fingerprint: plugin.fingerprint || '' });
         showDiagnostic(`plugin loaded ${plugin.name} commands=${registeredCommandCount} source=${source}`);
         resolve();
       };
@@ -7933,7 +7933,7 @@ pluginLoadedVersionsButton?.addEventListener('click', () => {
   showDiagnosticsTextArea();
   diagnosticsTitleElement.textContent = menuText().loadedPlugins;
   diagnosticsElement.value = loadedPluginVersions.length
-    ? loadedPluginVersions.map((plugin) => `${plugin.name}  —  ${plugin.version}`).join('\n')
+    ? loadedPluginVersions.map((plugin) => `${plugin.name}  —  ${plugin.version}\n  SHA-256: ${plugin.fingerprint || '(unavailable)'}`).join('\n\n')
     : (japanese ? '読み込み済みのプラグインはありません。' : 'No plugins are loaded.');
   diagnosticsElement.scrollTop = 0;
   diagnosticsPathElement.textContent = japanese

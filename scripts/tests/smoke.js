@@ -426,7 +426,7 @@ assert.match(bin, /\.fpasoterm-normal-build\.json/);
 assert.match(bin, /cargo', \['build', '--manifest-path'/);
 assert.match(bin, /launcher mode=\$\{options\.dev \? 'debug-binary' : 'binary'\}/);
 assert.match(bin, /const tauriBinary = preparedBinary \|\| await buildTauriBinary\(options\)/);
-assert.match(bin, /src-tauri\/src\/main\.rs/);
+assert.match(bin, /'src-tauri\/src'/);
 assert.doesNotMatch(bin, new RegExp(`--${'ozo'}${'ne'}-platform`));
 assert.doesNotMatch(bin, new RegExp(`FPASOTERM_${'OZONE'}_PLATFORM`));
 assert.doesNotMatch(bin, new RegExp(`--disable-${'g'}${'pu'}`));
@@ -833,6 +833,7 @@ fs.writeFileSync(path.join(stateTestDir, 'fpasoterm', 'User', 'config.toml.examp
 writeWindowState({ window: { width: 1200, height: 900 } });
 const stateConfig = loadConfig();
 assert.equal(stateConfig.pluginUrls[0].version, '1.2.3');
+assert.equal(stateConfig.pluginUrls[0].fingerprint, require('node:crypto').createHash('sha256').update('// @fpasoterm-plugin version: 1.2.3\n').digest('hex'));
 const generatedExample = fs.readFileSync(path.join(stateTestDir, 'fpasoterm', 'User', 'config.toml.example'), 'utf8');
 assert.match(generatedExample, /# fpasoterm user configuration/);
 assert.match(generatedExample, /rememberBounds = true/);

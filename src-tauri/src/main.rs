@@ -17,7 +17,7 @@ use rustls::{
     ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme,
 };
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -891,6 +891,8 @@ struct PluginUrl {
     url: String,
     #[serde(default)]
     version: String,
+    #[serde(default)]
+    fingerprint: String,
     #[serde(default)]
     allowed_origins: Vec<String>,
     #[serde(default)]
@@ -4728,6 +4730,7 @@ fn resolve_direct_plugin_urls(config: &Config, config_dir: &Path) -> Vec<PluginU
                 name: name.replace('\\', "/"),
                 url,
                 version: plugin_metadata(&source).version,
+                fingerprint: format!("{:x}", Sha256::digest(source.as_bytes())),
                 allowed_origins: plugin_allowed_origins(&source),
                 allowed_tcp_targets: plugin_allowed_tcp_targets(&source),
             });
@@ -14900,11 +14903,13 @@ maxSourceBytes = 8388608
             name: "plugins/example.ts".to_string(),
             url: "file:///tmp/example.js".to_string(),
             version: "1.2.3".to_string(),
+            fingerprint: "example".to_string(),
             allowed_origins: vec!["https://www.youtube-nocookie.com".to_string()],
             allowed_tcp_targets: vec!["tcp://127.0.0.1:5900".to_string()],
         })
         .expect("serialize plugin URL");
         assert_eq!(value["version"], "1.2.3");
+        assert_eq!(value["fingerprint"], "example");
         assert_eq!(
             value["allowedOrigins"],
             serde_json::json!(["https://www.youtube-nocookie.com"])

@@ -1960,10 +1960,12 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
         json!({})
     };
     if resume
-        && (!prior
+        && (!(prior
             .get("inProgress")
             .and_then(Value::as_bool)
             .unwrap_or(false)
+            || (prior.get("launching").and_then(Value::as_bool) == Some(true)
+                && feedback_still_running(&prior)))
             || prior
                 .get("succeeded")
                 .and_then(Value::as_bool)
@@ -2032,7 +2034,7 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
     if exit_code != 0 {
         let hint = codex_failure_hint(&artifacts.report);
         return Err(format!(
-            "Codex review exited with code {exit_code}.{}\nTranscript: {}\nFix the reported Codex error, then choose Guided 4 or run fpasoterm workflow resume-review --project {} --branch {}.",
+            "Codex review exited with code {exit_code}.{}\nTranscript: {}\nFix the reported Codex error, then choose Guided 5 or run fpasoterm workflow resume-review --project {} --branch {}.",
             hint.map(|value| format!(" Last record: {value}")).unwrap_or_default(),
             artifacts.report.display(),
             shell_quote(&root.to_string_lossy()),
@@ -2092,20 +2094,34 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
             return Err("Review worktree revision changed after the interruption. Start a new sync-review instead.".to_string());
         }
     }
-    let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "attempt": metadata.get("attempt").and_then(Value::as_u64).unwrap_or(1) + 1, "handoff": options.handoff || metadata.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": true, "pid": std::process::id(), "resumedAt": now_id() });
+    let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "attempt": metadata.get("attempt").and_then(Value::as_u64).unwrap_or(1) + 1, "handoff": options.handoff || metadata.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "launching": true, "launchingAt": unix_seconds(), "resumedAt": now_id() });
     write_json(&artifacts.status, &status, false)?;
     let mut resumed = options.clone();
     resumed.handoff = status
         .get("handoff")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    open_windows(
+    if let Err(error) = open_windows(
         root,
         &workflow,
         &resumed,
         WindowAction::ResumeReview,
-        Some(artifacts),
-    )
+        Some(artifacts.clone()),
+    ) {
+        let mut failed = status;
+        failed["launching"] = json!(false);
+        failed["error"] = json!(error);
+        write_json(&artifacts.status, &failed, false)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn review_resume_prompt(locale: &str) -> String {
@@ -2127,6 +2143,15 @@ fn feedback_prompt(path: &Path, locale: &str) -> String {
 // Missing process metadata is treated conservatively: an unknown owner must
 // not be mistaken for a stopped task and started twice.
 fn feedback_still_running(status: &Value) -> bool {
+    if status.get("launching").and_then(Value::as_bool) == Some(true) {
+        // The window may be closed before capture-review starts. A short
+        // reservation prevents immediate duplicate launches without tying the
+        // Review lifetime to the long-lived Guided process.
+        return status
+            .get("launchingAt")
+            .and_then(Value::as_u64)
+            .is_some_and(|started| unix_seconds().saturating_sub(started) < 15);
+    }
     if status.get("inProgress").and_then(Value::as_bool) != Some(true) {
         return false;
     }
@@ -2212,20 +2237,30 @@ fn capture_feedback(root: &Path, options: &Options) -> Result<(), String> {
         None,
     );
     let append = artifacts.log.exists();
-    if append {
-        let mut log = OpenOptions::new()
-            .append(true)
-            .open(&artifacts.log)
-            .map_err(|error| error.to_string())?;
-        writeln!(log, "\n\n===== Review feedback retry {} =====", now_id())
-            .map_err(|error| error.to_string())?;
-    }
     println!(
         "Delivering saved Review feedback (attempt {attempt}). State: {}\nLog: {}",
         artifacts.status.display(),
         artifacts.log.display()
     );
-    let exit_code = run_codex_to_log(&codex, &arguments, &develop, &artifacts.log, append)?;
+    let execution = (|| -> Result<i32, String> {
+        if append {
+            let mut log = OpenOptions::new()
+                .append(true)
+                .open(&artifacts.log)
+                .map_err(|error| error.to_string())?;
+            writeln!(log, "\n\n===== Review feedback retry {} =====", now_id())
+                .map_err(|error| error.to_string())?;
+        }
+        run_codex_to_log(&codex, &arguments, &develop, &artifacts.log, append)
+    })();
+    let exit_code = match execution {
+        Ok(code) => code,
+        Err(error) => {
+            let failed = json!({ "version": 1, "feedback": artifacts.feedback, "log": artifacts.log, "branch": workflow.branch, "attempt": attempt, "inProgress": false, "succeeded": false, "pid": Value::Null, "completedAt": now_id(), "error": error });
+            write_json(&artifacts.status, &failed, false)?;
+            return Err(error);
+        }
+    };
     let completed = json!({ "version": 1, "feedback": artifacts.feedback, "log": artifacts.log, "branch": workflow.branch, "attempt": attempt, "inProgress": false, "succeeded": exit_code == 0, "pid": Value::Null, "startedAt": starting.get("startedAt").cloned().unwrap_or(Value::Null), "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null });
     write_json(&artifacts.status, &completed, false)?;
     if exit_code != 0 {
@@ -2248,6 +2283,13 @@ fn wait_review_handoff(root: &Path, options: &Options) -> Result<(), String> {
     let metadata = loop {
         if artifacts.status.exists() {
             let status = read_json_value(&artifacts.status)?;
+            if status.get("launching").and_then(Value::as_bool) == Some(true) {
+                if !feedback_still_running(&status) {
+                    return Err("Review did not start; choose Guided 5 to retry.".to_string());
+                }
+                thread::sleep(Duration::from_millis(500));
+                continue;
+            }
             if !status
                 .get("inProgress")
                 .and_then(Value::as_bool)
@@ -3276,6 +3318,58 @@ sandbox_mode = "danger-full-access"
         assert!(!feedback_still_running(
             &json!({"inProgress": false, "pid": std::process::id()})
         ));
+        assert!(feedback_still_running(
+            &json!({"launching": true, "launchingAt": unix_seconds()})
+        ));
+        assert!(!feedback_still_running(
+            &json!({"launching": true, "launchingAt": 1, "pid": std::process::id()})
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn feedback_spawn_failure_records_a_retryable_error() {
+        let parent = env::temp_dir().join(format!(
+            "fpasoterm-feedback-test-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let root = parent.join("project");
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        fs::write(root.join("file"), "content").unwrap();
+        run_git(&root, &["add", "file"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "initial"], false).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("feature/test".to_string());
+        options.launch = false;
+        start(&root, &options).unwrap();
+        let workflow = workflow_from_state(&root, "feature/test").unwrap();
+        let directory = PathBuf::from(&workflow.develop)
+            .join(".codex")
+            .join(FEEDBACK_DIRECTORY);
+        fs::create_dir_all(&directory).unwrap();
+        let feedback = directory.join("review-test-feedback.md");
+        fs::write(&feedback, "review feedback").unwrap();
+        options.feedback_file = Some(feedback.clone());
+        options.codex = Some(parent.join("missing-codex").to_string_lossy().to_string());
+        assert!(capture_feedback(&root, &options).is_err());
+        let artifacts = feedback_artifacts(&workflow, &feedback).unwrap();
+        let status = read_json_value(&artifacts.status).unwrap();
+        assert_eq!(status["inProgress"], false);
+        assert_eq!(status["succeeded"], false);
+        assert!(status["error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()));
+        assert!(!feedback_still_running(&status));
+        fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
