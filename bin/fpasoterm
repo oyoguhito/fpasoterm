@@ -3350,7 +3350,7 @@ function isBuiltBinaryCurrent(candidate) {
 // Tracks source files that require rebuilding the Tauri binary when changed.
 function latestRuntimeSourceMtime() {
   return [
-    'src-tauri/src/main.rs',
+    'src-tauri/src',
     'src-tauri/Cargo.toml',
     'src-tauri/Cargo.lock',
     'src-tauri/build.rs',
