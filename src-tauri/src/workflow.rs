@@ -1127,7 +1127,12 @@ fn codex_command(
     parts.join(" ")
 }
 
-fn launch_terminal(cwd: &Path, title: &str, command: &str, dry_run: bool) -> Result<(), String> {
+fn launch_terminal(
+    cwd: &Path,
+    title: &str,
+    command: &str,
+    dry_run: bool,
+) -> Result<Option<u32>, String> {
     let executable = env::current_exe()
         .map_err(|error| format!("could not locate fpasoterm executable: {error}"))?;
     println!(
@@ -1138,12 +1143,12 @@ fn launch_terminal(cwd: &Path, title: &str, command: &str, dry_run: bool) -> Res
         shell_quote(command)
     );
     if dry_run {
-        return Ok(());
+        return Ok(None);
     }
     let mut process = Command::new(executable);
     #[cfg(windows)]
     process.env("FPASOTERM_SHELL", windows_workflow_powershell());
-    process
+    let child = process
         .args([
             "--cwd",
             cwd.to_string_lossy().as_ref(),
@@ -1157,7 +1162,7 @@ fn launch_terminal(cwd: &Path, title: &str, command: &str, dry_run: bool) -> Res
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| format!("could not open fpasoterm window: {error}"))?;
-    Ok(())
+    Ok(Some(child.id()))
 }
 
 fn tile_windows() -> Result<(), String> {
@@ -1180,14 +1185,27 @@ fn tile_windows() -> Result<(), String> {
     Ok(())
 }
 
-fn tile_after_launch(options: &Options) {
+fn tile_after_launch(options: &Options, launched_pid: Option<u32>) {
     if options.tile && !options.dry_run {
-        // Wait until the spawned process has registered its window. This keeps
-        // the Guided and Develop windows visible side by side from step one.
-        thread::sleep(Duration::from_millis(800));
-        if let Err(error) = tile_windows() {
-            eprintln!("{error}");
+        // Do not tile an already registered window before the new one appears.
+        // WebView initialization can take considerably longer than 800 ms.
+        for _ in 0..100 {
+            if launched_pid.is_some_and(|pid| {
+                super::live_arrange_instances()
+                    .iter()
+                    .any(|instance| instance.pid == pid)
+            }) {
+                // The marker is written before the arrange listener starts;
+                // allow it and the startup size restoration to initialize.
+                thread::sleep(Duration::from_millis(800));
+                if let Err(error) = tile_windows() {
+                    eprintln!("{error}");
+                }
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
         }
+        eprintln!("Could not Tile fpasoterm windows: the new window did not register within 10 seconds. Check whether the window opened; you can retry with fpasoterm --tile.");
     }
 }
 
@@ -1368,13 +1386,13 @@ fn latest_review(workflow: &Workflow) -> Result<Option<(ReviewArtifacts, Value)>
 }
 
 // Copy the explicit final summary, never raw JSONL or an incomplete review.
-fn copy_review_result(root: &Path, branch: &str) -> Result<PathBuf, String> {
+fn copy_review_result(root: &Path, branch: &str, locale: &str) -> Result<PathBuf, String> {
     let workflow = workflow_from_state(root, branch)?;
     verify_worktree(Path::new(&workflow.review), root, "Review worktree")?;
     let (artifacts, status) = latest_review(&workflow)?
         .ok_or_else(|| "No Review result was found for this workflow.".to_string())?;
     if status.get("succeeded").and_then(Value::as_bool) != Some(true) {
-        return Err("The latest Review has not completed successfully.".to_string());
+        return Err(review_not_ready_message(&status, &artifacts.report, locale));
     }
     let summary = review_summary_path(&artifacts);
     let contents = fs::read_to_string(&summary)
@@ -1384,6 +1402,15 @@ fn copy_review_result(root: &Path, branch: &str) -> Result<PathBuf, String> {
     }
     super::clipboard_write_cli(contents)?;
     Ok(summary)
+}
+
+fn review_not_ready_message(status: &Value, report: &Path, locale: &str) -> String {
+    let message = if feedback_still_running(status) {
+        text(locale, "Review is still running. Wait for 'Review completed' in the Review window, then choose 10 again.", "Review は実行中です。Review ウィンドウに完了が表示されてから、もう一度 10 を選んでください。")
+    } else {
+        text(locale, "The latest Review was interrupted or failed. Check the Review window or transcript; to continue an interrupted Review, choose 5.", "最新の Review は中断または失敗しました。Review ウィンドウまたは transcript を確認してください。中断した Review は 5 から再開できます。")
+    };
+    format!("{message}\nTranscript: {}", report.display())
 }
 
 fn latest_feedback(workflow: &Workflow) -> Result<Option<FeedbackArtifacts>, String> {
@@ -1419,7 +1446,7 @@ fn open_windows(
     let review = PathBuf::from(&workflow.review);
     match action {
         WindowAction::Start => {
-            launch_terminal(
+            let launched_pid = launch_terminal(
                 &develop,
                 &format!("{title_prefix} - Develop"),
                 &codex_command(&codex, &develop, "develop", None, &locale, None),
@@ -1434,7 +1461,7 @@ fn open_windows(
                 )
             );
             println!("Review is ready after a clean commit: fpasoterm workflow sync-review --project {} --branch {}", shell_quote(&root.to_string_lossy()), shell_quote(&workflow.branch));
-            tile_after_launch(options);
+            tile_after_launch(options, launched_pid);
         }
         WindowAction::Review | WindowAction::ResumeReview => {
             let resume = matches!(action, WindowAction::ResumeReview);
@@ -1460,7 +1487,7 @@ fn open_windows(
             if resume {
                 review_args.push("--resume-review".to_string());
             }
-            launch_terminal(
+            let launched_pid = launch_terminal(
                 &review,
                 &format!(
                     "{title_prefix} - Review{}",
@@ -1501,14 +1528,16 @@ fn open_windows(
                     options.dry_run,
                 )?;
             }
-            tile_after_launch(options);
+            tile_after_launch(options, launched_pid);
         }
-        WindowAction::Resume => launch_terminal(
-            &develop,
-            &format!("{title_prefix} - Develop (resumed)"),
-            &codex_command(&codex, &develop, "resume", None, &locale, None),
-            options.dry_run,
-        )?,
+        WindowAction::Resume => {
+            launch_terminal(
+                &develop,
+                &format!("{title_prefix} - Develop (resumed)"),
+                &codex_command(&codex, &develop, "resume", None, &locale, None),
+                options.dry_run,
+            )?;
+        }
         WindowAction::ResumeFeedback => {
             let artifacts = latest_feedback(workflow)?.ok_or_else(|| {
                 "No saved Review feedback was found. Run sync-review with --handoff first."
@@ -2744,7 +2773,7 @@ fn guided_session(options: Options) -> Result<(), String> {
         match choice.as_str() {
             "10" => {
                 let branch = prompt_saved_workflow_branch(&root, "copy review", &locale)?;
-                match copy_review_result(&root, &branch) {
+                match copy_review_result(&root, &branch, &locale) {
                     Ok(path) => println!(
                         "{} {}",
                         text(
@@ -3137,6 +3166,26 @@ sandbox_mode = "danger-full-access"
         assert!(!feedback_still_running(
             &json!({"inProgress": false, "pid": std::process::id()})
         ));
+    }
+
+    #[test]
+    fn review_copy_explains_running_and_interrupted_states() {
+        let report = Path::new("review.log");
+        let running = review_not_ready_message(
+            &json!({"inProgress": true, "pid": std::process::id()}),
+            report,
+            "ja",
+        );
+        assert!(running.contains("実行中"));
+        assert!(running.contains("10"));
+        assert!(running.contains("review.log"));
+        let interrupted = review_not_ready_message(
+            &json!({"inProgress": false, "succeeded": false}),
+            report,
+            "ja",
+        );
+        assert!(interrupted.contains("中断または失敗"));
+        assert!(interrupted.contains('5'));
     }
 
     #[test]
