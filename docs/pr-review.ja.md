@@ -54,13 +54,24 @@ revisionを確認できます。`git fetch` だけではcurrent branchは変わ�
 手順としては不十分です。
 
 まずは古いStart menu、pinned shortcut、Path上のexecutableを起動しない、生成済みの
-direct binaryを確認します。CLI出力はPowerShellがGUI-subsystem executableの終了を待つよう、
-生成された`.cmd` wrapperを使用します。
+direct binaryを確認します。console-subsystem executable は PowerShell で CLI command の終了を待ち、
+guided workflow の入力を直接受け取ります。
 
 ```powershell
-.\src-tauri\target\release\fpasoterm.cmd --version
+.\src-tauri\target\release\fpasoterm.exe --version
+.\src-tauri\target\release\fpasoterm.exe workflow guided
 .\src-tauri\target\release\fpasoterm.exe
 ```
+
+レビュー完了後、`workflow guided` の **10) 完了した Review 結果をコピー** から
+対象 workflow を選ぶと、画面外の内容を含む Review 要約全体を OS のクリップボードへ
+コピーできます。Windows、macOS、Linux に対応します。RDP で接続元に貼り付ける場合は、
+RDP のクリップボード共有も有効にしてください。Linux では `wl-copy`、`xclip`、
+または `xsel` が必要です。
+
+**9) GitHub の branch / PR を取得して review** では、PR のマージ先 branch を
+比較先として明示してください。たとえば `release/1.x` 宛ての PR は `main` ではなく
+`release/1.x` を指定します。比較先がローカルに存在しない場合は、先に取得してください。
 
 CLI startupを変更するPRでは、実際のNode launcherも確認します。status lineを表示し、
 windowを待たずPowerShell promptが戻ることを確認してください。

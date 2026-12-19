@@ -1848,6 +1848,7 @@ async function main(argv = process.argv.slice(2)) {
 }
 
 if (require.main === module) {
+  writeStderrLine('fpasoterm-agent-workflow is deprecated; use `fpasoterm workflow` from an MSI/EXE installation instead.');
   main().catch((error) => {
     writeStderrLine(`fpasoterm-agent-workflow: ${error.message}`);
     process.exitCode = 1;

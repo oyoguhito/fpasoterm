@@ -258,6 +258,7 @@ for (const file of [
   'src-tauri/capabilities/default.json',
   'src-tauri/tauri.conf.json',
   'src-tauri/src/main.rs',
+  'src-tauri/src/workflow.rs',
   'extra/linux/io.github.oyoguhito.fpasoterm.desktop',
   '.github/workflows/release.yml',
   '.github/pull_request_template.md',
@@ -425,7 +426,7 @@ assert.match(bin, /\.fpasoterm-normal-build\.json/);
 assert.match(bin, /cargo', \['build', '--manifest-path'/);
 assert.match(bin, /launcher mode=\$\{options\.dev \? 'debug-binary' : 'binary'\}/);
 assert.match(bin, /const tauriBinary = preparedBinary \|\| await buildTauriBinary\(options\)/);
-assert.match(bin, /src-tauri\/src\/main\.rs/);
+assert.match(bin, /'src-tauri\/src'/);
 assert.doesNotMatch(bin, new RegExp(`--${'ozo'}${'ne'}-platform`));
 assert.doesNotMatch(bin, new RegExp(`FPASOTERM_${'OZONE'}_PLATFORM`));
 assert.doesNotMatch(bin, new RegExp(`--disable-${'g'}${'pu'}`));
@@ -823,10 +824,16 @@ fs.writeFileSync(path.join(stateTestDir, 'fpasoterm', 'User', 'config.toml'), [
   '[keybindings]',
   'prefix = "Ctrl+Alt"',
   '',
+  '[plugins]',
+  'enabled = ["plugins/versioned.js"]',
 ].join('\n'));
+fs.mkdirSync(path.join(stateTestDir, 'fpasoterm', 'User', 'plugins'), { recursive: true });
+fs.writeFileSync(path.join(stateTestDir, 'fpasoterm', 'User', 'plugins', 'versioned.js'), '// @fpasoterm-plugin version: 1.2.3\n');
 fs.writeFileSync(path.join(stateTestDir, 'fpasoterm', 'User', 'config.toml.example'), 'old example\n');
 writeWindowState({ window: { width: 1200, height: 900 } });
 const stateConfig = loadConfig();
+assert.equal(stateConfig.pluginUrls[0].version, '1.2.3');
+assert.equal(stateConfig.pluginUrls[0].fingerprint, require('node:crypto').createHash('sha256').update('// @fpasoterm-plugin version: 1.2.3\n').digest('hex'));
 const generatedExample = fs.readFileSync(path.join(stateTestDir, 'fpasoterm', 'User', 'config.toml.example'), 'utf8');
 assert.match(generatedExample, /# fpasoterm user configuration/);
 assert.match(generatedExample, /rememberBounds = true/);
@@ -883,8 +890,8 @@ assert.match(buildArtifacts, /Source artifacts skipped/);
 assert.match(buildArtifacts, /npm run build:bundles/);
 assert.match(buildArtifacts, /FPASOTERM_ARTIFACT_LABEL/);
 assert.match(buildArtifacts, /labelArtifactName/);
-assert.match(buildArtifacts, /copyWindowsCommandWrapper/);
-assert.match(buildArtifacts, /fpasoterm\.cmd/);
+assert.match(buildArtifacts, /copyWindowsDevelopmentWrapper/);
+assert.doesNotMatch(buildArtifacts, /windows-cli/);
 assert.match(buildArtifacts, /runMacBundleBuildWithRetry\(buildArgs\)/);
 assert.match(buildArtifacts, /function npmInvocation/);
 assert.match(buildArtifacts, /npm-cli\.js/);
@@ -900,6 +907,24 @@ assert.match(windowsCommandWrapper, /--update-check/);
 assert.match(windowsCommandWrapper, /--doctor/);
 assert.match(windowsCommandWrapper, /FPASOTERM_ARGS/);
 assert.match(windowsCommandWrapper, /--plugin-search/);
+assert.match(windowsCommandWrapper, /workflow/);
+assert.match(windowsCommandWrapper, /--install-completion/);
+const nativeWorkflow = read('src-tauri/src/workflow.rs');
+assert.match(nativeWorkflow, /pub fn run_if_requested/);
+assert.match(nativeWorkflow, /fpasoterm workflow/);
+assert.match(nativeWorkflow, /current_exe\(\)/);
+assert.match(nativeWorkflow, /prompt_saved_workflow_branch/);
+assert.match(nativeWorkflow, /1\) プロジェクトを設定/);
+assert.match(nativeWorkflow, /番号を選択/);
+assert.match(nativeWorkflow, /windows_workflow_powershell/);
+assert.match(nativeWorkflow, /PowerShell single-quoted literal/);
+assert.match(nativeWorkflow, /format!\("& \{command_line\}"\)/);
+assert.match(read('src-tauri/src/main.rs'), /attach_parent_console_for_cli/);
+assert.match(read('src-tauri/src/main.rs'), /CONIN\$/);
+assert.match(read('src-tauri/src/main.rs'), /SetStdHandle\(STD_INPUT_HANDLE/);
+assert.match(read('src-tauri/src/main.rs'), /WriteConsoleW/);
+assert.match(read('src-tauri/src/main.rs'), /--install-completion/);
+assert.doesNotMatch(buildArtifacts, /fpasoterm-\$\{version\}-windows-cli\.cmd/);
 assert.match(windowsCommandWrapper, /--plugin-install/);
 assert.match(windowsCommandWrapper, /--plugin-install-file/);
 assert.match(windowsCommandWrapper, /call "%FPASOTERM_EXE%" %FPASOTERM_ARGS%/);
@@ -1114,7 +1139,8 @@ assert.doesNotMatch(uninstallWindowsPath, /setx/i);
 
 const tauriConfig = read('src-tauri/tauri.conf.json');
 assert.match(tauriConfig, /"withGlobalTauri": true/);
-assert.match(tauriConfig, /img-src 'self' asset: http:\/\/asset\.localhost blob:/);
+assert.match(tauriConfig, /img-src 'self' data: asset: http:\/\/asset\.localhost blob:/);
+assert.match(tauriConfig, /media-src 'self' data: blob: asset: http:\/\/asset\.localhost/);
 assert.match(tauriConfig, /"enableGTKAppId": false/);
 assert.match(tauriConfig, /"macOSPrivateApi": true/);
 assert.match(tauriConfig, /"macOS": \{/);
@@ -1169,7 +1195,9 @@ assert.match(rustBuild, /FPASOTERM_BUILD_COMMIT/);
 assert.match(rustBuild, /jj_working_copy_commit/);
 assert.match(rustBuild, /rev-parse.*HEAD/);
 assert.match(rustBuild, /rerun-if-changed/);
-assert.match(rustMain, /windows_subsystem = "windows"/);
+assert.doesNotMatch(rustMain, /windows_subsystem = "windows"/);
+assert.match(rustMain, /hide_owned_console_for_gui/);
+assert.match(rustMain, /GetConsoleProcessList/);
 assert.match(rustMain, /HELP_TEXT/);
 assert.match(rustMain, /apply_direct_cli_env_overrides/);
 assert.match(rustMain, /set_env_from_cli/);
@@ -1569,8 +1597,15 @@ assert.match(indexHtml, /id="screen-video-toggle"/);
 assert.match(indexHtml, /id="screen-video-show"/);
 assert.match(indexHtml, /id="screen-video-select"/);
 assert.match(indexHtml, /id="screen-video-open-selected"/);
+assert.match(indexHtml, /id="screen-video-open-external"/);
 assert.match(indexHtml, /id="screen-video-delete-selected"/);
 assert.match(indexHtml, /id="screen-video-delete-all"/);
+assert.match(indexHtml, /id="screen-video-preview"/);
+assert.match(indexHtml, /id="screen-media-preview-zoom-out"/);
+assert.match(indexHtml, /id="screen-media-preview-zoom-reset"/);
+assert.match(indexHtml, /id="screen-media-preview-zoom-in"/);
+assert.match(indexHtml, /id="screen-media-preview-fit"/);
+assert.match(indexHtml, /id="screen-media-preview-close"/);
 assert.match(indexHtml, /id="diagnostics-menu-toggle"/);
 assert.match(indexHtml, /id="diagnostics-menu-items"/);
 assert.match(indexHtml, /id="window-actions-menu-toggle"/);
@@ -1657,6 +1692,8 @@ assert.match(indexHtml, /id="screen-screenshot-select"/);
 assert.match(indexHtml, /id="screen-screenshot-open-selected"/);
 assert.match(indexHtml, /id="screen-screenshot-delete-selected"/);
 assert.match(indexHtml, /id="screen-screenshot-delete-all"/);
+assert.match(indexHtml, /id="screen-screenshot-preview"/);
+assert.match(indexHtml, /id="screen-media-preview"/);
 assert.match(indexHtml, />Screenshot</);
 assert.match(indexHtml, />Screenshot Show</);
 assert.match(indexHtml, /src="\.\/terminal-buffer-colors\.js"/);
@@ -2846,7 +2883,7 @@ assert.match(renderer, /Nerd Font \(Powerline\):/);
 assert.match(renderer, /terminalBroadcastTargets/);
 assert.match(renderer, /renderTerminalBroadcastTargets/);
 assert.match(renderer, /targetInstanceIds/);
-assert.match(renderer, /\\x1b\\\]\(777\|52\|7\|133\|9\|99\);/);
+assert.match(renderer, /\\x1b\\\]\(777\|52\|7\|133\|7501\|9\|99\);/);
 assert.match(renderer, /function applyOsc7WorkingDirectory/);
 assert.match(renderer, /function openWindowAtCurrentDirectory/);
 assert.match(renderer, /newWindowAtCwd/);
@@ -3080,8 +3117,64 @@ assert.equal(normalizeUiLocale('ja-JP'), 'ja');
 assert.equal(normalizeUiLocale('ja_JP'), 'ja');
 assert.equal(normalizeUiLocale('en-GB'), 'en');
 assert.equal(normalizeUiLocale('fr-FR'), 'auto');
+const osc7501ParserSource = rendererSource.slice(
+  rendererSource.indexOf('function decodeOsc7501Text'),
+  rendererSource.indexOf('// Removes invisible direction controls'),
+);
+assert.match(osc7501ParserSource, /function parseOsc7501Report/);
+const parseOsc7501Report = vm.runInNewContext(
+  `const OSC7501_MAX_REPORT_BYTES = 4096; ${osc7501ParserSource}; parseOsc7501Report`,
+  { atob, TextDecoder, TextEncoder, Uint8Array },
+);
+const blockedOsc7501 = parseOsc7501Report(
+  'state=blocked:kind=permission:app=codex:msg=UnVuIG5wbSB0ZXN0Pw==',
+);
+assert.equal(blockedOsc7501.state, 'blocked');
+assert.equal(blockedOsc7501.kind, 'permission');
+assert.equal(blockedOsc7501.app, 'codex');
+assert.equal(blockedOsc7501.message, 'Run npm test?');
+assert.equal(parseOsc7501Report('state=clear:id=build/test').id, 'build/test');
+assert.equal(parseOsc7501Report('state=clear:id=bad!'), null);
+assert.equal(parseOsc7501Report('state=clear:id='), null);
+assert.equal(parseOsc7501Report('state=working:msg=AA=='), null);
+assert.equal(parseOsc7501Report('state=blocked:title=%%%'), null);
+assert.equal(parseOsc7501Report('state=working:msg=@@@'), null);
+assert.equal(parseOsc7501Report('state=blocked:unknown=%%%').state, 'blocked');
+assert.equal(parseOsc7501Report('state=unsupported:app=codex'), null);
+assert.equal(parseOsc7501Report(`state=working:msg=${'Q'.repeat(4096)}`), null);
+const osc7501StatusSource = rendererSource.slice(
+  rendererSource.indexOf('function safeOsc7501DisplayText'),
+  rendererSource.indexOf('// Replies only to the fixed OSC 7501 capability query'),
+);
+const osc7501Status = vm.runInNewContext(
+  `const terminalProgramStatusRecords = new Map(); const OSC7501_MAX_RECORDS = 64; function osc7501Enabled() { return true; } ${osc7501StatusSource}; ({ clearOsc7501ProgramStatus, rememberOsc7501ProgramStatus, osc7501TerminalActivityStatus })`,
+  { Map },
+);
+osc7501Status.rememberOsc7501ProgramStatus({
+  state: 'working', id: 'build', app: 'codex', kind: '', progress: null, title: '', message: '',
+});
+osc7501Status.rememberOsc7501ProgramStatus({
+  state: 'blocked', id: 'build/test', app: '', kind: 'permission', progress: null, title: '', message: 'Run tests',
+});
+assert.equal(osc7501Status.osc7501TerminalActivityStatus().state, 'blocked');
+assert.equal(osc7501Status.osc7501TerminalActivityStatus().kind, 'codex');
+osc7501Status.clearOsc7501ProgramStatus('build');
+assert.equal(osc7501Status.osc7501TerminalActivityStatus(), null);
+assert.match(rendererSource, /replyToOsc7501Query/);
+const runtimeOscSource = rendererSource.slice(rendererSource.indexOf('function processRuntimeOsc(data)'), rendererSource.indexOf('function flushFpasotermGraphicsOsc()'));
+const runtimeOsc = vm.runInNewContext(`let pendingOscData = ''; let events = []; function clearOsc7501ProgramStatus() { events.push('reset'); } function renderOsc7501OrProcessActivity() {} function applyOsc7501ProgramStatus(value) { events.push(value); } ${runtimeOscSource}; ({ processRuntimeOsc, events })`);
+runtimeOsc.processRuntimeOsc('\x1b]7501;state=working\x07\x1b');
+runtimeOsc.processRuntimeOsc('c\x1b]7501;state=done\x07');
+assert.deepEqual(Array.from(runtimeOsc.events), ['state=working', 'reset', 'state=done']);
+assert.match(rendererSource, /states=idle,working,done,blocked,error/);
+assert.match(rendererSource, /clearVolatileOsc7501ProgramStatus/);
+assert.match(rendererSource, /acknowledgeOsc7501Completion/);
+assert.match(rendererSource, /match\[1\] === '7501'/);
+assert.match(read('src/renderer/styles.css'), /data-state="blocked"/);
+assert.equal(platformDefaultConfig('linux', 'x64').security.osc7501, true);
 assert.match(rendererSource, /saveScreenScreenshot/);
 assert.match(rendererSource, /listScreenScreenshots/);
+assert.match(rendererSource, /previewScreenScreenshot/);
 assert.match(rendererSource, /showScreenScreenshot/);
 assert.match(rendererSource, /deleteScreenScreenshot/);
 assert.match(rendererSource, /clearScreenScreenshots/);
@@ -3091,15 +3184,22 @@ assert.match(rendererSource, /screen screenshot saved source=/);
 assert.match(rendererSource, /Screenshot Unavailable/);
 assert.match(rustMain, /fn screen_screenshot_save/);
 assert.match(rustMain, /fn screen_screenshot_list/);
+assert.match(rustMain, /fn screen_screenshot_preview/);
 assert.match(rustMain, /fn screen_screenshot_show/);
 assert.match(rustMain, /fn screen_screenshot_delete/);
 assert.match(rustMain, /fn screen_screenshot_clear/);
 assert.match(rustMain, /SCREENSHOT_MAX_BYTES/);
 assert.match(rustMain, /is_screen_screenshot_file_name/);
+assert.match(rendererSource, /showScreenMediaPreview/);
+assert.match(rendererSource, /function returnScreenMediaPreviewToList\(\)/);
+assert.match(rendererSource, /screenMediaPreviewCloseButton/);
+assert.match(read('src\/renderer\/styles.css'), /media-preview-expanded/);
 assert.match(rendererSource, /startScreenVideoRecording/);
 assert.match(rendererSource, /appendScreenVideoRecording/);
 assert.match(rendererSource, /stopScreenVideoRecording/);
 assert.match(rendererSource, /showScreenVideoRecording/);
+assert.match(rendererSource, /previewScreenVideoRecording/);
+assert.match(rendererSource, /openSelectedScreenVideoRecordingExternally/);
 assert.match(rendererSource, /refreshScreenVideoList/);
 assert.match(rendererSource, /openSelectedScreenVideoRecording/);
 assert.match(rendererSource, /getDisplayMedia/);
@@ -3112,6 +3212,9 @@ assert.match(rendererSource, /sourceCanvas\.getBoundingClientRect\(\),[\s\S]*?so
 assert.match(rendererSource, /screenVideoPointer\.pressed \? '#f5d76e' : '#fff'/);
 assert.match(rendererSource, /object-fit: contain/);
 assert.match(rendererSource, /captureStream/);
+assert.match(rustMain, /fn screen_video_recording_preview/);
+assert.match(rustMain, /SCREEN_VIDEO_PREVIEW_MAX_BYTES/);
+assert.match(rustMain, /screen_video_recording_preview_mime_type/);
 assert.match(rendererSource, /video\/mp4/);
 assert.match(rendererSource, /screenVideoFormat/);
 assert.match(rendererSource, /trying terminal canvas .* recording/);

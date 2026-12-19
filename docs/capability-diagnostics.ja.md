@@ -40,6 +40,12 @@ printf '\033[38;2;255;80;80mred \033[38;2;80;220;140mgreen \033[38;2;90;150;255m
   fpasotermはBash promptごとにOSC 7を通知するよう設定します。ほかのshellでは、そのshell側のOSC 7 integrationが必要です。
 - **OSC 133 shell integration:** promptとcommand lifecycle markerはdiagnostics metadataとしてだけ
   保持します。commandを実行したりshell、multiplexer、TUIのworkflowを置き換えたりしません。
+- **OSC 7501 Program Status:** `security.osc7501 = true`が既定です。capability queryへ応答し、
+  reportされた`working`、`blocked`、`done`、`error`をtitlebarのactivity markerへ表示します。
+  reportされた状態はprocess検出より優先し、OSC 7501を送らないtoolでは従来のprocess-based markerを維持します。
+  `done`と`error`は次のterminal inputまで保持し、`working`と`blocked`は次のshell promptで消去します。
+  reportはuntrusted metadataです。textはsize・形式を検証し、tooltipのplain textとしてだけ表示し、
+  commandを実行しません。`security.osc7501 = false`にするとreportを無視しqueryにも応答しません。
 - **OSC 8 hyperlink:** 表示されたOSC 8 linkまたは通常の`http(s)` URLをclickすると明示的な確認dialogを表示します。
   URLのcopyは常に可能です。外部browserでopenするには`security.osc8Open = true`も必要です。自動openはしません。
   absolute pathと`~/` pathはcopy-onlyです。

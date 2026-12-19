@@ -13,6 +13,16 @@ const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fpasoterm-agent-workflo
 const repository = path.join(temporary, 'project');
 const launcherSource = fs.readFileSync(launcher, 'utf8');
 
+if (process.platform !== 'win32') {
+  const nativeStub = path.join(temporary, 'native-workflow-stub');
+  fs.writeFileSync(nativeStub, '#!/usr/bin/env node\nlet input = ""; process.stdin.on("data", c => input += c); process.stdin.on("end", () => { process.stdout.write(JSON.stringify({args: process.argv.slice(2), input})); process.exitCode = 7; });\n', { mode: 0o755 });
+  const forwarded = childProcess.spawnSync(process.execPath, [path.join(root, 'bin', 'fpasoterm'), 'workflow', 'guided', '--locale', 'ja'], {
+    env: { ...process.env, FPASOTERM_TAURI_BIN: nativeStub }, encoding: 'utf8', input: '10\n',
+  });
+  assert.equal(forwarded.status, 7, forwarded.stderr);
+  assert.deepEqual(JSON.parse(forwarded.stdout), { args: ['workflow', 'guided', '--locale', 'ja'], input: '10\n' });
+}
+
 assert.doesNotMatch(
   launcherSource,
   /--approve-for-me/,

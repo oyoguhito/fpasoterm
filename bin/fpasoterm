@@ -3350,7 +3350,7 @@ function isBuiltBinaryCurrent(candidate) {
 // Tracks source files that require rebuilding the Tauri binary when changed.
 function latestRuntimeSourceMtime() {
   return [
-    'src-tauri/src/main.rs',
+    'src-tauri/src',
     'src-tauri/Cargo.toml',
     'src-tauri/Cargo.lock',
     'src-tauri/build.rs',
@@ -3609,8 +3609,27 @@ function validateLaunchProfile(options) {
   selectProfileConfig(readUserConfig(configPath()), profile);
 }
 
+// The native workflow owns its argument grammar and must stay attached to the
+// invoking terminal for prompts, signals and redirected standard streams.
+async function launchNativeWorkflow(args) {
+  const binary = process.env.FPASOTERM_TAURI_BIN || await buildTauriBinary({ dev: false, foreground: true });
+  const child = spawn(binary, args, { stdio: 'inherit', env: process.env });
+  child.on('error', (error) => {
+    console.error(`fpasoterm: could not start workflow: ${error.message}`);
+    process.exitCode = 1;
+  });
+  child.on('exit', (code, signal) => {
+    process.exitCode = signal ? 1 : (code ?? 1);
+  });
+}
+
 let parsedArguments = false;
-try {
+if (process.argv[2] === 'workflow') {
+  launchNativeWorkflow(process.argv.slice(2)).catch((error) => {
+    console.error(`fpasoterm: could not prepare workflow: ${error.message}`);
+    process.exitCode = 1;
+  });
+} else try {
   const options = parseArgs(process.argv.slice(2));
   parsedArguments = true;
   if (options.help) {

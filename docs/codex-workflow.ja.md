@@ -1,8 +1,13 @@
 # Codex workflow window
 
-`fpasoterm-agent-workflow` は Codex の開発 workflow を、独立した
+`fpasoterm workflow` は Codex の開発 workflow を、独立した
 fpasoterm の application window で実行します。fpasoterm の tab/pane 分割は
 使用せず、既存 Herdr session の操作もしません。
+
+> **Windows 配布版:** MSI/EXE では Node.js を必要としない
+> `fpasoterm workflow` を使用します。従来の Node.js helper
+> `fpasoterm-agent-workflow` は source checkout 互換用として残しますが非推奨です。
+> 既存の command 名は `fpasoterm workflow` に置き換えてください。
 
 workflow は次の二つの Git worktree を使用します。
 
@@ -132,7 +137,7 @@ auto_review は agent に publish、tag、merge、外部送信を無条件で許
 interactive terminal で引数なしで command を実行します。
 
 ```sh
-fpasoterm-agent-workflow
+fpasoterm workflow
 ```
 
 command を覚えていなくても番号を選んで進められます。project directory を入力後、次を選択できます。
@@ -148,26 +153,19 @@ command を覚えていなくても番号を選んで進められます。projec
 
 設定変更・worktree 作成の前には `y` の確認を表示します。`0` で終了します。対話モードには実際の
 terminal が必要です。script や CI では以降に記載する command を使用してください。明示的に起動する
-場合は `fpasoterm-agent-workflow guided` を実行します。
+場合は `fpasoterm workflow guided` を実行します。
 
 `fpasoterm` 内から起動する場合はtitlebar menuの **Language** で選んだ`ui.locale`が
-`FPASOTERM_LOCALE`としてshellへ渡されます。`ja`ではguided menuとCodex reviewのsummary/findingを
-日本語で表示します。terminal外から起動した場合も、menuの **8) 表示言語** でprojectごとのlocal設定を
+`FPASOTERM_LOCALE`としてshellへ渡されます。`ja`ではguided menuと入力prompt、Codex reviewのsummary/findingを
+日本語で表示します。**8) 表示言語** で日本語を選ぶと、同じmenuを直ちに日本語で再表示します。terminal外から起動した場合も、menuの **8) 表示言語** でprojectごとのlocal設定を
 保存できます。`auto`はOS localeを使い、`en`/`ja`は明示指定です。
 
 ## 初回設定
 
-command は fpasoterm と一緒に導入されます。source checkout で package bin link が未導入の
-場合は Node 経由で実行します。
+command は fpasoterm の MSI/EXE（および macOS app executable）に同梱されます。
 
 ```sh
-node bin/fpasoterm-agent-workflow init --project .
-```
-
-導入済み package では次のように実行します。
-
-```sh
-fpasoterm-agent-workflow init --project ~/src/fpasoterm
+fpasoterm workflow init --project ~/src/fpasoterm
 ```
 
 この command が作成または追記するのは対象 project の Git ignore 済み
@@ -182,7 +180,7 @@ fpasoterm-agent-workflow init --project ~/src/fpasoterm
 
 ```sh
 for project in ~/src/fpasoterm ~/src/fpasoterm-plugins ~/src/fpasobrowser; do
-  fpasoterm-agent-workflow init --project "$project"
+  fpasoterm workflow init --project "$project"
 done
 ```
 
@@ -195,7 +193,7 @@ done
 開きます。review window は確認する clean commit が作られるまで開きません。
 
 ```sh
-fpasoterm-agent-workflow start \
+fpasoterm workflow start \
   --project ~/src/fpasoterm \
   --branch feat/example \
   --base main
@@ -210,7 +208,7 @@ branch入力を空のままEnterにしてください。`wip/codex-YYYYMMDD-HHMM
 **4**（resume）は、保存済み workflow を番号付きで表示するため、branch 名を再入力する必要はありません。
 
 ```sh
-fpasoterm-agent-workflow sync-review \
+fpasoterm workflow sync-review \
   --project ~/src/fpasoterm \
   --branch feat/example \
   --test "npm test"
@@ -225,7 +223,7 @@ Review を同期します。review command は `codex exec review --base main` �
 成功した Review の結果を最新の Develop Codex session へ引き継ぐ場合は、`--handoff` を追加します。
 
 ```sh
-fpasoterm-agent-workflow sync-review \
+fpasoterm workflow sync-review \
   --project ~/src/fpasoterm \
   --branch feat/example \
   --handoff
@@ -253,7 +251,7 @@ status は Review worktree の ignore 済み `.codex/fpasoterm-agent-workflow/re
 Codex が表示するreset時刻を過ぎるか、account が再び利用可能になってから、同じ保存済み Codex review session を再開します。
 
 ```sh
-fpasoterm-agent-workflow resume-review \
+fpasoterm workflow resume-review \
   --project ~/src/fpasoterm \
   --branch feat/example \
   --handoff
@@ -268,14 +266,14 @@ fpasoterm-agent-workflow resume-review \
 中断したReviewを続けるために`sync-review`を使わないでください。`sync-review`は最新のcleanなDevelop commitに対する新しい
 review runを作成します。新しいcheckpointを独立してreviewしたい時だけ使用します。
 
-`fpasoterm-agent-workflow status --project ~/src/fpasoterm`でも、最後に中断したReviewと安全な継続commandを表示できます。
+`fpasoterm workflow status --project ~/src/fpasoterm`でも、最後に中断したReviewと安全な継続commandを表示できます。
 
 これは **Review成功後** にlimitへ達した場合とは異なります。`--handoff`使用時のfeedback handoffには独自の状態が記録されます。
 Codexが表示するreset時刻は、その時刻以降に**新しい** requestを実行できる可能性を示すだけで、停止したrequestが自動的に
 再試行されるわけではありません。最初にstatusを確認します。
 
 ```sh
-fpasoterm-agent-workflow status --project ~/src/fpasoterm
+fpasoterm workflow status --project ~/src/fpasoterm
 ```
 
 statusが **feedback: 中断** の場合は、利用可能になるまで待ってからguided の **6** または`resume-feedback`を使用します。
@@ -283,7 +281,7 @@ statusが **feedback: 中断** の場合は、利用可能になるまで待っ�
 Develop conversationを続けたい時だけguided の **4** または通常の`resume`を使用します。
 
 ```sh
-fpasoterm-agent-workflow resume \
+fpasoterm workflow resume \
   --project ~/src/fpasoterm \
   --branch feat/example
 ```
@@ -293,7 +291,7 @@ statusが **feedback: 中断** の場合は、guided の **6** または
 実行するため、transcript pathやprompt内容をcopyして作り直す必要はありません。
 
 ```sh
-fpasoterm-agent-workflow resume-feedback \
+fpasoterm workflow resume-feedback \
   --project ~/src/fpasoterm \
   --branch feat/example
 ```
@@ -327,7 +325,7 @@ windowであり、`sync-review`が新たに開くものではありません。
 この workflow で最後に使用した interactive Codex session を再開するには次を実行します。
 
 ```sh
-fpasoterm-agent-workflow resume \
+fpasoterm workflow resume \
   --project ~/src/fpasoterm \
   --branch feat/example
 ```
@@ -387,7 +385,7 @@ codex mcp list
 表示された backup path を確認後、明示的に復元します。
 
 ```sh
-fpasoterm-agent-workflow restore --project ~/src/fpasoterm --yes
+fpasoterm workflow restore --project ~/src/fpasoterm --yes
 ```
 
 `restore` は workflow が作成・更新した config が setup 時の内容と完全に一致するときだけ実行します。

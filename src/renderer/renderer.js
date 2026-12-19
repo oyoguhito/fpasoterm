@@ -3,6 +3,9 @@ const imePreeditElement = document.getElementById('ime-preedit');
 const diagnosticsPanel = document.getElementById('diagnostics-panel');
 const diagnosticsTitleElement = document.getElementById('diagnostics-title');
 const diagnosticsElement = document.getElementById('diagnostics');
+const screenMediaPreviewElement = document.getElementById('screen-media-preview');
+const screenScreenshotPreviewElement = document.getElementById('screen-screenshot-preview');
+const screenVideoPreviewElement = document.getElementById('screen-video-preview');
 const fontGlyphPreviewElement = document.getElementById('font-glyph-preview');
 const terminalCapabilityPreviewElement = document.getElementById('terminal-capability-preview');
 const diagnosticsPathElement = document.getElementById('diagnostics-path');
@@ -27,8 +30,14 @@ const screenScreenshotOpenSelectedButton = document.getElementById('screen-scree
 const screenScreenshotDeleteSelectedButton = document.getElementById('screen-screenshot-delete-selected');
 const screenScreenshotDeleteAllButton = document.getElementById('screen-screenshot-delete-all');
 const screenVideoOpenSelectedButton = document.getElementById('screen-video-open-selected');
+const screenVideoOpenExternalButton = document.getElementById('screen-video-open-external');
 const screenVideoDeleteSelectedButton = document.getElementById('screen-video-delete-selected');
 const screenVideoDeleteAllButton = document.getElementById('screen-video-delete-all');
+const screenMediaPreviewZoomOutButton = document.getElementById('screen-media-preview-zoom-out');
+const screenMediaPreviewZoomResetButton = document.getElementById('screen-media-preview-zoom-reset');
+const screenMediaPreviewZoomInButton = document.getElementById('screen-media-preview-zoom-in');
+const screenMediaPreviewFitButton = document.getElementById('screen-media-preview-fit');
+const screenMediaPreviewCloseButton = document.getElementById('screen-media-preview-close');
 const terminalLogDeleteSelectedButton = document.getElementById('terminal-log-delete-selected');
 const terminalLogDeleteAllButton = document.getElementById('terminal-log-delete-all');
 const checkForUpdatesButton = document.getElementById('check-for-updates');
@@ -93,10 +102,12 @@ const windowActionsMenuItems = document.getElementById('window-actions-menu-item
 const pluginMenuSection = document.getElementById('plugin-menu-section');
 const pluginMenuToggleButton = document.getElementById('plugin-menu-toggle');
 const pluginCatalogButton = document.getElementById('plugin-catalog');
+const pluginLoadedVersionsButton = document.getElementById('plugin-loaded-versions');
 const terminalKillButton = document.getElementById('terminal-kill');
 const terminalResetButton = document.getElementById('terminal-reset');
 const terminalCopyButton = document.getElementById('terminal-copy');
 const terminalPasteButton = document.getElementById('terminal-paste');
+const terminalPasteLocalButton = document.getElementById('terminal-paste-local');
 const terminalCopyLastOsc52Button = document.getElementById('terminal-copy-last-osc52');
 const pluginCommandItems = document.getElementById('plugin-command-items');
 const terminalBroadcastButton = document.getElementById('terminal-broadcast');
@@ -346,6 +357,7 @@ const fallbackConfig = {
     osc52MaxBytes: 65536,
     osc7: true,
     osc133: true,
+    osc7501: true,
     osc8Open: false,
     oscNotifications: false,
     oscNotificationMinIntervalMs: 5000,
@@ -354,6 +366,7 @@ const fallbackConfig = {
 let appConfig = fallbackConfig;
 let activeConfigPath = '';
 let pluginUrls = [];
+const loadedPluginVersions = [];
 let pendingPluginCommand = null;
 let pluginVersion = 'unknown';
 let pluginsReady = false;
@@ -393,11 +406,17 @@ let terminalResizeTimer = null;
 let terminalDeferredResizeTimer = null;
 let terminalActivityStatusTimer = null;
 let terminalActivityStatus = { active: false, kind: 'idle' };
+let processTerminalActivityStatus = { active: false, kind: 'idle' };
 let terminalActivityStatusAvailable = true;
 let xtermOverlayObserver = null;
 let pendingOscData = '';
 let pendingTerminalUrl = '';
 let lastOscNotificationAt = 0;
+// Program Status records are terminal-local, untrusted metadata. They never
+// control commands or input, and are retained only for this renderer session.
+const terminalProgramStatusRecords = new Map();
+const OSC7501_MAX_REPORT_BYTES = 4096;
+const OSC7501_MAX_RECORDS = 64;
 // OSC 7/133 are metadata only. They never run shell commands or access paths.
 const oscSessionMetadata = {
   cwd: '',
@@ -408,6 +427,9 @@ const oscSessionMetadata = {
   lastNotification: '',
 };
 let diagnosticsPanelMode = 'diagnostics';
+let screenMediaPreviewZoom = 1;
+let screenMediaPreviewFit = true;
+let screenMediaPreviewRequest = 0;
 // A user may close Diagnostics while background debug events continue. Keep the
 // panel closed until they explicitly open a diagnostics view again.
 let diagnosticsPanelDismissed = false;
@@ -677,8 +699,10 @@ function menuText() {
       automatic: '自動（システム）',
       copy: 'コピー',
       paste: '貼り付け',
+      pasteLocal: 'Linux / OS のクリップボードを貼り付け',
       plugins: 'プラグイン',
       catalog: 'プラグインカタログ',
+      loadedPlugins: '読み込み済みプラグイン',
       window: 'ウィンドウ',
       newWindow: '新規',
       newCwd: '新規 CWD',
@@ -690,6 +714,12 @@ function menuText() {
       reset: '表示をリセット',
       codexWorking: 'Codex が動作中',
       commandWorking: 'コマンドが動作中',
+      codexBlocked: 'Codex が入力待ち',
+      commandBlocked: 'コマンドが入力待ち',
+      codexDone: 'Codex が完了',
+      commandDone: 'コマンドが完了',
+      codexError: 'Codex がエラーで停止',
+      commandError: 'コマンドがエラーで停止',
     };
   }
   return {
@@ -703,8 +733,10 @@ function menuText() {
     automatic: 'Automatic (System)',
     copy: 'Copy',
     paste: 'Paste',
+    pasteLocal: 'Paste local clipboard',
     plugins: 'Plugins',
     catalog: 'Plugin Catalog',
+    loadedPlugins: 'Loaded Plugins',
     window: 'Window',
     newWindow: 'New',
     newCwd: 'New CWD',
@@ -716,6 +748,12 @@ function menuText() {
     reset: 'Display Reset',
     codexWorking: 'Codex is working',
     commandWorking: 'A command is running',
+    codexBlocked: 'Codex is waiting for input',
+    commandBlocked: 'A command is waiting for input',
+    codexDone: 'Codex finished',
+    commandDone: 'A command finished',
+    codexError: 'Codex stopped with an error',
+    commandError: 'A command stopped with an error',
   };
 }
 
@@ -734,6 +772,8 @@ function applyUiLocale() {
   if (languageMenuToggleButton) languageMenuToggleButton.textContent = labels.language;
   if (pluginMenuToggleButton) pluginMenuToggleButton.textContent = labels.plugins;
   if (pluginCatalogButton) pluginCatalogButton.textContent = labels.catalog;
+  if (pluginLoadedVersionsButton) pluginLoadedVersionsButton.textContent = labels.loadedPlugins;
+  if (terminalPasteLocalButton) terminalPasteLocalButton.textContent = labels.pasteLocal;
   if (windowActionsMenuToggleButton) windowActionsMenuToggleButton.textContent = labels.window;
   if (uiLocaleAutoButton) {
     uiLocaleAutoButton.textContent = labels.automatic;
@@ -812,6 +852,7 @@ function installTauriApiAdapter() {
       request: { dataBase64 },
     }),
     listScreenScreenshots: () => invoke('screen_screenshot_list'),
+    previewScreenScreenshot: (path) => invoke('screen_screenshot_preview', { request: { path: path || null } }),
     showScreenScreenshot: (path) => invoke('screen_screenshot_show', { request: { path: path || null } }),
     deleteScreenScreenshot: (path) => invoke('screen_screenshot_delete', { request: { path: path || null } }),
     clearScreenScreenshots: () => invoke('screen_screenshot_clear'),
@@ -826,6 +867,7 @@ function installTauriApiAdapter() {
     abortScreenVideoRecording: () => invoke('screen_video_recording_abort'),
     listScreenVideoRecordings: () => invoke('screen_video_recording_list'),
     showScreenVideoRecording: (path) => invoke('screen_video_recording_show', { request: { path: path || null } }),
+    previewScreenVideoRecording: (path) => invoke('screen_video_recording_preview', { request: { path: path || null } }),
     deleteScreenVideoRecording: (path) => invoke('screen_video_recording_delete', { request: { path: path || null } }),
     clearScreenVideoRecordings: () => invoke('screen_video_recording_clear'),
     runtimePlatform: () => invoke('runtime_platform'),
@@ -1558,14 +1600,140 @@ function showLiveDiagnosticsView() {
 // Hides the panel without discarding collected diagnostics. Background events
 // remain recorded, but must not immediately undo the user's Close action.
 function closeDiagnosticsPanel() {
+  screenMediaPreviewRequest += 1;
   diagnosticsPanelDismissed = true;
+  hideScreenMediaPreview();
   diagnosticsPanel.hidden = true;
   focusTerminalInput();
 }
 
+function setScreenMediaPreviewControlsVisible(visible) {
+  for (const element of [
+    screenMediaPreviewZoomOutButton,
+    screenMediaPreviewZoomResetButton,
+    screenMediaPreviewZoomInButton,
+    screenMediaPreviewFitButton,
+    screenMediaPreviewCloseButton,
+  ]) {
+    if (element) element.hidden = !visible;
+  }
+}
+
+function updateScreenMediaPreviewZoom() {
+  if (screenMediaPreviewElement) {
+    screenMediaPreviewElement.classList.toggle('is-fit', screenMediaPreviewFit);
+    screenMediaPreviewElement.style.setProperty(
+      '--screen-media-preview-zoom',
+      String(screenMediaPreviewZoom),
+    );
+  }
+  if (screenVideoPreviewElement && !screenVideoPreviewElement.hidden) {
+    if (screenMediaPreviewFit || !screenVideoPreviewElement.videoWidth || !screenVideoPreviewElement.videoHeight) {
+      screenVideoPreviewElement.style.removeProperty('width');
+      screenVideoPreviewElement.style.removeProperty('height');
+    } else {
+      screenVideoPreviewElement.style.width = `${screenVideoPreviewElement.videoWidth}px`;
+      screenVideoPreviewElement.style.height = `${screenVideoPreviewElement.videoHeight}px`;
+    }
+  }
+  if (screenMediaPreviewZoomResetButton) {
+    screenMediaPreviewZoomResetButton.setAttribute('aria-pressed', String(!screenMediaPreviewFit && screenMediaPreviewZoom === 1));
+  }
+  if (screenMediaPreviewFitButton) {
+    screenMediaPreviewFitButton.setAttribute('aria-pressed', String(screenMediaPreviewFit));
+  }
+}
+
+// Releases the data URL and returns the shared Diagnostics panel to its usual
+// compact layout. This is also used before switching between preview types.
+function hideScreenMediaPreview() {
+  if (screenScreenshotPreviewElement) {
+    screenScreenshotPreviewElement.hidden = true;
+    screenScreenshotPreviewElement.removeAttribute('src');
+  }
+  if (screenVideoPreviewElement) {
+    screenVideoPreviewElement.pause();
+    screenVideoPreviewElement.hidden = true;
+    screenVideoPreviewElement.removeAttribute('src');
+    screenVideoPreviewElement.style.removeProperty('width');
+    screenVideoPreviewElement.style.removeProperty('height');
+    screenVideoPreviewElement.load();
+  }
+  if (screenMediaPreviewElement) {
+    screenMediaPreviewElement.hidden = true;
+    screenMediaPreviewElement.classList.remove('is-fit');
+    screenMediaPreviewElement.style.removeProperty('--screen-media-preview-zoom');
+  }
+  diagnosticsPanel?.classList.remove('media-preview-expanded');
+  setScreenMediaPreviewControlsVisible(false);
+  screenMediaPreviewFit = true;
+  screenMediaPreviewZoom = 1;
+}
+
+// Returns from an expanded preview to the selector that opened it. This keeps
+// the saved path and the selected item available without making the user open
+// Screenshot Show or Video Show from the menu again.
+function returnScreenMediaPreviewToList() {
+  if (!screenMediaPreviewElement || screenMediaPreviewElement.hidden) {
+    return false;
+  }
+  if (diagnosticsPanelMode === 'screen-screenshot') {
+    renderScreenScreenshotViewer();
+  } else if (diagnosticsPanelMode === 'screen-video') {
+    renderScreenVideoViewer();
+  } else {
+    hideScreenMediaPreview();
+    diagnosticsElement.hidden = false;
+    showDiagnosticsPanel();
+  }
+  return true;
+}
+
+// Displays a screenshot, GIF, WebM, or MP4 directly inside fpasoterm. The
+// surrounding panel expands to use the application window; Fit and zoom
+// controls stay in its toolbar so the user never needs an external browser.
+function showScreenMediaPreview({ kind, mimeType, dataBase64 }) {
+  if (!screenMediaPreviewElement || !screenScreenshotPreviewElement || !screenVideoPreviewElement) {
+    throw new Error('media preview elements are unavailable');
+  }
+  const source = `data:${mimeType};base64,${dataBase64}`;
+  hideScreenMediaPreview();
+  diagnosticsElement.hidden = true;
+  screenMediaPreviewElement.hidden = false;
+  diagnosticsPanel?.classList.add('media-preview-expanded');
+  screenMediaPreviewFit = true;
+  screenMediaPreviewZoom = 1;
+  if (kind === 'image') {
+    screenScreenshotPreviewElement.src = source;
+    screenScreenshotPreviewElement.hidden = false;
+  } else if (kind === 'video') {
+    screenVideoPreviewElement.src = source;
+    screenVideoPreviewElement.hidden = false;
+  } else {
+    throw new Error('unsupported in-window media preview type');
+  }
+  setScreenMediaPreviewControlsVisible(true);
+  updateScreenMediaPreviewZoom();
+  requestAnimationFrame(() => screenMediaPreviewElement.focus({ preventScroll: true }));
+}
+
+screenVideoPreviewElement?.addEventListener('loadedmetadata', () => {
+  updateScreenMediaPreviewZoom();
+  if (!screenVideoPreviewElement.hidden) setScreenVideoFeedback('Video preview ready');
+});
+
+screenVideoPreviewElement?.addEventListener('error', () => {
+  if (screenVideoPreviewElement.hidden || !screenVideoPreviewElement.getAttribute('src')) return;
+  renderScreenVideoViewer();
+  diagnosticsElement.value = `Cannot decode this recording in fpasoterm.\n\nChoose Open in Default Player to play this file outside fpasoterm.\n\npath: ${screenVideoSelectElement?.value || '(none)'}`;
+  setScreenVideoFeedback('Preview unavailable');
+});
+
 // Restores the shared panel's regular text body after another diagnostics view.
 function showDiagnosticsTextArea() {
+  screenMediaPreviewRequest += 1;
   diagnosticsElement.hidden = false;
+  hideScreenMediaPreview();
   setDiagnosticsFilterVisible(false);
   setDiagnosticsLiveControlsVisible(false);
   setDiagnosticsCopyVisible(false);
@@ -1997,6 +2165,9 @@ function sendTerminalInput(data, source = 'input') {
   if (guardResult.action !== 'pass') {
     showDiagnostic(`renderer corrected IME ${guardResult.action}`);
   }
+  // A real user action acknowledges a retained OSC 7501 done/error report.
+  // Protocol replies use writeTerminal directly and never reach this path.
+  acknowledgeOsc7501Completion();
   showDebugDiagnostic(`renderer terminal ${source} bytes=${guardResult.data.length} data=${JSON.stringify(guardResult.data)} codepoints=${Array.from(guardResult.data).map((character) => `U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`).join(',')}`);
   window.fpasoterm.writeTerminal(guardResult.data).catch((error) => {
     showTerminalError(`terminal write failed: ${error}`);
@@ -2019,11 +2190,13 @@ function isMacPlatform() {
 // the native X11/Wayland reader only if the WebView clipboard is unavailable.
 // The known-issues clipboard matrix documents the currently unresolved herdr
 // native-copy case; do not change this order without updating that matrix.
-async function pasteClipboardToTerminal() {
+async function pasteClipboardToTerminal({ localOnly = false } = {}) {
   const errors = [];
   let text = '';
   let source = '';
-  const readers = isMacPlatform()
+  const readers = localOnly
+    ? [['local OS clipboard', async () => window.fpasoterm.readClipboard()]]
+    : isMacPlatform()
     ? [
       ['native macOS clipboard', async () => window.fpasoterm.readClipboard()],
       ['WebView clipboard fallback', async () => navigator.clipboard?.readText?.() || ''],
@@ -2051,6 +2224,7 @@ async function pasteClipboardToTerminal() {
       showDiagnostic(`terminal paste failed: ${errors.join('; ')}`);
     }
     showDiagnostic('terminal paste skipped: clipboard is empty');
+    if (localOnly) throw new Error(errors.join('; ') || 'Local clipboard is empty');
     return;
   }
   // Do not log clipboard content. The source and byte count are sufficient to
@@ -2598,6 +2772,235 @@ function oscSecurityConfig() {
   return mergeConfig(fallbackConfig.security, appConfig.security || {});
 }
 
+// OSC 7501 is an advisory status protocol. Accepting a report changes only
+// the local titlebar marker; it never causes a command, notification, or
+// terminal input other than the fixed capability-query reply.
+function osc7501Enabled() {
+  return oscSecurityConfig().osc7501 !== false;
+}
+
+// Decodes the protocol's optional base64 text fields. Their content is
+// untrusted, so malformed UTF-8 and every control character reject the whole
+// report before it can affect the displayed state.
+function decodeOsc7501Text(value, maximumBytes) {
+  const encoded = String(value || '').trim();
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) {
+    return null;
+  }
+  const unpadded = encoded.replace(/=+$/, '');
+  if (unpadded.length % 4 === 1) {
+    return null;
+  }
+  try {
+    const binary = atob(`${unpadded}${'='.repeat((4 - (unpadded.length % 4)) % 4)}`);
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    if (bytes.length > maximumBytes) {
+      return null;
+    }
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return /[\u0000-\u001f\u007f-\u009f]/.test(text) ? null : text;
+  } catch (_) {
+    return null;
+  }
+}
+
+// Parses one OSC 7501 report without trusting any presentation field. Unknown
+// pairs are intentionally ignored so later protocol revisions remain safe.
+function parseOsc7501Report(payload) {
+  const text = String(payload || '');
+  if (new TextEncoder().encode(text).length > OSC7501_MAX_REPORT_BYTES) {
+    return null;
+  }
+  const fields = {};
+  for (const pair of text.split(':')) {
+    const separator = pair.indexOf('=');
+    if (separator === -1) {
+      continue;
+    }
+    const key = pair.slice(0, separator).trim();
+    const value = pair.slice(separator + 1).trim();
+    if (key === 'id' && !/^[A-Za-z0-9_.-]{1,32}(?:\/[A-Za-z0-9_.-]{1,32}){0,7}$/.test(value)) {
+      return null;
+    }
+    if ((key === 'title' || key === 'msg') && decodeOsc7501Text(value, key === 'title' ? 192 : 2048) === null) {
+      return null;
+    }
+    if (!/^[a-z]{1,16}$/.test(key) || !/^[A-Za-z0-9_.,+/=-]*$/.test(value)) {
+      continue;
+    }
+    fields[key] = value;
+  }
+  const state = fields.state;
+  if (!['idle', 'working', 'blocked', 'done', 'error', 'clear'].includes(state)) {
+    return null;
+  }
+  const id = fields.id || '';
+  if (id && !/^[A-Za-z0-9_.-]{1,32}(?:\/[A-Za-z0-9_.-]{1,32}){0,7}$/.test(id)) {
+    return null;
+  }
+  if (state === 'clear') {
+    return { state, id };
+  }
+  const app = fields.app || '';
+  if (app && !/^[A-Za-z0-9_.+-]{1,32}$/.test(app)) {
+    return null;
+  }
+  const kind = ['permission', 'question', 'auth'].includes(fields.kind) ? fields.kind : '';
+  const progress = /^(?:0|[1-9]\d?|100)$/.test(fields.progress || '')
+    ? Number(fields.progress)
+    : null;
+  const title = fields.title === undefined ? '' : decodeOsc7501Text(fields.title, 192);
+  const message = fields.msg === undefined ? '' : decodeOsc7501Text(fields.msg, 2048);
+  if (title === null || message === null) {
+    return null;
+  }
+  return { state, id, app, kind, progress, title, message };
+}
+
+// Removes invisible direction controls before an untrusted status is used in a
+// tooltip. The titlebar never inserts terminal-provided status with HTML.
+function safeOsc7501DisplayText(value, maximumLength = 256) {
+  return String(value || '')
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maximumLength);
+}
+
+function clearOsc7501ProgramStatus(id = '') {
+  if (!id) {
+    terminalProgramStatusRecords.clear();
+    return;
+  }
+  const prefix = `${id}/`;
+  for (const recordId of terminalProgramStatusRecords.keys()) {
+    if (recordId === id || recordId.startsWith(prefix)) {
+      terminalProgramStatusRecords.delete(recordId);
+    }
+  }
+}
+
+function rememberOsc7501ProgramStatus(report) {
+  if (!terminalProgramStatusRecords.has(report.id)
+    && terminalProgramStatusRecords.size >= OSC7501_MAX_RECORDS) {
+    const oldest = terminalProgramStatusRecords.keys().next().value;
+    if (oldest !== undefined) {
+      terminalProgramStatusRecords.delete(oldest);
+    }
+  }
+  terminalProgramStatusRecords.delete(report.id);
+  terminalProgramStatusRecords.set(report.id, report);
+}
+
+// Child records inherit an app identifier from their nearest parent, matching
+// the protocol's grouping rule without exposing that identifier to the UI.
+function osc7501RecordApp(record) {
+  let id = record.id;
+  while (true) {
+    const candidate = terminalProgramStatusRecords.get(id);
+    if (candidate?.app) {
+      return candidate.app;
+    }
+    const separator = id.lastIndexOf('/');
+    if (separator === -1) {
+      return '';
+    }
+    id = id.slice(0, separator);
+  }
+}
+
+// Chooses the most actionable report. A reported idle state still takes
+// precedence over process polling, so an agent can explicitly clear "working".
+function osc7501TerminalActivityStatus() {
+  if (!osc7501Enabled() || terminalProgramStatusRecords.size === 0) {
+    return null;
+  }
+  const priority = { idle: 1, done: 2, working: 3, blocked: 4, error: 5 };
+  let selected = null;
+  for (const record of terminalProgramStatusRecords.values()) {
+    if (!selected || priority[record.state] >= priority[selected.state]) {
+      selected = record;
+    }
+  }
+  if (!selected) {
+    return null;
+  }
+  const app = osc7501RecordApp(selected);
+  return {
+    active: selected.state !== 'idle',
+    kind: app.toLowerCase() === 'codex' ? 'codex' : 'command',
+    state: selected.state,
+    source: 'osc7501',
+    message: safeOsc7501DisplayText(selected.message),
+    title: safeOsc7501DisplayText(selected.title, 96),
+  };
+}
+
+// Replies only to the fixed OSC 7501 capability query. No report field is
+// reflected into PTY input, preventing terminal output from becoming a command
+// or data exfiltration channel.
+function replyToOsc7501Query() {
+  window.fpasoterm?.writeTerminal?.(
+    '\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\',
+  ).catch((error) => {
+    showDiagnostic(`OSC 7501 query reply failed: ${error}`);
+  });
+}
+
+function renderOsc7501OrProcessActivity(fallback = processTerminalActivityStatus) {
+  renderTerminalActivityStatus(osc7501TerminalActivityStatus() || fallback);
+}
+
+function applyOsc7501ProgramStatus(value) {
+  if (!osc7501Enabled()) {
+    return;
+  }
+  if (String(value || '').trim() === '?') {
+    replyToOsc7501Query();
+    return;
+  }
+  const report = parseOsc7501Report(value);
+  if (!report) {
+    showDebugDiagnostic('ignored malformed OSC 7501 program-status report');
+    return;
+  }
+  if (report.state === 'clear') {
+    clearOsc7501ProgramStatus(report.id);
+  } else {
+    rememberOsc7501ProgramStatus(report);
+  }
+  renderOsc7501OrProcessActivity();
+  showDebugDiagnostic(`OSC 7501 state=${report.state}${report.id ? ` id=${report.id}` : ''}`);
+}
+
+// A prompt proves that work or an input wait is over. Completion and error
+// reports deliberately remain visible until the user next sends terminal input.
+function clearVolatileOsc7501ProgramStatus() {
+  let changed = false;
+  for (const [id, report] of terminalProgramStatusRecords.entries()) {
+    if (report.state === 'working' || report.state === 'blocked') {
+      terminalProgramStatusRecords.delete(id);
+      changed = true;
+    }
+  }
+  if (changed) {
+    renderOsc7501OrProcessActivity();
+  }
+}
+
+function acknowledgeOsc7501Completion() {
+  let changed = false;
+  for (const [id, report] of terminalProgramStatusRecords.entries()) {
+    if (report.state === 'done' || report.state === 'error' || report.state === 'idle') {
+      terminalProgramStatusRecords.delete(id);
+      changed = true;
+    }
+  }
+  if (changed) {
+    renderOsc7501OrProcessActivity();
+  }
+}
+
 // Limits OSC 52 payloads before base64 decoding to avoid clipboard abuse.
 function osc52MaximumBytes() {
   const configured = Number(oscSecurityConfig().osc52MaxBytes);
@@ -2728,6 +3131,7 @@ function applyOsc133ShellIntegration(value) {
     oscSessionMetadata.lastExitCode = detail.trim();
   } else if (normalized === 'A') {
     oscSessionMetadata.commandState = 'prompt';
+    clearVolatileOsc7501ProgramStatus();
   }
   showDebugDiagnostic(`OSC 133 marker=${normalized}${detail ? ` detail=${detail}` : ''}`);
 }
@@ -3045,11 +3449,14 @@ function applyFpasotermOsc(command) {
 // Watches PTY output for runtime OSC commands before xterm draws it.
 function processRuntimeOsc(data) {
   pendingOscData = `${pendingOscData}${data}`;
-  const oscPattern = /\x1b\](\d+);([\s\S]*?)(?:\x07|\x1b\\)/g;
+  const oscPattern = /\x1bc|\x1b\](\d+);([\s\S]*?)(?:\x07|\x1b\\)/g;
   let match;
   let lastMatchEnd = 0;
   while ((match = oscPattern.exec(pendingOscData)) !== null) {
-    if (match[1] === '777') {
+    if (match[0] === '\x1bc') {
+      clearOsc7501ProgramStatus();
+      renderOsc7501OrProcessActivity();
+    } else if (match[1] === '777') {
       if (String(match[2]).startsWith('graphics;v=1;')) {
         pendingFpasotermGraphicsOsc.push(match[2]);
       } else {
@@ -3064,6 +3471,8 @@ function processRuntimeOsc(data) {
       applyOsc7WorkingDirectory(match[2]);
     } else if (match[1] === '133') {
       applyOsc133ShellIntegration(match[2]);
+    } else if (match[1] === '7501') {
+      applyOsc7501ProgramStatus(match[2]);
     } else if (match[1] === '9' || match[1] === '99') {
       applyOscNotification(match[1], match[2]);
     }
@@ -3073,7 +3482,7 @@ function processRuntimeOsc(data) {
   if (lastMatchEnd > 0) {
     pendingOscData = pendingOscData.slice(lastMatchEnd);
   }
-  if (pendingOscData.length > 8192 || !/\x1b\](777|52|7|133|9|99);/.test(pendingOscData)) {
+  if (pendingOscData.length > 8192 || !/\x1b\](777|52|7|133|7501|9|99);/.test(pendingOscData)) {
     pendingOscData = pendingOscData.slice(-64);
   }
 }
@@ -3998,6 +4407,7 @@ async function loadPlugins() {
       script.async = false;
       script.onload = () => {
         const registeredCommandCount = pluginCommands.size - commandCountBeforeLoad;
+        loadedPluginVersions.push({ name: plugin.name, version: plugin.version || '(not declared)', fingerprint: plugin.fingerprint || '' });
         showDiagnostic(`plugin loaded ${plugin.name} commands=${registeredCommandCount} source=${source}`);
         resolve();
       };
@@ -4237,6 +4647,12 @@ function renderTerminalActivityStatus(status) {
   terminalActivityStatus = {
     active: status?.active === true,
     kind: status?.kind === 'codex' ? 'codex' : 'command',
+    state: ['working', 'blocked', 'done', 'error', 'idle'].includes(status?.state)
+      ? status.state
+      : (status?.active === true ? 'working' : 'idle'),
+    source: status?.source === 'osc7501' ? 'osc7501' : 'process',
+    message: safeOsc7501DisplayText(status?.message),
+    title: safeOsc7501DisplayText(status?.title, 96),
   };
   if (!terminalActivityStatusElement) {
     return;
@@ -4245,11 +4661,20 @@ function renderTerminalActivityStatus(status) {
   const active = terminalActivityStatus.active;
   terminalActivityStatusElement.hidden = !active;
   terminalActivityStatusElement.dataset.kind = terminalActivityStatus.kind;
-  const label = terminalActivityStatus.kind === 'codex'
-    ? labels.codexWorking
-    : labels.commandWorking;
-  terminalActivityStatusElement.setAttribute('aria-label', active ? label : '');
-  terminalActivityStatusElement.title = active ? label : '';
+  terminalActivityStatusElement.dataset.state = terminalActivityStatus.state;
+  const prefix = terminalActivityStatus.kind === 'codex' ? 'codex' : 'command';
+  const statusKey = terminalActivityStatus.state === 'blocked'
+    ? `${prefix}Blocked`
+    : terminalActivityStatus.state === 'done'
+      ? `${prefix}Done`
+      : terminalActivityStatus.state === 'error'
+        ? `${prefix}Error`
+        : `${prefix}Working`;
+  const label = labels[statusKey];
+  const detail = terminalActivityStatus.message || terminalActivityStatus.title;
+  const accessibleLabel = detail ? `${label}: ${detail}` : label;
+  terminalActivityStatusElement.setAttribute('aria-label', active ? accessibleLabel : '');
+  terminalActivityStatusElement.title = active ? accessibleLabel : '';
 }
 
 async function refreshTerminalActivityStatus() {
@@ -4257,13 +4682,16 @@ async function refreshTerminalActivityStatus() {
     return;
   }
   try {
-    renderTerminalActivityStatus(await window.fpasoterm.terminalActivityStatus());
+    const processStatus = await window.fpasoterm.terminalActivityStatus();
+    processTerminalActivityStatus = processStatus;
+    renderTerminalActivityStatus(osc7501TerminalActivityStatus() || processTerminalActivityStatus);
   } catch (_) {
     // A renderer from a newer bundle may briefly run against an older native
     // binary during an upgrade. Keep the titlebar quiet rather than logging a
     // repeated error every second.
     terminalActivityStatusAvailable = false;
-    renderTerminalActivityStatus({ active: false, kind: 'idle' });
+    processTerminalActivityStatus = { active: false, kind: 'idle' };
+    renderTerminalActivityStatus(osc7501TerminalActivityStatus() || processTerminalActivityStatus);
     if (terminalActivityStatusTimer !== null) {
       window.clearInterval(terminalActivityStatusTimer);
       terminalActivityStatusTimer = null;
@@ -4354,6 +4782,9 @@ function enableFloatingPanelDrag(panel, handle) {
     return;
   }
   handle.addEventListener('pointerdown', (event) => {
+    if (panel.classList.contains('media-preview-expanded')) {
+      return;
+    }
     if (event.button !== 0 || event.target.closest('button, input, select, textarea, label')) {
       return;
     }
@@ -4516,8 +4947,15 @@ function diagnosticsPanelFocusItems() {
     screenScreenshotDeleteSelectedButton,
     screenScreenshotDeleteAllButton,
     screenVideoOpenSelectedButton,
+    screenVideoOpenExternalButton,
     screenVideoDeleteSelectedButton,
     screenVideoDeleteAllButton,
+    screenMediaPreviewZoomOutButton,
+    screenMediaPreviewZoomResetButton,
+    screenMediaPreviewZoomInButton,
+    screenMediaPreviewFitButton,
+    screenMediaPreviewCloseButton,
+    screenMediaPreviewElement,
     terminalLogDeleteSelectedButton,
     terminalLogDeleteAllButton,
     checkForUpdatesButton,
@@ -6715,9 +7153,8 @@ function toggleScreenVideoRecording() {
   }).finally(() => setWindowMenuOpen(false));
 }
 
-// Opens the Video Show panel. Binary recordings are intentionally not decoded
-// into the text area; the selected file is opened through the OS viewer only
-// after the user presses Open Selected.
+// Opens the Video Show panel. The selected bounded, validated recording is
+// played in the expanded in-window preview after the user presses Preview.
 async function showScreenVideoRecording() {
   await refreshScreenVideoList();
   renderScreenVideoViewer();
@@ -6741,12 +7178,13 @@ function setTerminalLogPickerVisible(visible) {
 }
 
 // Shows the recording selector only for the Video Show panel. It shares the
-// accessible Diagnostics surface with Log Show, but binary files are never
-// decoded as text and retain their own explicit Open Selected action.
+// accessible Diagnostics surface with Log Show and keeps binary media behind
+// one explicit Preview Selected action.
 function setScreenVideoPickerVisible(visible) {
   for (const element of [
     screenVideoSelectElement,
     screenVideoOpenSelectedButton,
+    screenVideoOpenExternalButton,
     screenVideoDeleteSelectedButton,
     screenVideoDeleteAllButton,
   ]) {
@@ -6798,6 +7236,7 @@ function showFontGlyphTest() {
   setWindowMenuOpen(false);
   diagnosticsTitleElement.textContent = 'Font / Glyph Diagnostics';
   diagnosticsElement.hidden = true;
+  hideScreenMediaPreview();
   fontGlyphPreviewElement.hidden = false;
   if (terminalCapabilityPreviewElement) {
     terminalCapabilityPreviewElement.hidden = true;
@@ -6839,6 +7278,7 @@ async function showTerminalCapabilityTest() {
   setWindowMenuOpen(false);
   diagnosticsTitleElement.textContent = 'Terminal Capability Diagnostics';
   diagnosticsElement.hidden = true;
+  hideScreenMediaPreview();
   fontGlyphPreviewElement.hidden = true;
   terminalCapabilityPreviewElement.hidden = false;
   terminalCapabilityPreviewElement.textContent = [
@@ -6859,6 +7299,7 @@ async function showTerminalCapabilityTest() {
     `OSC 9/99 notifications: ${oscSecurityConfig().oscNotifications === true ? `enabled; minimum interval ${oscNotificationMinimumInterval()} ms` : 'disabled'}${oscSessionMetadata.lastNotification ? `; last: ${oscSessionMetadata.lastNotification}` : ''}.`,
     `OSC 7 current directory: ${oscSessionMetadata.cwd || '(not reported by shell)'}.`,
     `OSC 133 shell integration: ${oscSessionMetadata.commandState}; last marker: ${oscSessionMetadata.lastMarker || '(none)'}${oscSessionMetadata.lastExitCode ? `; exit: ${oscSessionMetadata.lastExitCode}` : ''}.`,
+    `OSC 7501 program status: ${osc7501Enabled() ? 'enabled; reports override process detection for this terminal' : 'disabled'}.`,
     'Bracketed paste: xterm.js input supports bracketed paste; shell/TUI enables it with DECSET 2004.',
     'Bell: BEL is passed to xterm.js; audible/visual feedback depends on OS and webview settings.',
     '',
@@ -6923,8 +7364,8 @@ function terminalLogOptionLabel(item) {
 }
 
 // Formats a finalized recording without pretending that binary video is a
-// terminal-output log. The extension makes the external-viewer expectation
-// clear for GIF, WebM, and MP4 entries alike.
+// terminal-output log. The extension keeps GIF, WebM, and MP4 visible before
+// the user opens the in-window preview.
 function screenVideoOptionLabel(item) {
   const size = Number(item.bytes || 0);
   const kib = Math.max(1, Math.ceil(size / 1024));
@@ -6951,8 +7392,8 @@ async function refreshScreenVideoList(selectedPath = '') {
   return items;
 }
 
-// Uses the shared panel in the same style as Log Show while keeping the media
-// itself in the platform-associated viewer selected by the user.
+// Uses the shared panel in the same style as Log Show while keeping completed
+// media inside fpasoterm's own preview surface.
 function renderScreenVideoViewer() {
   diagnosticsPanelMode = 'screen-video';
   setTerminalLogPickerVisible(false);
@@ -6964,12 +7405,15 @@ function renderScreenVideoViewer() {
   const path = screenVideoSelectElement?.value || '';
   const hasRecordings = (screenVideoSelectElement?.options?.length || 0) > 0;
   diagnosticsElement.value = path
-    ? `Select a completed screen recording and choose Open Selected.\n\npath: ${path}`
+    ? `Select a completed screen recording and choose Preview Selected.\n\npath: ${path}`
     : 'No completed screen video recordings were found. Use Log → Video Start, then Video Stop before opening Video Show.';
   diagnosticsElement.scrollTop = 0;
   diagnosticsPathElement.textContent = path;
   if (screenVideoOpenSelectedButton) {
     screenVideoOpenSelectedButton.disabled = !path;
+  }
+  if (screenVideoOpenExternalButton) {
+    screenVideoOpenExternalButton.disabled = !path;
   }
   if (screenVideoDeleteSelectedButton) {
     screenVideoDeleteSelectedButton.disabled = !path;
@@ -6981,27 +7425,62 @@ function renderScreenVideoViewer() {
   focusScreenVideoPanel();
 }
 
-// Opens exactly the currently listed recording in the OS default associated
-// application. The Rust command revalidates the directory and filename.
+// Previews exactly the currently listed recording in the expanded in-window
+// media view. The Rust command revalidates its directory, filename, size, and
+// container before returning any bytes to the renderer.
 async function openSelectedScreenVideoRecording() {
   const path = screenVideoSelectElement?.value || '';
   if (!path) {
     throw new Error('no completed screen video recording was selected');
   }
+  if (!window.fpasoterm?.previewScreenVideoRecording) {
+    throw new Error('native screen video preview support is unavailable');
+  }
+  const request = ++screenMediaPreviewRequest;
+  let preview;
+  try {
+    preview = await window.fpasoterm.previewScreenVideoRecording(path);
+  } catch (error) {
+    if (request !== screenMediaPreviewRequest) return null;
+    throw error;
+  }
+  if (request !== screenMediaPreviewRequest || diagnosticsPanel.hidden || diagnosticsPanelMode !== 'screen-video' || screenVideoSelectElement?.value !== path) return null;
+  const kind = preview.mimeType === 'image/gif' ? 'image' : 'video';
+  showScreenMediaPreview({
+    kind,
+    mimeType: preview.mimeType,
+    dataBase64: preview.dataBase64,
+  });
+  if (diagnosticsTitleElement) {
+    diagnosticsTitleElement.textContent = 'Video Preview';
+  }
+  setScreenVideoFeedback(kind === 'video' ? 'Loading video preview' : 'Video preview ready');
+  diagnosticsPathElement.textContent = preview.path;
+  showDiagnostic(`screen video recording previewed path=${preview.path} bytes=${preview.bytesWritten}`);
+  return preview;
+}
+
+// Keeps an explicit OS-player fallback for recordings that exceed the bounded
+// in-window preview limit or use a platform media codec the WebView cannot
+// decode. The native command repeats the safe selected-path validation.
+async function openSelectedScreenVideoRecordingExternally() {
+  const path = screenVideoSelectElement?.value || '';
+  if (!path) {
+    throw new Error('no completed screen video recording was selected');
+  }
   if (!window.fpasoterm?.showScreenVideoRecording) {
-    throw new Error('native screen video show support is unavailable');
+    throw new Error('native external screen video support is unavailable');
   }
   const status = await window.fpasoterm.showScreenVideoRecording(path);
-  setScreenVideoFeedback('Video opened');
-  diagnosticsElement.value = `${status.message}\npath: ${status.path}\nbytes: ${status.bytesWritten}`;
+  setScreenVideoFeedback('Video opened in default player');
   diagnosticsPathElement.textContent = status.path;
-  showDiagnostic(`screen video recording opened path=${status.path} bytes=${status.bytesWritten}`);
+  showDiagnostic(`screen video recording opened externally path=${status.path} bytes=${status.bytesWritten}`);
   return status;
 }
 
 // Deletes one finalized binary recording after an explicit in-panel
 // confirmation. The backend revalidates both filename and logging-directory
-// containment, mirroring the safe Open Selected path.
+// containment, mirroring the safe Preview Selected path.
 async function deleteSelectedScreenVideoRecording() {
   const path = screenVideoSelectElement?.value || '';
   if (!path) {
@@ -7025,7 +7504,7 @@ async function deleteSelectedScreenVideoRecording() {
   renderScreenVideoViewer();
   const remainingPath = screenVideoSelectElement?.value || '';
   diagnosticsElement.value = remainingPath
-    ? `${status.message}\npath: ${status.path}\n\nSelect another recording and choose Open Selected or Delete Selected.`
+    ? `${status.message}\npath: ${status.path}\n\nSelect another recording and choose Preview Selected or Delete Selected.`
     : `${status.message}\npath: ${status.path}\n\nNo completed screen video recordings remain.`;
   diagnosticsPathElement.textContent = remainingPath;
   showDiagnostic(`screen video recording deleted path=${status.path}`);
@@ -7089,8 +7568,8 @@ async function refreshScreenScreenshotList(selectedPath = '') {
   return items;
 }
 
-// Reuses the Video Show panel pattern, while keeping PNG images separate from
-// recordings so each Delete All action has an unambiguous, safe scope.
+// Keeps PNG images inside fpasoterm rather than opening a file:// URL in an
+// external browser. ChromeOS cannot always reopen Crostini/FUSE paths there.
 function renderScreenScreenshotViewer() {
   diagnosticsPanelMode = 'screen-screenshot';
   setTerminalLogPickerVisible(false);
@@ -7102,7 +7581,7 @@ function renderScreenScreenshotViewer() {
   const path = screenScreenshotSelectElement?.value || '';
   const hasScreenshots = (screenScreenshotSelectElement?.options?.length || 0) > 0;
   diagnosticsElement.value = path
-    ? `Select a saved PNG screenshot and choose Open Selected.\n\npath: ${path}`
+    ? `Select a saved PNG screenshot and choose Preview Selected.\n\npath: ${path}`
     : 'No screenshots were found. Choose Log → Screenshot to save the visible terminal or plugin canvas.';
   diagnosticsElement.scrollTop = 0;
   diagnosticsPathElement.textContent = path;
@@ -7129,14 +7608,29 @@ async function openSelectedScreenScreenshot() {
   if (!path) {
     throw new Error('no screenshot was selected');
   }
-  if (!window.fpasoterm?.showScreenScreenshot) {
-    throw new Error('native screenshot show support is unavailable');
+  if (!window.fpasoterm?.previewScreenScreenshot) {
+    throw new Error('native screenshot preview support is unavailable');
   }
-  const status = await window.fpasoterm.showScreenScreenshot(path);
-  diagnosticsElement.value = `${status.message}\npath: ${status.path}\nbytes: ${status.bytesWritten}`;
-  diagnosticsPathElement.textContent = status.path;
-  showDiagnostic(`screen screenshot opened path=${status.path} bytes=${status.bytesWritten}`);
-  return status;
+  const request = ++screenMediaPreviewRequest;
+  let preview;
+  try {
+    preview = await window.fpasoterm.previewScreenScreenshot(path);
+  } catch (error) {
+    if (request !== screenMediaPreviewRequest) return null;
+    throw error;
+  }
+  if (request !== screenMediaPreviewRequest || diagnosticsPanel.hidden || diagnosticsPanelMode !== 'screen-screenshot' || screenScreenshotSelectElement?.value !== path) return null;
+  showScreenMediaPreview({
+    kind: 'image',
+    mimeType: 'image/png',
+    dataBase64: preview.dataBase64,
+  });
+  if (diagnosticsTitleElement) {
+    diagnosticsTitleElement.textContent = 'Screenshot Preview';
+  }
+  diagnosticsPathElement.textContent = preview.path;
+  showDiagnostic(`screen screenshot previewed path=${preview.path} bytes=${preview.bytesWritten}`);
+  return preview;
 }
 
 async function deleteSelectedScreenScreenshot() {
@@ -7162,7 +7656,7 @@ async function deleteSelectedScreenScreenshot() {
   renderScreenScreenshotViewer();
   const remainingPath = screenScreenshotSelectElement?.value || '';
   diagnosticsElement.value = remainingPath
-    ? `${status.message}\npath: ${status.path}\n\nSelect another screenshot and choose Open Selected or Delete Selected.`
+    ? `${status.message}\npath: ${status.path}\n\nSelect another screenshot and choose Preview Selected or Delete Selected.`
     : `${status.message}\npath: ${status.path}\n\nNo saved screenshots remain.`;
   diagnosticsPathElement.textContent = remainingPath;
   showDiagnostic(`screen screenshot deleted path=${status.path}`);
@@ -7437,6 +7931,26 @@ pluginMenuToggleButton.addEventListener('click', () => {
   setWindowMenuSubmenuOpen('plugins', pluginCommandItems.hidden);
 });
 
+// Report only scripts successfully loaded by this window, with the version
+// captured when that script was cached; an updated file requires a restart.
+pluginLoadedVersionsButton?.addEventListener('click', () => {
+  const japanese = effectiveUiLocale() === 'ja';
+  diagnosticsPanelMode = 'loaded-plugins';
+  setTerminalLogPickerVisible(false);
+  showDiagnosticsTextArea();
+  diagnosticsTitleElement.textContent = menuText().loadedPlugins;
+  diagnosticsElement.value = loadedPluginVersions.length
+    ? loadedPluginVersions.map((plugin) => `${plugin.name}  —  ${plugin.version}\n  SHA-256: ${plugin.fingerprint || '(unavailable)'}`).join('\n\n')
+    : (japanese ? '読み込み済みのプラグインはありません。' : 'No plugins are loaded.');
+  diagnosticsElement.scrollTop = 0;
+  diagnosticsPathElement.textContent = japanese
+    ? 'このウィンドウの起動時に読み込まれたバージョンです。更新後は再起動してください。'
+    : 'Versions loaded when this window started. Restart after updating plugins.';
+  showDiagnosticsPanel();
+  setWindowMenuOpen(false);
+  diagnosticsElement.focus({ preventScroll: true });
+});
+
 pluginPanelsToggleButton?.addEventListener('click', () => {
   setPluginPanelsOpen(pluginPanelsItems?.hidden !== false);
 });
@@ -7512,7 +8026,19 @@ screenScreenshotDeleteAllButton?.addEventListener('click', () => {
 screenVideoOpenSelectedButton?.addEventListener('click', () => {
   openSelectedScreenVideoRecording().catch((error) => {
     showDiagnostic(`screen video selected open failed: ${error}`);
-    setScreenVideoFeedback(String(error).includes('no completed') ? 'No video found' : 'Video unavailable');
+    hideScreenMediaPreview();
+    diagnosticsElement.hidden = false;
+    if (diagnosticsTitleElement) diagnosticsTitleElement.textContent = 'Screen Video';
+    diagnosticsElement.value = `Cannot preview this recording in fpasoterm.\n\n${error}\n\nChoose Open in Default Player to play this file outside fpasoterm.\n\npath: ${screenVideoSelectElement?.value || '(none)'}`;
+    diagnosticsElement.scrollTop = 0;
+    setScreenVideoFeedback(String(error).includes('no completed') ? 'No video found' : 'Preview unavailable');
+  });
+});
+
+screenVideoOpenExternalButton?.addEventListener('click', () => {
+  openSelectedScreenVideoRecordingExternally().catch((error) => {
+    showDiagnostic(`screen video external open failed: ${error}`);
+    setScreenVideoFeedback(String(error).includes('no completed') ? 'No video found' : 'Default player unavailable');
   });
 });
 
@@ -7528,6 +8054,34 @@ screenVideoDeleteAllButton?.addEventListener('click', () => {
     showDiagnostic(`screen video clear failed: ${error}`);
     setScreenVideoFeedback('Video delete failed');
   });
+});
+
+screenMediaPreviewZoomOutButton?.addEventListener('click', () => {
+  screenMediaPreviewFit = false;
+  screenMediaPreviewZoom = Math.max(0.25, Number((screenMediaPreviewZoom * 0.8).toFixed(2)));
+  updateScreenMediaPreviewZoom();
+});
+
+screenMediaPreviewZoomResetButton?.addEventListener('click', () => {
+  screenMediaPreviewFit = false;
+  screenMediaPreviewZoom = 1;
+  updateScreenMediaPreviewZoom();
+});
+
+screenMediaPreviewZoomInButton?.addEventListener('click', () => {
+  screenMediaPreviewFit = false;
+  screenMediaPreviewZoom = Math.min(4, Number((screenMediaPreviewZoom * 1.25).toFixed(2)));
+  updateScreenMediaPreviewZoom();
+});
+
+screenMediaPreviewFitButton?.addEventListener('click', () => {
+  screenMediaPreviewFit = true;
+  screenMediaPreviewZoom = 1;
+  updateScreenMediaPreviewZoom();
+});
+
+screenMediaPreviewCloseButton?.addEventListener('click', () => {
+  returnScreenMediaPreviewToList();
 });
 
 screenVideoSelectElement?.addEventListener('change', () => {
@@ -7657,6 +8211,13 @@ terminalPasteButton.addEventListener('click', () => {
   pasteClipboardToTerminal().catch((error) => {
     showDiagnostic(`terminal menu paste failed: ${error}`);
   }).finally(() => setWindowMenuOpen(false));
+});
+
+terminalPasteLocalButton?.addEventListener('click', () => {
+  setWindowMenuOpen(false);
+  pasteClipboardToTerminal({ localOnly: true }).catch((error) => {
+    showTerminalError(`Local clipboard paste failed: ${error}`);
+  });
 });
 
 terminalCopyLastOsc52Button?.addEventListener('click', () => {
@@ -7871,6 +8432,11 @@ diagnosticsPanel.addEventListener('keydown', (event) => {
       event.preventDefault();
       focusDiagnosticsPanelItem(event.shiftKey ? -1 : 1);
     }
+    return;
+  }
+
+  if (event.key === 'Escape' && returnScreenMediaPreviewToList()) {
+    event.preventDefault();
     return;
   }
 

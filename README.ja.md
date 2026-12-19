@@ -91,7 +91,7 @@ source <(fpasoterm --completion bash)
 初めて Codex を使う場合の login、最初の依頼、計画、再開、承認の読み方も、下記の
 workflow guide にまとめています。
 
-`fpasoterm-agent-workflow` は Codex の開発用と review 用に、別々の OS window と Git worktree を作成します。引数なしで起動すると、初学者向けの番号選択メニューを開きます。公開処理はこの workflow に含めず、review 済みの release branch と CI の手順を維持します。設定、再開、復元、Herdr との併用は[Codex workflow window](docs/codex-workflow.ja.md)を参照してください。
+`fpasoterm workflow` は Codex の開発用と review 用に、別々の OS window と Git worktree を作成します。MSI/EXE に組み込まれており Node.js は不要です（Git と Codex CLI は必要です）。引数なしで起動すると、初学者向けの番号選択メニューを開きます。公開処理はこの workflow に含めず、review 済みの release branch と CI の手順を維持します。従来の `fpasoterm-agent-workflow` Node.js helper は非推奨です。設定、再開、復元、Herdr との併用は[Codex workflow window](docs/codex-workflow.ja.md)を参照してください。
 
 起動せずに version を確認:
 
@@ -350,8 +350,8 @@ Kitty Graphicsのdirect PNG/RGB/RGBAはbounded rendererで対応します。SIXE
 Windows の source checkout では `node .\bin\fpasoterm --setup-sync` を使います。
 `fpasoterm --sync-status` で folder health と channel を確認でき、`fpasoterm --sync-clean` は期限切れの sync command file だけを削除します。
 terminal output log は hamburger menu の `Log Start` / `Log Stop` で取得し、`Log Show` で active log または `Log Stop` で閉じた最後の log を表示できます。これらの操作には application-wide shortcut を設けないため、`Ctrl+Shift+s` と `Ctrl+Shift+l` は terminal application で利用できます。共有したい場合は `logging.directory` を同期フォルダに向けます。
-`Log → Screenshot` は、表示中のterminal surface、または前面のRDP/noVNC plugin canvasをPNGとして保存します。OSのscreen captureは要求しません。`Log → Screenshot Show` は保存済みimageを一覧し、選択したPNGをOS既定viewerで開くか、確認後に選択imageまたはすべてのscreenshotを削除できます。`screenshot-*.png`はlogと同じdirectoryへ保存され、terminal logとvideo recordingには影響しません。privacy境界と1枚64 MiBの上限は[スクリーンショット](docs/screenshot.ja.md)を参照してください。
-`Log → Video Start` / `Video Stop`は別の本体video recording機能です。OS pickerが使えるplatformでは選択したscreenまたはwindowを録画し、macOSではfpasoterm windowを選ぶことで途中のterminalからpluginへの切替、controls、popupも含めます。macOSのpicker APIがない場合も、fpasoterm自身のnative windowを記録してからrender済みpluginまたはterminal surfaceへfallbackします。WebViewの`MediaRecorder`が利用可能なら音声なしWebMまたはMP4を使います。Linux/ChromeOSのterminal fallbackでは、WebKitGTKのGStreamer runtimeをアプリ内で利用し、信頼できるPNG snapshotからWebMを生成します。GStreamer経路が利用できない場合だけanimated GIFとしてlogと同じdirectoryへ保存します。`Log → Video Show`は完了済みfileの一覧を表示し、選択したfileをOS既定viewerで開くか、確認後に選択fileまたは全video fileを削除できます。text logは削除しません。keyboard shortcutやautomatic recordingはありません。permission、`videoMaxBytes`上限、現在のplatform制限は[画面動画録画](docs/video-recording.ja.md)を参照してください。
+`Log → Screenshot` は、表示中のterminal surface、または前面のRDP/noVNC plugin canvasをPNGとして保存します。OSのscreen captureは要求しません。`Log → Screenshot Show` は保存済みimageを一覧し、選択したPNGをfpasoterm内でpreviewできます。確認後に選択imageまたはすべてのscreenshotを削除できます。`screenshot-*.png`はlogと同じdirectoryへ保存され、terminal logとvideo recordingには影響しません。privacy境界と1枚64 MiBの上限は[スクリーンショット](docs/screenshot.ja.md)を参照してください。
+`Log → Video Start` / `Video Stop`は別の本体video recording機能です。OS pickerが使えるplatformでは選択したscreenまたはwindowを録画し、macOSではfpasoterm windowを選ぶことで途中のterminalからpluginへの切替、controls、popupも含めます。macOSのpicker APIがない場合も、fpasoterm自身のnative windowを記録してからrender済みpluginまたはterminal surfaceへfallbackします。WebViewの`MediaRecorder`が利用可能なら音声なしWebMまたはMP4を使います。Linux/ChromeOSのterminal fallbackでは、WebKitGTKのGStreamer runtimeをアプリ内で利用し、信頼できるPNG snapshotからWebMを生成します。GStreamer経路が利用できない場合だけanimated GIFとしてlogと同じdirectoryへ保存します。`Log → Video Show`は完了済みfileの一覧を表示し、選択したfileをfpasoterm内でpreviewできます。確認後に選択fileまたは全video fileを削除できます。text logは削除しません。keyboard shortcutやautomatic recordingはありません。permission、`videoMaxBytes`上限、現在のplatform制限は[画面動画録画](docs/video-recording.ja.md)を参照してください。
 log panel には検索欄と `Search` ボタンがあり、表示中の log から次の一致文字列を選択してその位置へ scroll できます。`N` は次、`P` は前の一致箇所へ移動します。log text area に focus がある場合は `j` / `k` でも同じ移動ができ、矢印キーは通常の log scroll に使えます。
 
 npm registry から global install する場合:

@@ -33,7 +33,12 @@ confirmation dialog and never open automatically. External opening is off by
 default (`security.osc8Open = false`). OSC 9/99 desktop notifications are also
 off by default (`security.oscNotifications = false`) and are rate-limited when
 enabled. OSC 52 clipboard writes remain configurable through `security.osc52`;
-disable them for untrusted terminal output.
+disable them for untrusted terminal output. OSC 7501 Program Status reports are
+enabled by default but are treated only as bounded, validated plain-text
+metadata for the local activity indicator. They cannot run commands, approve
+actions, or reflect terminal-provided data back to the program; the only reply
+is fpasoterm's fixed capability-query response. Set `security.osc7501 = false`
+to ignore reports and queries.
 
 ## Reporting and Maintenance
 
