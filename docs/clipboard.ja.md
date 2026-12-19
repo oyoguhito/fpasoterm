@@ -46,6 +46,8 @@ paste に成功しても、すべての reader が同じ最新値を読むとは
 
 Diagnostics の `terminal paste source=...` は fpasoterm が採用した reader を表します。clipboard の本文は記録しません。
 
+通常の貼り付けで共有 WebView 側の古い内容が選ばれる場合、ウィンドウメニューの「Linux / OS のクリップボードを貼り付け」で native 側を明示して選べます。この操作は WebView 側へのフォールバックを行わず、native 側が空または読めない場合はエラーを表示します。２つの clipboard が自動で同期されることを保証するものではありません。
+
 ## 調査用であり、回避策ではないもの
 
 `wl-paste --list-types` と X11 の `TARGETS` は提供 format を確認できますが、異なる clipboard owner 間でどちらが新しいかまでは示しません。安全な test marker だけで結果を記録してください。Crostiniでは`xclip`の書込みがexit 0でもChromeOS/Chrome shared clipboardへ反映されないことがあるため、終了statusだけでhost側へのcopy成功とは判定しません。現在、外部 application→herdr の Paste は成功しているため、fpasoterm の Paste とherdr paneへの入力は調査対象ではありません。OSC 52 は local clipboard integration の一律な置換として有効化しません。terminal output は data であり、自動的に trusted clipboard authority にはなりません。

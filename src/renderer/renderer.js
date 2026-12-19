@@ -107,6 +107,7 @@ const terminalKillButton = document.getElementById('terminal-kill');
 const terminalResetButton = document.getElementById('terminal-reset');
 const terminalCopyButton = document.getElementById('terminal-copy');
 const terminalPasteButton = document.getElementById('terminal-paste');
+const terminalPasteLocalButton = document.getElementById('terminal-paste-local');
 const terminalCopyLastOsc52Button = document.getElementById('terminal-copy-last-osc52');
 const pluginCommandItems = document.getElementById('plugin-command-items');
 const terminalBroadcastButton = document.getElementById('terminal-broadcast');
@@ -698,6 +699,7 @@ function menuText() {
       automatic: '自動（システム）',
       copy: 'コピー',
       paste: '貼り付け',
+      pasteLocal: 'Linux / OS のクリップボードを貼り付け',
       plugins: 'プラグイン',
       catalog: 'プラグインカタログ',
       loadedPlugins: '読み込み済みプラグイン',
@@ -731,6 +733,7 @@ function menuText() {
     automatic: 'Automatic (System)',
     copy: 'Copy',
     paste: 'Paste',
+    pasteLocal: 'Paste local clipboard',
     plugins: 'Plugins',
     catalog: 'Plugin Catalog',
     loadedPlugins: 'Loaded Plugins',
@@ -770,6 +773,7 @@ function applyUiLocale() {
   if (pluginMenuToggleButton) pluginMenuToggleButton.textContent = labels.plugins;
   if (pluginCatalogButton) pluginCatalogButton.textContent = labels.catalog;
   if (pluginLoadedVersionsButton) pluginLoadedVersionsButton.textContent = labels.loadedPlugins;
+  if (terminalPasteLocalButton) terminalPasteLocalButton.textContent = labels.pasteLocal;
   if (windowActionsMenuToggleButton) windowActionsMenuToggleButton.textContent = labels.window;
   if (uiLocaleAutoButton) {
     uiLocaleAutoButton.textContent = labels.automatic;
@@ -2186,11 +2190,13 @@ function isMacPlatform() {
 // the native X11/Wayland reader only if the WebView clipboard is unavailable.
 // The known-issues clipboard matrix documents the currently unresolved herdr
 // native-copy case; do not change this order without updating that matrix.
-async function pasteClipboardToTerminal() {
+async function pasteClipboardToTerminal({ localOnly = false } = {}) {
   const errors = [];
   let text = '';
   let source = '';
-  const readers = isMacPlatform()
+  const readers = localOnly
+    ? [['local OS clipboard', async () => window.fpasoterm.readClipboard()]]
+    : isMacPlatform()
     ? [
       ['native macOS clipboard', async () => window.fpasoterm.readClipboard()],
       ['WebView clipboard fallback', async () => navigator.clipboard?.readText?.() || ''],
@@ -2218,6 +2224,7 @@ async function pasteClipboardToTerminal() {
       showDiagnostic(`terminal paste failed: ${errors.join('; ')}`);
     }
     showDiagnostic('terminal paste skipped: clipboard is empty');
+    if (localOnly) throw new Error(errors.join('; ') || 'Local clipboard is empty');
     return;
   }
   // Do not log clipboard content. The source and byte count are sufficient to
@@ -8204,6 +8211,13 @@ terminalPasteButton.addEventListener('click', () => {
   pasteClipboardToTerminal().catch((error) => {
     showDiagnostic(`terminal menu paste failed: ${error}`);
   }).finally(() => setWindowMenuOpen(false));
+});
+
+terminalPasteLocalButton?.addEventListener('click', () => {
+  setWindowMenuOpen(false);
+  pasteClipboardToTerminal({ localOnly: true }).catch((error) => {
+    showTerminalError(`Local clipboard paste failed: ${error}`);
+  });
 });
 
 terminalCopyLastOsc52Button?.addEventListener('click', () => {
