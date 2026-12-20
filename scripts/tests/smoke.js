@@ -1065,6 +1065,8 @@ assert.equal(localPortCompletionResult.status, 0, localPortCompletionResult.stde
 assert.match(localPortCompletionResult.stdout, /productivity\/clipboard-translate/);
 
 const releaseWorkflow = read('.github/workflows/release.yml');
+assert.match(releaseWorkflow, /artifacts_only:/);
+assert.match(releaseWorkflow, /github\.event_name != 'workflow_dispatch' \|\| !inputs\.artifacts_only/);
 assert.match(releaseWorkflow, /ubuntu-24\.04-arm/);
 assert.match(releaseWorkflow, /macos-15-intel/);
 assert.match(releaseWorkflow, /macos-latest/);
