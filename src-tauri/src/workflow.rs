@@ -40,6 +40,7 @@ struct Options {
     yes: bool,
     handoff: bool,
     resume_review: bool,
+    review_launch_id: Option<String>,
     review_report: Option<PathBuf>,
     review_status: Option<PathBuf>,
     feedback_file: Option<PathBuf>,
@@ -91,6 +92,8 @@ struct Workflow {
     develop: String,
     review: String,
     created_at: String,
+    #[serde(default)]
+    remote_source: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -180,7 +183,7 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
             "--handoff" => options.handoff = true,
             "--resume-review" => options.resume_review = true,
             "--project" | "--branch" | "--base" | "--test" | "--codex" | "--locale"
-            | "--review-report" | "--review-status" | "--feedback-file" => {
+            | "--review-report" | "--review-status" | "--feedback-file" | "--review-launch-id" => {
                 let value = args
                     .get(index + 1)
                     .filter(|value| !value.starts_with('-'))
@@ -195,6 +198,7 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
                     "--review-report" => options.review_report = Some(PathBuf::from(value)),
                     "--review-status" => options.review_status = Some(PathBuf::from(value)),
                     "--feedback-file" => options.feedback_file = Some(PathBuf::from(value)),
+                    "--review-launch-id" => options.review_launch_id = Some(value.clone()),
                     _ => unreachable!(),
                 }
                 index += 1;
@@ -771,6 +775,7 @@ fn workflow_paths(root: &Path, branch: &str) -> Workflow {
         develop: normalized_path_string(&worktree_root.join("develop")),
         review: normalized_path_string(&worktree_root.join("review")),
         created_at: now_id(),
+        remote_source: None,
     }
 }
 
@@ -908,6 +913,14 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
     }
     let mut workflow = workflow_paths(root, &branch);
     workflow.base = options.base.clone();
+    workflow.remote_source = options.source_ref.clone();
+    if workflow.remote_source.is_some() {
+        if let Some(existing) = read_state(root)?.workflows.get(&workflow.key) {
+            if existing.remote_source.as_deref() != workflow.remote_source.as_deref() {
+                return Err("The remote review name is already used by another workflow; refusing to reuse it.".to_string());
+            }
+        }
+    }
     let root_path = PathBuf::from(&workflow.worktree_root);
     let develop = PathBuf::from(&workflow.develop);
     let review = PathBuf::from(&workflow.review);
@@ -953,7 +966,13 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
     }
     if !develop.exists() {
         let develop_path = normalized_path_string(&develop);
-        if local_branch_exists {
+        if let Some(reference) = workflow.remote_source.as_deref() {
+            run_git(
+                root,
+                &["worktree", "add", "--detach", &develop_path, reference],
+                options.dry_run,
+            )?;
+        } else if local_branch_exists {
             run_git(
                 root,
                 &["worktree", "add", &develop_path, &branch],
@@ -982,11 +1001,16 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
         }
     } else if !options.dry_run {
         verify_worktree(&develop, root, "Develop worktree")?;
-        let actual = command_text("git", &["symbolic-ref", "--short", "-q", "HEAD"], &develop)?;
-        if actual != branch {
+        let actual = command_text("git", &["rev-parse", "--abbrev-ref", "HEAD"], &develop)?;
+        if workflow.remote_source.is_some() && actual != "HEAD" {
+            return Err(
+                "Remote review worktree is attached to a branch; refusing to reuse it.".to_string(),
+            );
+        }
+        if workflow.remote_source.is_none() && actual != branch {
             return Err(format!(
                 "Develop worktree is on {}, expected {branch}.",
-                if actual.is_empty() {
+                if actual == "HEAD" {
                     "a detached HEAD"
                 } else {
                     &actual
@@ -1065,9 +1089,13 @@ fn sync_review(root: &Path, options: &Options) -> Result<(), String> {
                 .to_string(),
         );
     }
+    let review_ref = workflow
+        .remote_source
+        .as_deref()
+        .unwrap_or(&workflow.branch);
     run_git(
         &review,
-        &["checkout", "--detach", &workflow.branch],
+        &["checkout", "--detach", review_ref],
         options.dry_run,
     )?;
     if !options.dry_run {
@@ -1566,6 +1594,9 @@ fn open_windows(
             }
             if resume {
                 review_args.push("--resume-review".to_string());
+                if let Some(id) = &options.review_launch_id {
+                    review_args.extend(["--review-launch-id".to_string(), id.clone()]);
+                }
             }
             let launched_pid = launch_terminal(
                 &review,
@@ -1577,7 +1608,7 @@ fn open_windows(
                 options.dry_run,
             )?;
             if options.handoff {
-                let handoff_args = vec![
+                let mut handoff_args = vec![
                     "wait-review-handoff".to_string(),
                     "--project".to_string(),
                     root.to_string_lossy().to_string(),
@@ -1592,6 +1623,11 @@ fn open_windows(
                     "--locale".to_string(),
                     locale.clone(),
                 ];
+                if resume {
+                    if let Some(id) = &options.review_launch_id {
+                        handoff_args.extend(["--review-launch-id".to_string(), id.clone()]);
+                    }
+                }
                 launch_terminal(
                     &develop,
                     &format!("{title_prefix} - Review feedback"),
@@ -1720,6 +1756,16 @@ fn codex_arguments(
     output_last_message: Option<&Path>,
 ) -> Vec<String> {
     let mut arguments = vec!["--cd".to_string(), cwd.to_string_lossy().to_string()];
+    if matches!(action, "review" | "review-resume") {
+        // The Develop config may allow workspace writes; every Review and
+        // continuation must explicitly override it with read-only isolation.
+        arguments.extend([
+            "--sandbox".to_string(),
+            "read-only".to_string(),
+            "--ask-for-approval".to_string(),
+            "never".to_string(),
+        ]);
+    }
     match action {
         "review" => {
             if locale == "ja" {
@@ -1954,23 +2000,17 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
     }
     fs::create_dir_all(&artifacts.directory).map_err(|error| error.to_string())?;
     let locale = effective_locale(root, options.locale.as_ref());
+    let reservation_lock = if resume {
+        Some(lock_review_reservation(&artifacts)?)
+    } else {
+        None
+    };
     let prior = if resume {
         read_json_value(&artifacts.status)?
     } else {
         json!({})
     };
-    if resume
-        && (!(prior
-            .get("inProgress")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || (prior.get("launching").and_then(Value::as_bool) == Some(true)
-                && feedback_still_running(&prior)))
-            || prior
-                .get("succeeded")
-                .and_then(Value::as_bool)
-                .unwrap_or(false))
-    {
+    if resume && !review_launch_matches(&prior, options.review_launch_id.as_deref()) {
         return Err("Review continuation was not prepared. Run resume-review instead of capture-review directly.".to_string());
     }
     let review_commit = command_text("git", &["rev-parse", "HEAD"], &review)?;
@@ -1988,8 +2028,9 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     let attempt = prior.get("attempt").and_then(Value::as_u64).unwrap_or(1);
-    let started = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": true, "succeeded": false, "pid": std::process::id(), "startedAt": now_id()});
+    let started = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": true, "succeeded": false, "pid": std::process::id(), "startedAt": now_id()});
     write_json(&artifacts.status, &started, false)?;
+    drop(reservation_lock);
     println!(
         "{} {}",
         if resume {
@@ -2023,13 +2064,13 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
     let exit_code = match run_codex_to_log(&codex, &arguments, &review, &artifacts.report, resume) {
         Ok(code) => code,
         Err(error) => {
-            let failed = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "attempt": attempt, "handoff": options.handoff, "inProgress": false, "succeeded": false, "error": error});
+            let failed = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff, "inProgress": false, "succeeded": false, "error": error});
             write_json(&artifacts.status, &failed, false)?;
             return Err(error);
         }
     };
     let summary = review_summary_path(&artifacts);
-    let status = json!({ "version": 2, "report": artifacts.report, "summary": summary, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
+    let status = json!({ "version": 2, "report": artifacts.report, "summary": summary, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
     write_json(&artifacts.status, &status, false)?;
     if exit_code != 0 {
         let hint = codex_failure_hint(&artifacts.report);
@@ -2054,6 +2095,21 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+// Expiration only permits another launch to be reserved; it does not revoke
+// an existing child unless a newer launch replaces its identifier.
+fn review_launch_matches(status: &Value, launch_id: Option<&str>) -> bool {
+    if status.get("succeeded").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    if status.get("launching").and_then(Value::as_bool) == Some(true) {
+        return launch_id.is_some() && status.get("launchId").and_then(Value::as_str) == launch_id;
+    }
+    // Compatibility with Review windows launched by the preceding build.
+    launch_id.is_none()
+        && status.get("launchId").and_then(Value::as_str).is_none()
+        && status.get("inProgress").and_then(Value::as_bool) == Some(true)
+}
+
 fn read_json_value(path: &Path) -> Result<Value, String> {
     serde_json::from_str(
         &fs::read_to_string(path)
@@ -2062,12 +2118,34 @@ fn read_json_value(path: &Path) -> Result<Value, String> {
     .map_err(|error| format!("Cannot read {}: {error}", path.display()))
 }
 
+// Serialize reservation replacement with the child's claim so an expired
+// launch cannot start at the same time as a newer reservation is written.
+fn lock_review_reservation(artifacts: &ReviewArtifacts) -> Result<File, String> {
+    let path = artifacts.status.with_extension("lock");
+    if !path_within(&artifacts.directory, &path) {
+        return Err(
+            "Review reservation lock must remain inside the generated Review worktree.".to_string(),
+        );
+    }
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|error| format!("Cannot open Review reservation lock: {error}"))?;
+    file.lock()
+        .map_err(|error| format!("Cannot lock Review reservation: {error}"))?;
+    Ok(file)
+}
+
 fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
     let workflow = workflow_from_state(root, &require_branch(options)?)?;
     verify_worktree(Path::new(&workflow.review), root, "Review worktree")?;
-    let (artifacts, metadata) = latest_review(&workflow)?.ok_or_else(|| {
+    let (artifacts, _) = latest_review(&workflow)?.ok_or_else(|| {
         "No saved Review transcript was found. Start a new sync-review first.".to_string()
     })?;
+    let reservation_lock = lock_review_reservation(&artifacts)?;
+    let metadata = read_json_value(&artifacts.status)?;
     if feedback_still_running(&metadata) {
         return Err(format!(
             "The latest Review is still running: {}",
@@ -2094,9 +2172,12 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
             return Err("Review worktree revision changed after the interruption. Start a new sync-review instead.".to_string());
         }
     }
-    let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "attempt": metadata.get("attempt").and_then(Value::as_u64).unwrap_or(1) + 1, "handoff": options.handoff || metadata.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "launching": true, "launchingAt": unix_seconds(), "resumedAt": now_id() });
+    let launch_id = now_id();
+    let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "attempt": metadata.get("attempt").and_then(Value::as_u64).unwrap_or(1) + 1, "handoff": options.handoff || metadata.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds(), "resumedAt": now_id() });
     write_json(&artifacts.status, &status, false)?;
+    drop(reservation_lock);
     let mut resumed = options.clone();
+    resumed.review_launch_id = Some(launch_id);
     resumed.handoff = status
         .get("handoff")
         .and_then(Value::as_bool)
@@ -2108,10 +2189,15 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
         WindowAction::ResumeReview,
         Some(artifacts.clone()),
     ) {
-        let mut failed = status;
-        failed["launching"] = json!(false);
-        failed["error"] = json!(error);
-        write_json(&artifacts.status, &failed, false)?;
+        let _reservation_lock = lock_review_reservation(&artifacts)?;
+        let mut current = read_json_value(&artifacts.status)?;
+        if current.get("launching").and_then(Value::as_bool) == Some(true)
+            && current.get("launchId") == status.get("launchId")
+        {
+            current["launching"] = json!(false);
+            current["error"] = json!(error);
+            write_json(&artifacts.status, &current, false)?;
+        }
         return Err(error);
     }
     Ok(())
@@ -2283,17 +2369,16 @@ fn wait_review_handoff(root: &Path, options: &Options) -> Result<(), String> {
     let metadata = loop {
         if artifacts.status.exists() {
             let status = read_json_value(&artifacts.status)?;
-            if status.get("launching").and_then(Value::as_bool) == Some(true) {
-                if !feedback_still_running(&status) {
-                    return Err("Review did not start; choose Guided 5 to retry.".to_string());
+            if let Some(expected) = options.review_launch_id.as_deref() {
+                if status.get("launchId").and_then(Value::as_str) != Some(expected) {
+                    return Err("A newer Review launch replaced this handoff; use the latest Review window.".to_string());
                 }
-                thread::sleep(Duration::from_millis(500));
-                continue;
             }
-            if !status
-                .get("inProgress")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
+            if status.get("launching").and_then(Value::as_bool) != Some(true)
+                && !status
+                    .get("inProgress")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
             {
                 break status;
             }
@@ -2538,27 +2623,27 @@ enum RemoteReviewTarget {
 impl RemoteReviewTarget {
     fn workflow_branch(&self) -> String {
         match self {
-            Self::Branch { branch } => branch.clone(),
-            Self::PullRequest { number } => format!("review/pr-{number}"),
+            Self::Branch { branch } => format!("review/remote/branch/{branch}"),
+            Self::PullRequest { number } => format!("review/remote/pr-{number}"),
         }
     }
 
     fn fetch_spec(&self) -> String {
         match self {
             Self::Branch { branch } => {
-                format!("refs/heads/{branch}:refs/remotes/origin/{branch}")
+                format!("+refs/heads/{branch}:refs/fpasoterm/reviews/branches/{branch}")
             }
             Self::PullRequest { number } => {
-                format!("+refs/pull/{number}/head:refs/remotes/origin/fpasoterm-review/pr-{number}")
+                format!("+refs/pull/{number}/head:refs/fpasoterm/reviews/pull/{number}")
             }
         }
     }
 
     fn source_ref(&self) -> String {
         match self {
-            Self::Branch { branch } => format!("refs/remotes/origin/{branch}"),
+            Self::Branch { branch } => format!("refs/fpasoterm/reviews/branches/{branch}"),
             Self::PullRequest { number } => {
-                format!("refs/remotes/origin/fpasoterm-review/pr-{number}")
+                format!("refs/fpasoterm/reviews/pull/{number}")
             }
         }
     }
@@ -2671,7 +2756,7 @@ fn review_remote_target(root: &Path, target_input: &str, options: &Options) -> R
         println!("would start a read-only review for {branch}");
         return Ok(());
     }
-    fast_forward_downloaded_review(root, &branch, &source_ref)?;
+    update_detached_remote_review(root, &branch, &source_ref)?;
     let mut review = options.clone();
     review.branch = Some(branch);
     review.source_ref = None;
@@ -2679,9 +2764,8 @@ fn review_remote_target(root: &Path, target_input: &str, options: &Options) -> R
 }
 
 /// Re-running Guided remote review must review the newly fetched commit, not a
-/// stale local review branch. Only fast-forwards are allowed and the generated
-/// Develop worktree must be clean, so this cannot silently overwrite work.
-fn fast_forward_downloaded_review(
+/// stale local review branch. Never attach to or move a local branch.
+fn update_detached_remote_review(
     root: &Path,
     branch: &str,
     source_ref: &str,
@@ -2689,17 +2773,16 @@ fn fast_forward_downloaded_review(
     let workflow = workflow_from_state(root, branch)?;
     let develop = PathBuf::from(&workflow.develop);
     verify_worktree(&develop, root, "Develop worktree")?;
-    let actual = command_text("git", &["symbolic-ref", "--short", "-q", "HEAD"], &develop)?;
-    if actual != branch {
-        return Err(format!(
-            "Develop worktree is on {}, expected {branch} before updating the downloaded review target.",
-            if actual.is_empty() { "a detached HEAD" } else { &actual }
-        ));
+    let actual = command_text("git", &["rev-parse", "--abbrev-ref", "HEAD"], &develop)?;
+    if actual != "HEAD" || workflow.remote_source.as_deref() != Some(source_ref) {
+        return Err(
+            "Remote review worktree must be detached and owned by this review target.".to_string(),
+        );
     }
     if !command_text("git", &["status", "--porcelain"], &develop)?.is_empty() {
         return Err("Develop worktree has uncommitted changes. Commit or stash them before refreshing the downloaded review target.".to_string());
     }
-    run_git(&develop, &["merge", "--ff-only", source_ref], false)?;
+    run_git(&develop, &["checkout", "--detach", source_ref], false)?;
     let head = command_text("git", &["rev-parse", "HEAD"], &develop)?;
     let fetched = command_text("git", &["rev-parse", source_ref], &develop)?;
     if head != fetched {
@@ -3274,6 +3357,7 @@ sandbox_mode = "danger-full-access"
                 develop: String::new(),
                 review: String::new(),
                 created_at: String::new(),
+                remote_source: None,
             },
             Workflow {
                 branch: "feat/second".to_string(),
@@ -3283,6 +3367,7 @@ sandbox_mode = "danger-full-access"
                 develop: String::new(),
                 review: String::new(),
                 created_at: String::new(),
+                remote_source: None,
             },
         ];
         assert_eq!(
@@ -3324,6 +3409,55 @@ sandbox_mode = "danger-full-access"
         assert!(!feedback_still_running(
             &json!({"launching": true, "launchingAt": 1, "pid": std::process::id()})
         ));
+    }
+
+    #[test]
+    fn delayed_review_accepts_its_own_launch_but_not_a_replaced_one() {
+        let expired = json!({"launching": true, "launchingAt": 1, "launchId": "first"});
+        assert!(!feedback_still_running(&expired));
+        assert!(review_launch_matches(&expired, Some("first")));
+        assert!(!review_launch_matches(&expired, Some("second")));
+        assert!(!review_launch_matches(&expired, None));
+        let replacement =
+            json!({"launching": true, "launchingAt": unix_seconds(), "launchId": "second"});
+        assert!(!review_launch_matches(&replacement, Some("first")));
+        assert!(review_launch_matches(&replacement, Some("second")));
+        assert!(!review_launch_matches(
+            &json!({"launching": true, "launchId": "first", "succeeded": true}),
+            Some("first")
+        ));
+    }
+
+    #[test]
+    fn review_reservation_claims_are_serialized() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-reservation-test-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let directory = root.join(".codex").join(REVIEW_DIRECTORY);
+        fs::create_dir_all(&directory).unwrap();
+        let artifacts = ReviewArtifacts {
+            report: directory.join("review-test.log"),
+            status: directory.join("review-test.json"),
+            directory,
+        };
+        let first = lock_review_reservation(&artifacts).unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let _second = lock_review_reservation(&artifacts).unwrap();
+            acquired_tx.send(()).unwrap();
+        });
+        started_rx.recv().unwrap();
+        assert!(acquired_rx
+            .recv_timeout(Duration::from_millis(100))
+            .is_err());
+        drop(first);
+        acquired_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        worker.join().unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
@@ -3472,6 +3606,7 @@ sandbox_mode = "danger-full-access"
             develop: root.to_string_lossy().to_string(),
             review: root.to_string_lossy().to_string(),
             created_at: String::new(),
+            remote_source: None,
         };
         let mut options = Options::defaults();
         options.review_report = Some(artifacts.report);
@@ -3543,6 +3678,113 @@ sandbox_mode = "danger-full-access"
     }
 
     #[test]
+    fn remote_review_does_not_move_existing_local_branches() {
+        let parent = env::temp_dir().join(format!(
+            "fpasoterm-remote-isolation-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let origin = parent.join("origin.git");
+        let producer = parent.join("producer");
+        let root = parent.join("project");
+        fs::create_dir_all(&parent).unwrap();
+        assert!(Command::new("git")
+            .args(["init", "--bare", "-q"])
+            .arg(&origin)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .arg(&producer)
+            .status()
+            .unwrap()
+            .success());
+        run_git(
+            &producer,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&producer, &["config", "user.name", "Test"], false).unwrap();
+        run_git(&producer, &["config", "commit.gpgsign", "false"], false).unwrap();
+        fs::write(producer.join("file"), "base").unwrap();
+        run_git(&producer, &["add", "file"], false).unwrap();
+        run_git(&producer, &["commit", "-qm", "base"], false).unwrap();
+        run_git(&producer, &["checkout", "-qb", "feature/test"], false).unwrap();
+        fs::write(producer.join("file"), "remote one").unwrap();
+        run_git(&producer, &["commit", "-qam", "feature"], false).unwrap();
+        run_git(
+            &producer,
+            &["push", origin.to_str().unwrap(), "main", "feature/test"],
+            false,
+        )
+        .unwrap();
+        assert!(Command::new("git")
+            .args(["clone", "-q", "-b", "main"])
+            .arg(&origin)
+            .arg(&root)
+            .status()
+            .unwrap()
+            .success());
+        run_git(
+            &root,
+            &["checkout", "-qb", "feature/test", "origin/feature/test"],
+            false,
+        )
+        .unwrap();
+        run_git(
+            &root,
+            &["branch", "review/remote/branch/feature/test"],
+            false,
+        )
+        .unwrap();
+        let original = command_text("git", &["rev-parse", "feature/test"], &root).unwrap();
+        let mut options = Options::defaults();
+        options.launch = false;
+        options.tile = false;
+        review_remote_target(&root, "feature/test", &options).unwrap();
+        fs::write(producer.join("file"), "remote two").unwrap();
+        run_git(&producer, &["commit", "-qam", "update"], false).unwrap();
+        run_git(
+            &producer,
+            &["push", origin.to_str().unwrap(), "feature/test"],
+            false,
+        )
+        .unwrap();
+        review_remote_target(&root, "feature/test", &options).unwrap();
+        let workflow = workflow_from_state(&root, "review/remote/branch/feature/test").unwrap();
+        let expected = command_text("git", &["rev-parse", "HEAD"], &producer).unwrap();
+        assert_eq!(
+            command_text("git", &["rev-parse", "feature/test"], &root).unwrap(),
+            original
+        );
+        assert_eq!(
+            command_text(
+                "git",
+                &["rev-parse", "review/remote/branch/feature/test"],
+                &root
+            )
+            .unwrap(),
+            original
+        );
+        assert_eq!(
+            command_text(
+                "git",
+                &["rev-parse", "--abbrev-ref", "HEAD"],
+                Path::new(&workflow.develop)
+            )
+            .unwrap(),
+            "HEAD"
+        );
+        assert_eq!(
+            command_text("git", &["rev-parse", "HEAD"], Path::new(&workflow.review)).unwrap(),
+            expected
+        );
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
     fn remote_review_accepts_a_branch_pr_number_or_pr_url() {
         assert_eq!(
             remote_review_target("fix/v1.8.2-native-workflow"),
@@ -3559,6 +3801,33 @@ sandbox_mode = "danger-full-access"
             Ok(RemoteReviewTarget::PullRequest { number: 98 })
         );
         assert!(remote_review_target("../unsafe").is_err());
+    }
+
+    #[test]
+    fn reviews_and_continuations_override_develop_permissions() {
+        for action in ["review", "review-resume"] {
+            let arguments =
+                codex_arguments(Path::new("/review"), action, Some("main"), "ja", None, None);
+            assert!(arguments
+                .windows(2)
+                .any(|pair| pair == ["--sandbox", "read-only"]));
+            assert!(arguments
+                .windows(2)
+                .any(|pair| pair == ["--ask-for-approval", "never"]));
+            assert!(
+                arguments.iter().position(|arg| arg == "--sandbox")
+                    < arguments.iter().position(|arg| arg == "exec")
+            );
+        }
+        let feedback = codex_arguments(
+            Path::new("/develop"),
+            "feedback",
+            None,
+            "en",
+            Some("plan".to_string()),
+            None,
+        );
+        assert!(!feedback.iter().any(|arg| arg == "--sandbox"));
     }
 
     #[test]

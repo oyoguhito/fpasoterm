@@ -538,6 +538,22 @@ const completionUninstallResult = spawnSync(
 );
 assert.equal(completionUninstallResult.status, 0, completionUninstallResult.stderr);
 assert.equal(fs.existsSync(installedBashCompletion), false);
+const aliasInstallResult = spawnSync(
+  process.execPath,
+  [path.join(root, 'bin', 'fpasoterm'), '--install-completion', 'bash'],
+  { encoding: 'utf8', env: completionEnvironment },
+);
+assert.equal(aliasInstallResult.status, 0, aliasInstallResult.stderr);
+assert.ok(fs.existsSync(installedBashCompletion));
+const aliasUninstallResult = spawnSync(
+  process.execPath,
+  [path.join(root, 'bin', 'fpasoterm'), '--uninstall-completion', 'bash'],
+  { encoding: 'utf8', env: completionEnvironment },
+);
+assert.equal(aliasUninstallResult.status, 0, aliasUninstallResult.stderr);
+assert.equal(fs.existsSync(installedBashCompletion), false);
+assert.match(runCli('--install-completion').stderr, /requires a shell/);
+assert.match(runCli('--uninstall-completion').stderr, /requires a shell/);
 
 const configPathResult = runCli('--config-path');
 assert.equal(configPathResult.status, 0, configPathResult.stderr);
@@ -3169,6 +3185,21 @@ assert.deepEqual(Array.from(runtimeOsc.events), ['state=working', 'reset', 'stat
 assert.match(rendererSource, /states=idle,working,done,blocked,error/);
 assert.match(rendererSource, /clearVolatileOsc7501ProgramStatus/);
 assert.match(rendererSource, /acknowledgeOsc7501Completion/);
+const volatileOscSource = rendererSource.slice(
+  rendererSource.indexOf('function clearVolatileOsc7501ProgramStatus()'),
+  rendererSource.indexOf('// Limits OSC 52 payloads'),
+);
+const volatileOsc = vm.runInNewContext(`
+  const terminalProgramStatusRecords = new Map();
+  function renderOsc7501OrProcessActivity() {}
+  ${volatileOscSource}
+  ({ terminalProgramStatusRecords, clearVolatileOsc7501ProgramStatus })
+`);
+for (const state of ['idle', 'working', 'blocked', 'done', 'error']) {
+  volatileOsc.terminalProgramStatusRecords.set(state, { state });
+}
+volatileOsc.clearVolatileOsc7501ProgramStatus();
+assert.deepEqual(Array.from(volatileOsc.terminalProgramStatusRecords.keys()), ['done', 'error']);
 assert.match(rendererSource, /match\[1\] === '7501'/);
 assert.match(read('src/renderer/styles.css'), /data-state="blocked"/);
 assert.equal(platformDefaultConfig('linux', 'x64').security.osc7501, true);

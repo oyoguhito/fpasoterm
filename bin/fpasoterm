@@ -333,13 +333,13 @@ function parseArgs(argv) {
       continue;
     }
 
-    if (arg === '--completion-install') {
+    if (arg === '--completion-install' || arg === '--install-completion') {
       completionInstallShell = requireValue(argv, index, arg);
       index += 1;
       continue;
     }
 
-    if (arg === '--completion-uninstall') {
+    if (arg === '--completion-uninstall' || arg === '--uninstall-completion') {
       completionUninstallShell = requireValue(argv, index, arg);
       index += 1;
       continue;
@@ -821,7 +821,7 @@ function validateArgs(argv) {
     '--config', '-c', '--profile', '-p', '--shell', '-s', '--cwd', '-o', '--command', '-e', '--title', '-t',
     '--titlebar-color', '-b', '--close', '-q', '--enable-plugin', '--disable-plugin', '--plugin-enable', '--plugin-disable', '--plugin-info', '--plugin-uninstall', '--width', '-W',
     '--height', '-H', '--size', '-z', '--broadcast', '--broadcast-target', '--completion',
-    '--completion-install', '--completion-uninstall', '--plugin-install', '--plugin-ports-dir', '--plugin-tcp-target', '--plugin-install-file',
+    '--completion-install', '--install-completion', '--completion-uninstall', '--uninstall-completion', '--plugin-install', '--plugin-ports-dir', '--plugin-tcp-target', '--plugin-install-file',
     '--plugin-run', '--plugin-args',
   ]);
 
@@ -2047,7 +2047,7 @@ function selfUpdateCheckout() {
 function requireValue(argv, index, flag) {
   const value = argv[index + 1];
   if (!value || value.startsWith('--')) {
-    if (['--completion', '--completion-install', '--completion-uninstall'].includes(flag)) {
+    if (['--completion', '--completion-install', '--install-completion', '--completion-uninstall', '--uninstall-completion'].includes(flag)) {
       throw new Error(`${flag} requires a shell: bash, zsh, fish, or powershell (example: fpasoterm ${flag} bash)`);
     }
     if (flag === '--plugin-tcp-target') {

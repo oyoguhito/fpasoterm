@@ -2978,7 +2978,7 @@ function applyOsc7501ProgramStatus(value) {
 function clearVolatileOsc7501ProgramStatus() {
   let changed = false;
   for (const [id, report] of terminalProgramStatusRecords.entries()) {
-    if (report.state === 'working' || report.state === 'blocked') {
+    if (report.state === 'working' || report.state === 'blocked' || report.state === 'idle') {
       terminalProgramStatusRecords.delete(id);
       changed = true;
     }

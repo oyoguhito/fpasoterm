@@ -63,6 +63,8 @@ worktree; Review and Test use only a clean, committed revision. The helper
 does not merge, tag, or publish: a person makes those decisions through the
 existing release process.
 
+Review and resumed Review explicitly use `--sandbox read-only --ask-for-approval never`, regardless of Develop's write permissions. Guided remote reviews use dedicated refs and detached worktrees without moving local branches of the same name. Previously saved workflows remain selectable.
+
 ## Window and automation boundary
 
 Visible fpasoterm windows are opened only when a local desktop session runs

@@ -61,6 +61,8 @@ Develop と Review は同じ checkout を共有しません。Codex が書き換
 worktree だけで、Review と Test は clean で commit 済みの revision だけを扱います。最後の
 merge、tag、publish は window や helper が実行せず、人が既存の release 手順で判断します。
 
+Review と中断後の再開には `--sandbox read-only --ask-for-approval never` を指定し、Develop の書き込み権限を引き継ぎません。Guided のリモートレビューは専用 ref と detached worktree を使用し、同名のローカルブランチを移動しません。従来作成した workflow も保存状態から選べます。
+
 ## window 表示と自動化の境界
 
 表示される fpasoterm window を開くのは、local desktop session から `--no-launch` を付けずに
