@@ -2215,7 +2215,11 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
     let (artifacts, _) = latest_review(&workflow)?.ok_or_else(|| {
         "No saved Review transcript was found. Start a new sync-review first.".to_string()
     })?;
-    let reservation_lock = lock_workflow_review(root, &workflow.branch)?;
+    let reservation_lock = if options.dry_run {
+        None
+    } else {
+        Some(lock_workflow_review(root, &workflow.branch)?)
+    };
     let metadata = read_json_value(&artifacts.status)?;
     guard_other_reviews(
         &workflow,
@@ -2825,7 +2829,7 @@ fn review_remote_target(root: &Path, target_input: &str, options: &Options) -> R
         Some(lock_workflow_review(root, &branch)?)
     };
     if let Ok(workflow) = workflow_from_state(root, &branch) {
-        guard_review_refresh(&workflow, !options.dry_run)?;
+        guard_review_refresh(&workflow, false)?;
     }
     let source_ref = fetch_remote_review_target(root, &target, options.dry_run)?;
     let base_ref = fetch_remote_review_base(root, &options.base, options.dry_run)?;
@@ -2866,6 +2870,9 @@ fn update_detached_remote_review(
     if !command_text("git", &["status", "--porcelain"], &develop)?.is_empty() {
         return Err("Develop worktree has uncommitted changes. Commit or stash them before refreshing the downloaded review target.".to_string());
     }
+    // Keep an expired launch usable until this checkout can actually proceed.
+    // The caller holds the workflow lock from the initial guard through here.
+    guard_review_refresh(&workflow, true)?;
     run_git(&develop, &["checkout", "--detach", source_ref], false)?;
     let head = command_text("git", &["rev-parse", "HEAD"], &develop)?;
     let fetched = command_text("git", &["rev-parse", source_ref], &develop)?;
@@ -3863,8 +3870,33 @@ sandbox_mode = "danger-full-access"
         write_json(&artifacts.status, &expired, false).unwrap();
         let mut preview = options.clone();
         preview.dry_run = true;
+        preview.branch = Some(workflow.branch.clone());
+        let locks = root.join(".codex/fpasoterm-agent-workflow/locks");
+        fs::remove_dir_all(&locks).unwrap();
+        resume_review(&root, &preview).unwrap();
+        assert!(!locks.exists(), "dry-run must not create a lock file");
         review_remote_target(&root, "feature/test", &preview).unwrap();
         assert_eq!(read_json_value(&artifacts.status).unwrap(), expired);
+        run_git(
+            &root,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                parent.join("missing.git").to_str().unwrap(),
+            ],
+            false,
+        )
+        .unwrap();
+        assert!(review_remote_target(&root, "feature/test", &options).is_err());
+        assert_eq!(read_json_value(&artifacts.status).unwrap(), expired);
+        assert!(review_launch_matches(&expired, Some("late-child")));
+        run_git(
+            &root,
+            &["remote", "set-url", "origin", origin.to_str().unwrap()],
+            false,
+        )
+        .unwrap();
         review_remote_target(&root, "feature/test", &options).unwrap();
         assert!(!review_launch_matches(
             &read_json_value(&artifacts.status).unwrap(),
