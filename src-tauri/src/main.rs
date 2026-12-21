@@ -11812,6 +11812,32 @@ fn write_windows_clipboard_with_powershell(text: &str) -> Result<(), String> {
     Err(errors.join("; "))
 }
 
+// Wayland clipboard helpers can remain alive as the selection owner. Check
+// immediate failures without waiting indefinitely for an owner to exit.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn wait_for_wayland_clipboard(
+    mut child: std::process::Child,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("wl-copy exited with {status}")),
+            Err(error) => return Err(format!("wl-copy: {error}")),
+            Ok(None) if Instant::now() >= deadline => {
+                // Reap it when the clipboard owner eventually exits, without
+                // holding up the workflow menu or the GUI thread.
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
 // Attempts each command until one can write text to the OS clipboard.
 #[cfg(not(target_os = "windows"))]
 fn write_clipboard_with_commands(commands: &[(&str, &[&str])], text: &str) -> Result<(), String> {
@@ -11821,7 +11847,13 @@ fn write_clipboard_with_commands(commands: &[(&str, &[&str])], text: &str) -> Re
             .args(*args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(
+                if cfg!(all(unix, not(target_os = "macos"))) && *program == "wl-copy" {
+                    Stdio::null()
+                } else {
+                    Stdio::piped()
+                },
+            )
             .spawn()
         {
             Ok(mut child) => {
@@ -11836,15 +11868,9 @@ fn write_clipboard_with_commands(commands: &[(&str, &[&str])], text: &str) -> Re
                 #[cfg(all(unix, not(target_os = "macos")))]
                 {
                     if *program == "wl-copy" {
-                        match child.wait_with_output() {
-                            Ok(output) if output.status.success() => return Ok(()),
-                            Ok(output) => errors.push(format!(
-                                "{} exited with {}: {}",
-                                program,
-                                output.status,
-                                String::from_utf8_lossy(&output.stderr)
-                            )),
-                            Err(error) => errors.push(format!("{program}: {error}")),
+                        match wait_for_wayland_clipboard(child, Duration::from_millis(500)) {
+                            Ok(()) => return Ok(()),
+                            Err(error) => errors.push(error),
                         }
                         continue;
                     }
@@ -13805,6 +13831,33 @@ mod tests {
             .find("\x1b]7501;state=working\x07")
             .expect("working report");
         assert!(text[report..].contains("\x1b]133;A\x07"), "{text:?}");
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn wayland_clipboard_owner_does_not_block_and_quick_failures_are_reported() {
+        let owner = Command::new("sh")
+            .args(["-c", "sleep 1"])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        assert!(wait_for_wayland_clipboard(owner, Duration::from_millis(60)).is_ok());
+        assert!(started.elapsed() < Duration::from_millis(700));
+        let failed = Command::new("sh")
+            .args(["-c", "exit 7"])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(wait_for_wayland_clipboard(failed, Duration::from_secs(1))
+            .unwrap_err()
+            .contains("7"));
+        let success = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(wait_for_wayland_clipboard(success, Duration::from_secs(1)).is_ok());
     }
 
     #[test]
