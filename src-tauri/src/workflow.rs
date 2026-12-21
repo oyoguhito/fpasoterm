@@ -3056,6 +3056,53 @@ fn guided(options: Options) -> Result<(), String> {
     }
 }
 
+// Show the running binary, startup checkout, and target separately. The
+// workflow may review a different repository from the one that built it.
+fn guided_git_branch(root: &Path) -> String {
+    command_text("git", &["branch", "--show-current"], root)
+        .ok()
+        .filter(|branch| !branch.is_empty())
+        .unwrap_or_else(|| {
+            command_text("git", &["rev-parse", "--short", "HEAD"], root)
+                .map(|commit| format!("detached ({commit})"))
+                .unwrap_or_else(|_| "unavailable".to_string())
+        })
+}
+
+fn guided_context(root: &Path, locale: &str) -> String {
+    let executable = env::current_exe()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let cwd = env::current_dir().ok();
+    let cwd_display = cwd
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    let cwd_branch = cwd
+        .as_ref()
+        .map(|p| guided_git_branch(p))
+        .unwrap_or_else(|| "unavailable".to_string());
+    format!(
+        "{}: {}\n{}: {}\n{}: {}\n{}: {}\n{}: {}\n{}: {}",
+        text(locale, "Running fpasoterm", "実行中の fpasoterm"),
+        super::app_version(),
+        text(locale, "Executable", "実行ファイル"),
+        executable,
+        text(locale, "Current directory", "起動ディレクトリ"),
+        cwd_display,
+        text(
+            locale,
+            "Current directory branch",
+            "起動ディレクトリのブランチ"
+        ),
+        cwd_branch,
+        text(locale, "Selected project", "対象プロジェクト"),
+        root.display(),
+        text(locale, "Project branch", "対象プロジェクトのブランチ"),
+        guided_git_branch(root)
+    )
+}
+
 fn guided_session(
     options: &Options,
     project: &mut PathBuf,
@@ -3092,6 +3139,7 @@ fn guided_session(
                 "Develop と Review は別 window で開きます。package の公開は行いません。"
             )
         );
+        println!("{}", guided_context(&root, &locale));
         println!("{}", guided_menu(&locale));
         println!(
             "{}",
@@ -3524,6 +3572,29 @@ sandbox_mode = "danger-full-access"
             Some("feat/first")
         );
         assert_eq!(select_saved_workflow_branch(&workflows, "3"), None);
+    }
+
+    #[test]
+    fn guided_context_identifies_project_and_running_binary() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-context-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        assert!(Command::new("git")
+            .args(["init", "-q", "-b", "context-test"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let info = guided_context(&root, "ja");
+        assert!(info.contains("実行中の fpasoterm"));
+        assert!(info.contains("実行ファイル"));
+        assert!(info.contains("起動ディレクトリのブランチ"));
+        assert!(info.contains(&root.to_string_lossy().to_string()));
+        assert!(info.contains("context-test"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
