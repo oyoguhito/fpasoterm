@@ -1552,7 +1552,10 @@ fn is_review_child(meta: &Value, parent: &str) -> bool {
 }
 
 fn valid_model_name(value: &str) -> bool {
-    !value.is_empty()
+    value
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
         && value.len() <= 128
         && value
             .bytes()
@@ -3267,21 +3270,311 @@ fn choose_guided_locale(root: &Path, options: &Options, locale: &str) -> Result<
     Ok(locale)
 }
 
+// Read only the catalog Codex already saved. It may be stale or belong to a
+// different account, so availability must still be checked by Codex itself.
+fn cached_review_models(home: &Path) -> Vec<String> {
+    let path = home.join("models_cache.json");
+    let Ok(file) = File::open(path) else {
+        return Vec::new();
+    };
+    const MAX_CATALOG: u64 = 4 * 1024 * 1024;
+    if file.metadata().map_or(true, |m| m.len() > MAX_CATALOG) {
+        return Vec::new();
+    }
+    let Ok(catalog) = serde_json::from_reader::<_, Value>(file) else {
+        return Vec::new();
+    };
+    let Some(entries) = catalog.get("models").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut models: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            if entry.get("visibility").and_then(Value::as_str) != Some("list") {
+                return None;
+            }
+            let slug = entry
+                .get("slug")
+                .and_then(Value::as_str)
+                .filter(|s| valid_model_name(s))?;
+            let priority = entry
+                .get("priority")
+                .and_then(Value::as_i64)
+                .unwrap_or(i64::MAX);
+            Some((priority, index, slug.to_string()))
+        })
+        .collect();
+    models.sort_by_key(|(priority, index, _)| (*priority, *index));
+    let mut result = Vec::new();
+    for (_, _, model) in models {
+        if !result.contains(&model) {
+            result.push(model);
+        }
+        if result.len() >= 50 {
+            break;
+        }
+    }
+    result
+}
+
+fn select_review_model(
+    answer: &str,
+    current: Option<&str>,
+    models: &[String],
+) -> Result<Option<String>, ()> {
+    if answer.is_empty() {
+        return Ok(current.map(str::to_string));
+    }
+    if let Ok(number) = answer.parse::<usize>() {
+        return number
+            .checked_sub(1)
+            .and_then(|i| models.get(i))
+            .cloned()
+            .map(Some)
+            .ok_or(());
+    }
+    if valid_model_name(answer) {
+        Ok(Some(answer.to_string()))
+    } else {
+        Err(())
+    }
+}
+
 fn prompt_review_model(locale: &str, current: Option<&str>) -> Result<Option<String>, String> {
     let default = current.unwrap_or("Codex default");
-    let answer = prompt(text(
-        locale,
-        &format!(
-            "Review model [{default}] (Enter uses the default; check your plan and usage limits): "
-        ),
-        &format!(
-            "Review のモデル [{default}]（Enter で既定値。プランと利用上限を確認してください）: "
-        ),
-    ))?;
-    if answer.is_empty() {
-        Ok(current.map(str::to_string))
+    let models = cached_review_models(&codex_home());
+    if models.is_empty() {
+        println!("{}", text(locale,
+            "Codex model cache is unavailable. Use the default or enter a model name.",
+            "Codex のモデルキャッシュがありません。既定値を使うか、モデル名を入力してください。"));
     } else {
-        Ok(Some(answer))
+        println!("{}", text(locale,
+            "Models from Codex's local cache (availability depends on your account and may have changed):",
+            "Codex のローカルキャッシュの候補（利用可否はアカウントや時期により変わります）:"));
+        for (index, model) in models.iter().enumerate() {
+            println!("  {}) {}", index + 1, model);
+        }
+    }
+    let selected = loop {
+        let answer = prompt(text(
+            locale,
+            &format!(
+                "Review model [{default}] (Enter: default; choose a number or enter a name): "
+            ),
+            &format!("Review のモデル [{default}]（Enter: 既定値、番号またはモデル名）: "),
+        ))?;
+        match select_review_model(&answer, current, &models) {
+            Ok(selected) => break selected,
+            Err(()) => println!(
+                "{}",
+                text(
+                    locale,
+                    "Choose a listed number or enter a valid model name.",
+                    "表示された番号または有効なモデル名を入力してください。"
+                )
+            ),
+        }
+    };
+    println!(
+        "{}: {}",
+        text(locale, "Review model selection", "Review モデルの指定"),
+        selected.as_deref().unwrap_or("Codex default")
+    );
+    Ok(selected)
+}
+
+fn expand_project_path(value: &str) -> PathBuf {
+    if value == "~" {
+        return PathBuf::from(super::home_dir());
+    }
+    if let Some(rest) = value
+        .strip_prefix("~/")
+        .or_else(|| value.strip_prefix("~\\"))
+    {
+        return PathBuf::from(super::home_dir()).join(rest);
+    }
+    PathBuf::from(value)
+}
+
+// Numbered directory navigation avoids platform-specific raw-terminal input
+// and works in PowerShell, macOS terminals, and terminals over remote sessions.
+fn project_subdirectories(directory: &Path, show_hidden: bool) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(directory).map_err(|e| format!("{}: {e}", directory.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        if !show_hidden && name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            paths.push(path);
+        }
+    }
+    paths.sort_by_key(|p| p.file_name().map(|s| s.to_string_lossy().to_lowercase()));
+    Ok(paths)
+}
+
+fn printable_directory(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect()
+}
+
+fn browse_project_directory(start: &Path, locale: &str) -> Result<PathBuf, String> {
+    let mut directory = if start.is_dir() {
+        start.to_path_buf()
+    } else {
+        env::current_dir().map_err(|e| e.to_string())?
+    };
+    let mut show_hidden = false;
+    loop {
+        println!(
+            "{}: {}",
+            text(locale, "Directory", "ディレクトリ"),
+            directory.display()
+        );
+        let paths = match project_subdirectories(&directory, show_hidden) {
+            Ok(paths) => paths,
+            Err(error) => {
+                println!("{error}");
+                Vec::new()
+            }
+        };
+        for (index, path) in paths.iter().take(100).enumerate() {
+            println!("  {}) {}/", index + 1, printable_directory(path));
+        }
+        if paths.len() > 100 {
+            println!(
+                "{}",
+                text(
+                    locale,
+                    "Only the first 100 are listed; enter a path directly.",
+                    "先頭 100 件を表示しています。パスを直接入力することもできます。"
+                )
+            );
+        }
+        println!("{}", text(locale,
+            "Enter: select; number: open; 0: parent; h: toggle hidden; or enter a path (q: menu)",
+            "Enter: 選択、番号: 開く、0: 親へ、h: 隠し項目を切替、またはパスを入力（q: メニュー）"));
+        let answer = prompt(text(locale, "Directory choice: ", "ディレクトリの選択: "))?;
+        if answer.is_empty() {
+            return Ok(directory);
+        }
+        if answer.eq_ignore_ascii_case("h") {
+            show_hidden = !show_hidden;
+            continue;
+        }
+        if answer == "0" {
+            if let Some(parent) = directory.parent() {
+                directory = parent.to_path_buf();
+            }
+            continue;
+        }
+        if let Ok(number) = answer.parse::<usize>() {
+            if let Some(path) = number
+                .checked_sub(1)
+                .and_then(|i| paths.get(i))
+                .filter(|_| number <= 100)
+            {
+                directory = path.clone();
+            } else {
+                println!(
+                    "{}",
+                    text(
+                        locale,
+                        "Choose a listed number.",
+                        "表示された番号を選択してください。"
+                    )
+                );
+            }
+            continue;
+        }
+        let path = expand_project_path(&answer);
+        let next = if path.is_absolute() {
+            path
+        } else {
+            directory.join(path)
+        };
+        if next.is_dir() {
+            directory = next;
+        } else {
+            println!(
+                "{}: {}",
+                text(locale, "Directory not found", "ディレクトリがありません"),
+                next.display()
+            );
+        }
+    }
+}
+
+fn prompt_project_directory(current: &Path, locale: &str) -> Result<PathBuf, String> {
+    let mut candidates = vec![current.to_path_buf()];
+    if let Ok(cwd) = env::current_dir() {
+        let startup = project_root(Some(&cwd)).unwrap_or(cwd);
+        if !candidates.iter().any(|p| {
+            p.canonicalize()
+                .ok()
+                .zip(startup.canonicalize().ok())
+                .is_some_and(|(a, b)| a == b)
+        }) {
+            candidates.push(startup);
+        }
+    }
+    loop {
+        println!(
+            "{}",
+            text(locale, "Project candidates:", "プロジェクト候補:")
+        );
+        for (i, path) in candidates.iter().enumerate() {
+            println!("  {}) {}", i + 1, path.display());
+        }
+        println!(
+            "{}",
+            text(locale, "  b) Browse directories", "  b) ディレクトリを選択")
+        );
+        let input = prompt(text(
+            locale,
+            "Project (Enter: 1; number, b, or path; q: menu): ",
+            "プロジェクト（Enter: 1、番号・b・パスを入力、q: メニュー）: ",
+        ))?;
+        let chosen = if input.is_empty() {
+            candidates[0].clone()
+        } else if input.eq_ignore_ascii_case("b") {
+            browse_project_directory(current, locale)?
+        } else if let Ok(number) = input.parse::<usize>() {
+            match number.checked_sub(1).and_then(|i| candidates.get(i)) {
+                Some(path) => path.clone(),
+                None => {
+                    println!(
+                        "{}",
+                        text(
+                            locale,
+                            "Choose a listed number.",
+                            "表示された番号を選択してください。"
+                        )
+                    );
+                    continue;
+                }
+            }
+        } else {
+            expand_project_path(&input)
+        };
+        match project_root(Some(&chosen)) {
+            Ok(root) => return Ok(root),
+            Err(error) => println!(
+                "{}: {error}",
+                text(
+                    locale,
+                    "Choose a Git project directory",
+                    "Git プロジェクトを選択してください"
+                )
+            ),
+        }
     }
 }
 
@@ -3428,23 +3721,13 @@ fn guided_session(
             *project = root;
             continue;
         }
-        let project_input = prompt(text(
-            &locale,
-            &format!("Project directory [{}]: ", root.display()),
-            &format!("プロジェクト directory [{}]: ", root.display()),
-        ))?;
-        let root = if project_input.is_empty() {
-            match project_root(Some(&root)) {
-                Ok(root) => root,
-                Err(error) => {
-                    println!("Select a Git project directory: {error}");
-                    continue;
-                }
-            }
-        } else {
-            *project = PathBuf::from(project_input);
-            project_root(Some(project))?
-        };
+        let root = prompt_project_directory(&root, &locale)?;
+        println!(
+            "{}: {} ({})",
+            text(&locale, "Selected project", "対象プロジェクト"),
+            root.display(),
+            guided_git_branch(&root)
+        );
         match choice.as_str() {
             "10" => {
                 let branch = prompt_saved_workflow_branch(&root, "copy review", &locale)?;
@@ -3906,6 +4189,85 @@ sandbox_mode = "danger-full-access"
             &json!({"launching": true, "launchId": "first", "succeeded": true}),
             Some("first")
         ));
+    }
+
+    #[test]
+    fn model_candidates_use_visible_cached_entries_and_allow_manual_fallback() {
+        let home = env::temp_dir().join(format!(
+            "fpasoterm-model-catalog-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir_all(&home).unwrap();
+        assert!(cached_review_models(&home).is_empty());
+        let catalog = json!({"models":[
+            {"slug":"gpt-b", "priority":2, "visibility":"list"},
+            {"slug":"gpt-a", "priority":1, "visibility":"list"},
+            {"slug":"gpt-a", "priority":9, "visibility":"list"},
+            {"slug":"hidden", "priority":0, "visibility":"hide"},
+            {"slug":"\u{1b}[31mspoof", "priority":0, "visibility":"list"}
+        ]});
+        fs::write(
+            home.join("models_cache.json"),
+            serde_json::to_vec(&catalog).unwrap(),
+        )
+        .unwrap();
+        let models = cached_review_models(&home);
+        assert_eq!(models, vec!["gpt-a", "gpt-b"]);
+        assert_eq!(select_review_model("", None, &models), Ok(None));
+        assert_eq!(
+            select_review_model("", Some("configured"), &models),
+            Ok(Some("configured".to_string()))
+        );
+        assert_eq!(
+            select_review_model("2", None, &models),
+            Ok(Some("gpt-b".to_string()))
+        );
+        assert_eq!(
+            select_review_model("custom-model", None, &[]),
+            Ok(Some("custom-model".to_string()))
+        );
+        assert!(select_review_model("0", None, &models).is_err());
+        assert!(select_review_model("9", None, &models).is_err());
+        assert!(select_review_model("bad model", None, &models).is_err());
+        assert!(select_review_model("--help", None, &models).is_err());
+        fs::write(home.join("models_cache.json"), b"not json").unwrap();
+        assert!(cached_review_models(&home).is_empty());
+        let oversized = File::create(home.join("models_cache.json")).unwrap();
+        oversized.set_len(4 * 1024 * 1024 + 1).unwrap();
+        assert!(cached_review_models(&home).is_empty());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn project_browser_lists_directories_and_preserves_spaces() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-project-picker-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir_all(root.join("z project")).unwrap();
+        fs::create_dir_all(root.join("Alpha")).unwrap();
+        fs::create_dir_all(root.join(".hidden")).unwrap();
+        fs::write(root.join("not-a-directory"), b"x").unwrap();
+        let entries = project_subdirectories(&root, false).unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|p| printable_directory(p))
+                .collect::<Vec<_>>(),
+            vec!["Alpha", "z project"]
+        );
+        assert_eq!(project_subdirectories(&root, true).unwrap().len(), 3);
+        assert_eq!(
+            expand_project_path("relative path"),
+            PathBuf::from("relative path")
+        );
+        assert_eq!(
+            expand_project_path("~/demo"),
+            PathBuf::from(super::super::home_dir()).join("demo")
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
