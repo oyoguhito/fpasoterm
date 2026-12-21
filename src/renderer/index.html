@@ -66,10 +66,12 @@
             </div>
             <button id="terminal-copy" type="button" role="menuitem" aria-label="Copy selected text" aria-keyshortcuts="Control+Shift+C">Copy (c)</button>
             <button id="terminal-paste" type="button" role="menuitem" aria-label="Paste clipboard text" aria-keyshortcuts="Control+Shift+V">Paste (v)</button>
+            <button id="terminal-paste-local" type="button" role="menuitem">Paste local clipboard</button>
             <div id="plugin-menu-section" class="window-menu-submenu" data-menu-submenu="plugins">
               <button id="plugin-menu-toggle" class="window-menu-submenu-toggle" type="button" role="menuitem" aria-haspopup="menu" aria-controls="plugin-command-items" aria-expanded="false">Plugins</button>
               <div id="plugin-command-items" class="window-menu-submenu-items" role="menu" hidden>
                 <button id="plugin-catalog" type="button" role="menuitem">Plugin Catalog</button>
+                <button id="plugin-loaded-versions" type="button" role="menuitem">Loaded Plugins</button>
               </div>
             </div>
             <div class="window-menu-submenu" data-menu-submenu="window">
@@ -139,12 +141,18 @@
           <button id="plugin-catalog-updates-only" type="button" hidden aria-pressed="false" aria-label="Show only plugins with updates available">Updates only</button>
           <span id="plugin-catalog-search-status" hidden aria-live="polite"></span>
           <button id="terminal-log-show-selected" type="button" hidden>Show Selected</button>
-          <button id="screen-screenshot-open-selected" type="button" hidden>Open Selected</button>
+          <button id="screen-screenshot-open-selected" type="button" hidden>Preview Selected</button>
           <button id="screen-screenshot-delete-selected" type="button" hidden>Delete Selected</button>
           <button id="screen-screenshot-delete-all" type="button" hidden>Delete All</button>
-          <button id="screen-video-open-selected" type="button" hidden>Open Selected</button>
+          <button id="screen-video-open-selected" type="button" hidden>Preview Selected</button>
+          <button id="screen-video-open-external" type="button" hidden>Open in Default Player</button>
           <button id="screen-video-delete-selected" type="button" hidden>Delete Selected</button>
           <button id="screen-video-delete-all" type="button" hidden>Delete All</button>
+          <button id="screen-media-preview-zoom-out" type="button" hidden aria-label="Zoom media preview out" title="Zoom out">−</button>
+          <button id="screen-media-preview-zoom-reset" type="button" hidden aria-label="Show media preview at actual size" title="Actual size">100%</button>
+          <button id="screen-media-preview-zoom-in" type="button" hidden aria-label="Zoom media preview in" title="Zoom in">+</button>
+          <button id="screen-media-preview-fit" type="button" hidden aria-label="Fit media preview to this window" title="Fit to window">Fit</button>
+          <button id="screen-media-preview-close" type="button" hidden aria-label="Return to the screenshot or video list" title="Return to list">Back to List</button>
           <button id="terminal-log-delete-selected" type="button" hidden>Delete Selected</button>
           <button id="terminal-log-delete-all" type="button" hidden>Delete All</button>
           <button id="check-for-updates" type="button" hidden>Check for Updates</button>
@@ -159,6 +167,10 @@
         </div>
       </div>
       <textarea id="diagnostics" readonly aria-label="Diagnostics"></textarea>
+      <div id="screen-media-preview" hidden tabindex="0" aria-label="Selected fpasoterm media preview">
+        <img id="screen-screenshot-preview" hidden alt="Selected fpasoterm screenshot preview">
+        <video id="screen-video-preview" hidden controls playsinline aria-label="Selected fpasoterm screen video preview"></video>
+      </div>
       <pre id="font-glyph-preview" hidden tabindex="0" aria-label="Font and glyph diagnostics"></pre>
       <pre id="terminal-capability-preview" hidden tabindex="0" aria-label="Terminal capability diagnostics"></pre>
       <div id="diagnostics-path"></div>

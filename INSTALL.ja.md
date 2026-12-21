@@ -20,19 +20,35 @@ fpasoterm -v
 
 Windows で新しい `.exe` または `.msi` を導入した後も古い version が表示される場合、`Path`、Start menu、pinned shortcut のいずれかが古い executable を起動しています。起動中の fpasoterm window を閉じ、新しい package を再インストールしてから更新後の shortcut で起動してください。
 
-Windows build では release executable と同じ directory に `fpasoterm.cmd` を配置します。`--version`、`--plugin-path`、`--plugin-info`などCLI専用操作にはこのconsole wrapperを使ってください。CLI操作は executable を直接実行するため、stdout、stderr、終了codeがPowerShellまたはcmdへ戻ります。通常起動は従来どおり非待機です。
+MSI/EXE には native subcommand `fpasoterm workflow` を同梱します。Git と Codex CLI は必要ですが、Node.js や別 download の helper は必要ありません。
 
 ```powershell
-.\src-tauri\target\release\fpasoterm.cmd --version
-.\src-tauri\target\release\fpasoterm.cmd --plugin-path
-.\src-tauri\target\release\fpasoterm.cmd --help
+fpasoterm.exe workflow --help
+fpasoterm.exe workflow guided
+fpasoterm.exe workflow start --project C:\src\project --branch feat/menu
+```
+
+単独の `windows-cli.cmd` release asset は提供しません。従来の `fpasoterm-agent-workflow` Node.js helper は非推奨です。
+
+legacy source build でだけ、release executable と同じ directory に任意の convenience wrapper として `fpasoterm.cmd` を配置します。console-subsystem executable 自体が PowerShell で待機し、guided workflow の入力も直接受け取ります。wrapper での通常 GUI 起動は従来どおり非待機です。
+
+```powershell
+.\src-tauri\target\release\fpasoterm.exe --version
+.\src-tauri\target\release\fpasoterm.exe --plugin-path
+.\src-tauri\target\release\fpasoterm.exe --help
+.\src-tauri\target\release\fpasoterm.exe workflow --help
+.\src-tauri\target\release\fpasoterm.exe workflow guided
 .\src-tauri\target\release\fpasoterm.cmd
 ```
 
-同じ wrapper から PowerShell の command completion を有効化できます。
+executable から PowerShell の command completion を有効化できます。
 
 ```powershell
-.\src-tauri\target\release\fpasoterm.cmd --completion powershell | Out-String | Invoke-Expression
+.\src-tauri\target\release\fpasoterm.exe --completion powershell | Out-String | Invoke-Expression
+# 次回以降の PowerShell に永続化する場合（--completion-install の alias）。
+.\src-tauri\target\release\fpasoterm.exe --install-completion powershell
+# fpasoterm が導入した PowerShell completion だけを削除する場合。
+.\src-tauri\target\release\fpasoterm.exe --uninstall-completion powershell
 ```
 
 Bash、Zsh、Fish、永続化方法、および `cmd.exe` の制約は[コマンド補完](docs/completion.ja.md)を参照してください。
@@ -160,7 +176,7 @@ tag 付きの GitHub Release では、GitHub Actions で次の成果物を作成
 - ChromeOS/Baguette を含む arm64 Linux 向け `.deb` / `.rpm`
 - macOS x64 bundle
 - macOS arm64 bundle
-- Windows x64 bundle と `fpasoterm-<version>-windows-cli.cmd` console wrapper
+- native `fpasoterm workflow` subcommand を含む Windows x64 bundle
 
 Debian package をローカルにインストールする場合:
 

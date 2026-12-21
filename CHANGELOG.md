@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.8.2
+
+- Moved the Codex Develop/Review workflow into the native `fpasoterm workflow`
+  subcommand so MSI/EXE and macOS app distributions no longer require Node.js
+  or a separately installed workflow helper.
+- Deprecated `fpasoterm-agent-workflow` while retaining it for source-checkout
+  compatibility, and stopped publishing a standalone Windows CLI wrapper that
+  could not locate an installed executable.
+- Made the Windows executable a console-subsystem application for native CLI
+  commands, so PowerShell waits for `fpasoterm.exe workflow guided` and its
+  guided input is read by fpasoterm itself. Explorer-only console windows are
+  hidden before the regular GUI opens.
+- Added OSC 7501 Program Status support to the terminal activity indicator,
+  with process detection retained as a fallback for tools that do not report
+  status.
+
 ## 1.8.1
 
 - Made the Codex Develop/Review workflow more reliable across interruption and

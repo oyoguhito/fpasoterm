@@ -1,8 +1,14 @@
 # Codex workflow windows
 
-`fpasoterm-agent-workflow` runs a small development workflow in independent
+`fpasoterm workflow` runs a small development workflow in independent
 fpasoterm application windows. It does not create fpasoterm tabs or splits and
 does not control an existing Herdr session.
+
+> **Windows distribution:** use `fpasoterm workflow` from the MSI/EXE. It is
+> built into fpasoterm and does not require Node.js. The older
+> `fpasoterm-agent-workflow` Node helper is deprecated and remains only for
+> source-checkout compatibility; replace its command name with
+> `fpasoterm workflow`.
 
 The workflow has two Git worktrees:
 
@@ -56,6 +62,8 @@ Develop and Review never share a checkout. Codex can edit only the Develop
 worktree; Review and Test use only a clean, committed revision. The helper
 does not merge, tag, or publish: a person makes those decisions through the
 existing release process.
+
+Review and resumed Review explicitly use `--sandbox read-only --ask-for-approval never`, regardless of Develop's write permissions. Guided remote reviews use dedicated refs and detached worktrees without moving local branches of the same name. Previously saved workflows remain selectable.
 
 ## Window and automation boundary
 
@@ -148,7 +156,7 @@ operation you intend.
 Run the command with no arguments from an interactive terminal:
 
 ```sh
-fpasoterm-agent-workflow
+fpasoterm workflow
 ```
 
 It opens a numbered helper instead of requiring you to remember commands. The
@@ -164,29 +172,24 @@ menu asks for a project directory and then offers:
 8. Choose Automatic, English, or Japanese for the display language.
 
 Each operation that writes configuration or creates worktrees asks for `y`
-first. Enter `0` to leave the helper. The menu needs a real terminal; scripts
+first. Enter `0` to leave the workflow. The menu needs a real terminal; scripts
 and CI should use the commands in the rest of this document. You can also
-start it explicitly with `fpasoterm-agent-workflow guided`.
+start it explicitly with `fpasoterm workflow guided`.
 
 When launched inside `fpasoterm`, the titlebar **Language** menu supplies its
 `ui.locale` choice to the shell as `FPASOTERM_LOCALE`. With `ja`, the guided
-menu and Codex review summaries/findings are written in Japanese. Outside
+menu and its prompts, plus Codex review summaries/findings, are written in
+Japanese. Choosing Japanese from option **8) Language** redraws the same menu
+in Japanese immediately. Outside
 fpasoterm, option **8) Language** saves the equivalent local preference for
 the project. `auto` follows the OS locale; `en` and `ja` are explicit.
 
 ## First-time setup
 
-The command is installed with fpasoterm. From a source checkout, run it with
-Node if the package bin link has not been installed yet:
+The command is included in the fpasoterm MSI/EXE (and macOS app executable):
 
 ```sh
-node bin/fpasoterm-agent-workflow init --project .
-```
-
-For an installed package:
-
-```sh
-fpasoterm-agent-workflow init --project ~/src/fpasoterm
+fpasoterm workflow init --project ~/src/fpasoterm
 ```
 
 The command creates or extends only that project's ignored
@@ -202,7 +205,7 @@ Set up each local project independently:
 
 ```sh
 for project in ~/src/fpasoterm ~/src/fpasoterm-plugins ~/src/fpasobrowser; do
-  fpasoterm-agent-workflow init --project "$project"
+  fpasoterm workflow init --project "$project"
 done
 ```
 
@@ -216,7 +219,7 @@ window for development; the review window is deferred until there is a clean
 commit to inspect.
 
 ```sh
-fpasoterm-agent-workflow start \
+fpasoterm workflow start \
   --project ~/src/fpasoterm \
   --branch feat/example \
   --base main
@@ -234,7 +237,7 @@ third independent window. Guided choices **3** (review) and **4** (resume)
 list saved workflows by number, so you do not need to retype a branch name:
 
 ```sh
-fpasoterm-agent-workflow sync-review \
+fpasoterm workflow sync-review \
   --project ~/src/fpasoterm \
   --branch feat/example \
   --test "npm test"
@@ -252,7 +255,7 @@ Add `--handoff` when the successful Review result should be given back to the
 latest Develop Codex session:
 
 ```sh
-fpasoterm-agent-workflow sync-review \
+fpasoterm workflow sync-review \
   --project ~/src/fpasoterm \
   --branch feat/example \
   --handoff
@@ -288,7 +291,7 @@ do not delete them. Wait until the limit shown by Codex has reset or the
 account has access again, then continue the same saved Codex review session:
 
 ```sh
-fpasoterm-agent-workflow resume-review \
+fpasoterm workflow resume-review \
   --project ~/src/fpasoterm \
   --branch feat/example \
   --handoff
@@ -307,7 +310,7 @@ Do not use `sync-review` to continue a stopped review: it creates a new review
 run for the latest clean Develop commit. Use it only after making a new
 checkpoint that you want independently reviewed.
 
-`fpasoterm-agent-workflow status --project ~/src/fpasoterm` also labels the
+`fpasoterm workflow status --project ~/src/fpasoterm` also labels the
 latest interrupted Review and prints its exact safe continuation command.
 
 This is different from a limit reached **after** Review succeeds. With
@@ -316,7 +319,7 @@ shown by Codex means that a new request may be made after that time; it does
 **not** automatically retry the stopped request. Run status first:
 
 ```sh
-fpasoterm-agent-workflow status --project ~/src/fpasoterm
+fpasoterm workflow status --project ~/src/fpasoterm
 ```
 
 When status says **feedback: interrupted**, wait for access to return and use
@@ -326,7 +329,7 @@ completed**, the prompt was processed; use guided choice **4** or the ordinary
 `resume` command only when you want to continue the Develop conversation:
 
 ```sh
-fpasoterm-agent-workflow resume \
+fpasoterm workflow resume \
   --project ~/src/fpasoterm \
   --branch feat/example
 ```
@@ -338,7 +341,7 @@ feedback prompt automatically; you do not need to copy the transcript path or
 reconstruct the prompt.
 
 ```sh
-fpasoterm-agent-workflow resume-feedback \
+fpasoterm workflow resume-feedback \
   --project ~/src/fpasoterm \
   --branch feat/example
 ```
@@ -380,7 +383,7 @@ window, making three windows. The Develop window is opened by the initial
 To reopen the most recent interactive Codex session for this workflow:
 
 ```sh
-fpasoterm-agent-workflow resume \
+fpasoterm workflow resume \
   --project ~/src/fpasoterm \
   --branch feat/example
 ```
@@ -446,7 +449,7 @@ codex mcp list
 Review the displayed backup path, then restore it explicitly:
 
 ```sh
-fpasoterm-agent-workflow restore --project ~/src/fpasoterm --yes
+fpasoterm workflow restore --project ~/src/fpasoterm --yes
 ```
 
 `restore` runs only when the workflow-created or workflow-updated config still

@@ -25,14 +25,14 @@ $fpasotermCompletion = {
     @('--width', 'Override window width'), @('-W', 'Override window width'), @('--height', 'Override window height'), @('-H', 'Override window height'),
     @('--size', 'Override window size'), @('-z', 'Override window size'), @('--debug-keys', 'Enable key diagnostics'), @('-k', 'Enable key diagnostics'),
     @('--plugin-activity', 'Show live plugin command/API activity in the window'), @('--opaque-terminal', 'Force an opaque WebView background for rendering diagnostics'), @('--disable-dmabuf', 'Disable Linux DMA-BUF renderer'),
-    @('--completion', 'Print completion script'), @('--completion-install', 'Install persistent completion'), @('--completion-uninstall', 'Remove persistent completion')
+    @('--completion', 'Print completion script'), @('--completion-install', 'Install persistent completion'), @('--install-completion', 'Alias for completion-install'), @('--completion-uninstall', 'Remove persistent completion'), @('--uninstall-completion', 'Alias for completion-uninstall')
   )
 
   $previous = ''
   if ($commandAst.CommandElements.Count -gt 1) {
     $previous = $commandAst.CommandElements[$commandAst.CommandElements.Count - 2].Extent.Text
   }
-  if ($previous -in '--completion', '--completion-install', '--completion-uninstall') {
+  if ($previous -in '--completion', '--completion-install', '--install-completion', '--completion-uninstall', '--uninstall-completion') {
     foreach ($shell in $shells | Where-Object { $_ -like "$wordToComplete*" }) {
       [System.Management.Automation.CompletionResult]::new($shell, $shell, 'ParameterValue', "fpasoterm completion for $shell")
     }

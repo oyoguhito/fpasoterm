@@ -37,9 +37,12 @@ cursor-capture behavior.
 5. Choose **Log → Video Stop**. The titlebar shows **Saving video** while the
    final chunks are written.
 6. Choose **Log → Video Show**. Its selector lists completed recordings, like
-   **Log Show** lists text logs. Select one and choose **Open Selected** to
-   open it in the operating system's default associated application. Choose
-   **Delete Selected** and confirm to permanently remove that recording, or
+   **Log Show** lists text logs. Select one and choose **Preview Selected** to
+   play it inside fpasoterm. The preview expands to use the application window;
+   use **−**, **100%**, **+**, or **Fit** to inspect the media. Choose
+   **Back to List**, or press **Esc**, to return to the same selected recording
+   without reopening the menu. Choose **Delete Selected** and confirm to
+   permanently remove that recording, or
    choose **Delete All** and confirm to remove every completed video recording.
 
 The completed file is a video-only WebM (preferred), MP4, or animated GIF named
@@ -48,16 +51,18 @@ The completed file is a video-only WebM (preferred), MP4, or animated GIF named
 log records the final path and byte count. Existing text log actions only
 operate on `terminal-*.log`; **Log Show** and **Delete All** do not inspect or
 remove video files. **Video Show** is separate from **Log Show** because GIF,
-WebM, and MP4 files are selected in the shared panel but opened by an OS
-viewer rather than decoded into the text diagnostics area. Its **Delete
-Selected** action is limited to a selected `video-*.(gif|webm|mp4)` file in
+WebM, and MP4 files are selected and previewed as media rather than decoded
+into the text diagnostics area. In-window preview is limited to 64 MiB per
+recording so the application stays responsive. When it exceeds that limit, or
+the WebView cannot decode the selected codec, use **Open in Default Player**
+beside **Preview Selected**. Its **Delete Selected** action is limited to a selected `video-*.(gif|webm|mp4)` file in
 the configured logging directory and always requires confirmation. **Delete
 All** has the same directory/file-name restriction, always requires
 confirmation, and never removes `terminal-*.log` text logs.
 
-The built-in GIF fallback writes the standard infinite-repeat extension. A
-viewer that plays it once is ignoring that extension; use a GIF-capable image
-viewer or browser when continuous playback is required.
+The built-in GIF fallback writes the standard infinite-repeat extension. The
+in-window preview keeps that animation inside fpasoterm; a recording copied to
+another viewer may play once if that viewer ignores the extension.
 
 The OS picker is intentional where it is available. A recording can start only
 from the explicit **Video Start** action; fpasoterm does not start one from

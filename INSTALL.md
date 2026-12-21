@@ -21,22 +21,40 @@ fpasoterm -v
 
 On Windows, run `fpasoterm --version` after installing a newer `.exe` or `.msi`. If it still prints the old version, the old executable is still being launched from `Path`, the Start menu, or a pinned shortcut. Close running fpasoterm windows, install the newer package again, then start fpasoterm from the updated shortcut.
 
-Windows builds place `fpasoterm.cmd` beside the release executable. Use this
-console wrapper for `--version`, `--plugin-path`, `--plugin-info`, and other
-CLI-only operations; it runs the executable directly so stdout, stderr, and
-the exit code return to PowerShell or cmd. Normal launches remain detached:
+The MSI/EXE includes the native `fpasoterm workflow` subcommand. It needs Git
+and Codex CLI, but not Node.js or a separately downloaded helper:
 
 ```powershell
-.\src-tauri\target\release\fpasoterm.cmd --version
-.\src-tauri\target\release\fpasoterm.cmd --plugin-path
-.\src-tauri\target\release\fpasoterm.cmd --help
+fpasoterm.exe workflow --help
+fpasoterm.exe workflow guided
+fpasoterm.exe workflow start --project C:\src\project --branch feat/menu
+```
+
+There is no standalone `windows-cli.cmd` release asset. The older
+`fpasoterm-agent-workflow` Node helper is deprecated.
+
+For legacy source builds only, `fpasoterm.cmd` is placed beside the release executable as an
+optional convenience wrapper. The console-subsystem executable itself waits in
+PowerShell and accepts interactive workflow input directly. The wrapper keeps
+ordinary GUI launches detached:
+
+```powershell
+.\src-tauri\target\release\fpasoterm.exe --version
+.\src-tauri\target\release\fpasoterm.exe --plugin-path
+.\src-tauri\target\release\fpasoterm.exe --help
+.\src-tauri\target\release\fpasoterm.exe workflow --help
+.\src-tauri\target\release\fpasoterm.exe workflow guided
 .\src-tauri\target\release\fpasoterm.cmd
 ```
 
-PowerShell command completion is available from the same wrapper:
+PowerShell command completion is available from the executable:
 
 ```powershell
-.\src-tauri\target\release\fpasoterm.cmd --completion powershell | Out-String | Invoke-Expression
+.\src-tauri\target\release\fpasoterm.exe --completion powershell | Out-String | Invoke-Expression
+# Persist for future PowerShell sessions (alias for --completion-install).
+.\src-tauri\target\release\fpasoterm.exe --install-completion powershell
+# Remove only fpasoterm's persisted PowerShell completion.
+.\src-tauri\target\release\fpasoterm.exe --uninstall-completion powershell
 ```
 
 For Bash, Zsh, Fish, persistent setup, and the Windows limitations of
@@ -180,7 +198,7 @@ Tagged GitHub Releases build the broader release set in GitHub Actions:
 - Linux arm64 `.deb` / `.rpm` for ChromeOS/Baguette and other arm64 Linux environments
 - macOS x64 bundle
 - macOS arm64 bundle
-- Windows x64 bundle and `fpasoterm-<version>-windows-cli.cmd` console wrapper
+- Windows x64 bundle, including the native `fpasoterm workflow` subcommand
 
 Install the Debian package locally:
 

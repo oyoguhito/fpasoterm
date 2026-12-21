@@ -1,4 +1,4 @@
-#![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
+mod workflow;
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use encoding_rs::{EUC_JP, SHIFT_JIS};
@@ -17,7 +17,7 @@ use rustls::{
     ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme,
 };
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -83,6 +83,10 @@ const INSTANCE_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 const INSTANCE_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 const SCREENSHOT_MAX_BYTES: usize = 64 * 1024 * 1024;
 const SCREENSHOT_MAX_BASE64_BYTES: usize = (SCREENSHOT_MAX_BYTES / 3 + 1) * 4;
+// Media previews are transferred through the trusted Tauri IPC boundary, so
+// keep their in-memory representation bounded even though a recording itself
+// may be much larger on disk.
+const SCREEN_VIDEO_PREVIEW_MAX_BYTES: usize = 64 * 1024 * 1024;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 #[cfg(target_os = "macos")]
 const MACOS_PROCESS_PATH_MAX_BYTES: usize = 4096;
@@ -886,6 +890,10 @@ struct PluginUrl {
     name: String,
     url: String,
     #[serde(default)]
+    version: String,
+    #[serde(default)]
+    fingerprint: String,
+    #[serde(default)]
     allowed_origins: Vec<String>,
     #[serde(default)]
     allowed_tcp_targets: Vec<String>,
@@ -1341,6 +1349,28 @@ struct ScreenScreenshotItem {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+// A trusted in-window PNG preview. Keeping the bytes in the Tauri response
+// avoids delegating a Crostini/FUSE file URL to an external Chrome browser.
+struct ScreenScreenshotPreview {
+    path: String,
+    bytes_written: u64,
+    data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+// A trusted in-window recording preview. The MIME type comes from the
+// canonical filename and a lightweight container signature check, never from
+// a renderer-provided value.
+struct ScreenVideoRecordingPreview {
+    path: String,
+    bytes_written: u64,
+    mime_type: String,
+    data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 // Result of a screenshot save, open, or delete operation.
 struct ScreenScreenshotStatus {
     path: String,
@@ -1536,6 +1566,10 @@ const COMPLETION_POWERSHELL: &str = include_str!("../../completions/fpasoterm.ps
 fn cli_help_text() -> String {
     let text = HELP_TEXT
         .replace(
+            "Usage: fpasoterm [options]\n",
+            "Usage: fpasoterm [options]\n       fpasoterm workflow [command] [options]\n",
+        )
+        .replace(
             "  -l, --list                    List running fpasoterm windows, then exit.\n  -q, --close <pid|title|all>   Close windows by PID, exact title, or all.\n",
             "  -l, --list                    List running fpasoterm windows, then exit.\n      --tile                    Arrange all running fpasoterm windows in a grid, then exit.\n  -q, --close <pid|title|all>   Close windows by PID, exact title, or all.\n",
         )
@@ -1566,7 +1600,11 @@ fn cli_help_text() -> String {
     .replace(
         "  -k, --debug-keys              Enable key/composition diagnostics.\n      --disable-dmabuf",
         "  -k, --debug-keys              Enable key/composition diagnostics.\n      --plugin-activity         Show live plugin command/API activity in the window.\n      --disable-dmabuf",
-    );
+        )
+        .replace(
+            "      --completion-install <shell>\n                                Install persistent command completion for a shell.\n      --completion-uninstall <shell>\n                                Remove fpasoterm's persistent command completion.\n",
+            "      --completion-install <shell>\n      --install-completion <shell>\n                                Install persistent command completion for a shell.\n      --completion-uninstall <shell>\n      --uninstall-completion <shell>\n                                Remove fpasoterm's persistent command completion.\n",
+        );
     format!(
         "{text}\nUpdates:\n  Latest standalone downloads: {RELEASES_LATEST_URL}\n  In fpasoterm, click the URL and confirm to open it in your browser.\n"
     )
@@ -1588,7 +1626,19 @@ fn cli_usage_hint(error: &str) -> &'static str {
 // Starts Tauri and registers window setup plus renderer-callable commands.
 fn main() {
     install_default_rustls_crypto_provider();
-    if let Err(error) = validate_direct_cli_args(&env::args().skip(1).collect::<Vec<_>>()) {
+    let cli_args = env::args().skip(1).collect::<Vec<_>>();
+    if cli_args.first().map(String::as_str) == Some("workflow") {
+        attach_parent_console_for_cli();
+    }
+    match workflow::run_if_requested(&cli_args) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => {
+            print_cli_error(&format!("fpasoterm workflow: {error}\n"));
+            std::process::exit(1);
+        }
+    }
+    if let Err(error) = validate_direct_cli_args(&cli_args) {
         print_cli_error(&format!("fpasoterm: {error}\n{}", cli_usage_hint(&error)));
         std::process::exit(2);
     }
@@ -1631,14 +1681,15 @@ fn main() {
         print_completion_cli(&shell);
         return;
     }
-    if let Some(shell) = cli_option_value("--completion-install") {
+    if let Some(shell) = cli_option_value_any(&["--completion-install", "--install-completion"]) {
         if let Err(error) = install_completion_cli(&shell) {
             print_cli_error(&format!("fpasoterm: {error}\n"));
             std::process::exit(1);
         }
         return;
     }
-    if let Some(shell) = cli_option_value("--completion-uninstall") {
+    if let Some(shell) = cli_option_value_any(&["--completion-uninstall", "--uninstall-completion"])
+    {
         if let Err(error) = uninstall_completion_cli(&shell) {
             print_cli_error(&format!("fpasoterm: {error}\n"));
             std::process::exit(1);
@@ -1756,6 +1807,8 @@ fn main() {
         env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 
+    hide_owned_console_for_gui();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
@@ -1853,11 +1906,13 @@ fn main() {
             screen_video_recording_abort,
             screen_video_recording_list,
             screen_video_recording_show,
+            screen_video_recording_preview,
             screen_video_recording_delete,
             screen_video_recording_clear,
             screen_screenshot_save,
             screen_screenshot_list,
             screen_screenshot_show,
+            screen_screenshot_preview,
             screen_screenshot_delete,
             screen_screenshot_clear,
             runtime_platform,
@@ -2014,7 +2069,9 @@ fn validate_direct_cli_args(args: &[String]) -> Result<(), String> {
         "--broadcast-target",
         "--completion",
         "--completion-install",
+        "--install-completion",
         "--completion-uninstall",
+        "--uninstall-completion",
     ];
 
     let mut index = 0;
@@ -2053,7 +2110,11 @@ fn validate_direct_cli_args(args: &[String]) -> Result<(), String> {
                 .ok_or_else(|| {
                     if matches!(
                         argument.as_str(),
-                        "--completion" | "--completion-install" | "--completion-uninstall"
+                        "--completion"
+                            | "--completion-install"
+                            | "--install-completion"
+                            | "--completion-uninstall"
+                            | "--uninstall-completion"
                     ) {
                         format!(
                             "{argument} requires a shell: bash, zsh, fish, or powershell (example: fpasoterm {argument} bash)"
@@ -2279,7 +2340,11 @@ fn validate_direct_cli_value(option: &str, value: &str) -> Result<(), String> {
     }
     if matches!(
         option,
-        "--completion" | "--completion-install" | "--completion-uninstall"
+        "--completion"
+            | "--completion-install"
+            | "--install-completion"
+            | "--completion-uninstall"
+            | "--uninstall-completion"
     ) && !matches!(
         value.to_ascii_lowercase().as_str(),
         "bash" | "zsh" | "fish" | "powershell"
@@ -4664,6 +4729,8 @@ fn resolve_direct_plugin_urls(config: &Config, config_dir: &Path) -> Vec<PluginU
             urls.push(PluginUrl {
                 name: name.replace('\\', "/"),
                 url,
+                version: plugin_metadata(&source).version,
+                fingerprint: format!("{:x}", Sha256::digest(source.as_bytes())),
                 allowed_origins: plugin_allowed_origins(&source),
                 allowed_tcp_targets: plugin_allowed_tcp_targets(&source),
             });
@@ -4805,6 +4872,7 @@ fn default_runtime_config() -> RuntimeConfig {
                 "osc52MaxBytes": 65536,
                 "osc7": true,
                 "osc133": true,
+                "osc7501": true,
                 "osc8Open": false,
                 "oscNotifications": false,
                 "oscNotificationMinIntervalMs": 5000
@@ -4982,7 +5050,7 @@ fn cli_size_option() -> Option<(u32, u32)> {
         .filter(|(width, height)| *width > 0 && *height > 0)
 }
 
-// Writes CLI text for both console-subsystem and Windows GUI-subsystem builds.
+// Writes CLI text, opening the Windows console device directly when needed.
 fn print_cli_text(text: &str) {
     #[cfg(windows)]
     {
@@ -4993,6 +5061,95 @@ fn print_cli_text(text: &str) {
         let mut stdout = std::io::stdout().lock();
         let _ = stdout.write_all(text.as_bytes());
         let _ = stdout.flush();
+    }
+}
+
+// Workflow can be interactive. Bind the console devices explicitly so stdin,
+// stdout, and stderr all refer to the invoking terminal, including when a
+// Windows host has supplied null or redirected handles.
+fn attach_parent_console_for_cli() {
+    #[cfg(windows)]
+    unsafe {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileA, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::Console::{
+            AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
+            STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
+
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+
+        // Open the console devices directly so guided workflow prompts can
+        // read keyboard input as well as render their responses.
+        let input = CreateFileA(
+            b"CONIN$\0".as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            OPEN_EXISTING,
+            0,
+            null_mut(),
+        );
+        if input != INVALID_HANDLE_VALUE
+            && (GetStdHandle(STD_INPUT_HANDLE).is_null()
+                || GetStdHandle(STD_INPUT_HANDLE) == INVALID_HANDLE_VALUE)
+        {
+            let _ = SetStdHandle(STD_INPUT_HANDLE, input);
+        } else if input != INVALID_HANDLE_VALUE {
+            let _ = windows_sys::Win32::Foundation::CloseHandle(input);
+        }
+
+        let output = CreateFileA(
+            b"CONOUT$\0".as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            OPEN_EXISTING,
+            0,
+            null_mut(),
+        );
+        if output != INVALID_HANDLE_VALUE {
+            let stdout = GetStdHandle(STD_OUTPUT_HANDLE);
+            let stderr = GetStdHandle(STD_ERROR_HANDLE);
+            if stdout.is_null() || stdout == INVALID_HANDLE_VALUE {
+                let _ = SetStdHandle(STD_OUTPUT_HANDLE, output);
+            }
+            if stderr.is_null() || stderr == INVALID_HANDLE_VALUE {
+                let _ = SetStdHandle(STD_ERROR_HANDLE, output);
+            }
+            if !stdout.is_null()
+                && stdout != INVALID_HANDLE_VALUE
+                && !stderr.is_null()
+                && stderr != INVALID_HANDLE_VALUE
+            {
+                let _ = windows_sys::Win32::Foundation::CloseHandle(output);
+            }
+        }
+    }
+}
+
+// A Windows console-subsystem executable makes PowerShell wait for interactive
+// `fpasoterm.exe workflow guided`. Explorer launches allocate a private console
+// instead, so hide that console before Tauri opens the normal GUI window.
+fn hide_owned_console_for_gui() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+
+        let mut process_id = 0u32;
+        if GetConsoleProcessList(&mut process_id, 1) == 1 {
+            let console = GetConsoleWindow();
+            if !console.is_null() {
+                let _ = ShowWindow(console, SW_HIDE);
+            }
+        }
     }
 }
 
@@ -7552,19 +7709,54 @@ fn default_config_toml_for_terminal_defaults(
 
 // Writes CLI errors through the same console-aware path used for normal output.
 fn print_cli_error(text: &str) {
+    #[cfg(windows)]
+    {
+        use std::io::IsTerminal;
+        let handle = unsafe {
+            windows_sys::Win32::System::Console::GetStdHandle(
+                windows_sys::Win32::System::Console::STD_ERROR_HANDLE,
+            )
+        };
+        if !handle.is_null()
+            && handle != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE
+            && !std::io::stderr().is_terminal()
+        {
+            let mut stderr = std::io::stderr().lock();
+            let _ = stderr.write_all(text.as_bytes());
+            let _ = stderr.flush();
+            return;
+        }
+    }
     print_cli_text(text);
 }
 
 #[cfg(windows)]
-// Attaches to the parent console because release builds use windows_subsystem="windows".
-// Detaching again after the write lets PowerShell redraw its prompt immediately.
+// Opens the active console output buffer directly, including when the process
+// inherited an unusual stdout handle from a launcher.
 fn print_cli_text_windows(text: &str) {
+    use std::io::IsTerminal;
+    let stdout_handle = unsafe {
+        windows_sys::Win32::System::Console::GetStdHandle(
+            windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE,
+        )
+    };
+    if !stdout_handle.is_null()
+        && stdout_handle != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE
+        && !std::io::stdout().is_terminal()
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(text.as_bytes());
+        let _ = stdout.flush();
+        return;
+    }
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileA, WriteFile, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileA, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
-    use windows_sys::Win32::System::Console::{AttachConsole, FreeConsole, ATTACH_PARENT_PROCESS};
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, FreeConsole, WriteConsoleW, ATTACH_PARENT_PROCESS,
+    };
 
     const GENERIC_WRITE: u32 = 0x4000_0000;
 
@@ -7580,14 +7772,22 @@ fn print_cli_text_windows(text: &str) {
             null_mut(),
         );
         if handle != INVALID_HANDLE_VALUE {
+            // CONOUT$ is a console handle, not a UTF-8 byte stream. Writing
+            // UTF-8 bytes with WriteFile makes Windows interpret them using
+            // the active code page (usually CP932 on Japanese systems), while
+            // Rust's ordinary println! path uses UTF-16. Keep CLI errors on
+            // that same Unicode path so their Japanese text cannot mojibake.
+            let wide: Vec<u16> = text.encode_utf16().collect();
             let mut written = 0;
-            let _ = WriteFile(
-                handle,
-                text.as_ptr().cast(),
-                text.len() as u32,
-                &mut written,
-                null_mut(),
-            );
+            if !wide.is_empty() {
+                let _ = WriteConsoleW(
+                    handle,
+                    wide.as_ptr().cast(),
+                    wide.len() as u32,
+                    &mut written,
+                    null_mut(),
+                );
+            }
             CloseHandle(handle);
             if attached_parent_console {
                 FreeConsole();
@@ -10339,6 +10539,65 @@ fn selected_screen_video_recording_path(
     Ok(Some(path))
 }
 
+// Resolves either the selected recording, the most recently completed one, or
+// the newest retained item. Each candidate has already been constrained to the
+// configured logging directory before bytes can be returned to the renderer.
+fn resolved_screen_video_recording_path(
+    state: &State<AppState>,
+    request: Option<TerminalLogPathRequest>,
+) -> Result<PathBuf, String> {
+    let requested_path =
+        selected_screen_video_recording_path(request.and_then(|value| value.path))?;
+    let tracked_path = state
+        .last_screen_video_path
+        .lock()
+        .ok()
+        .and_then(|path| path.clone())
+        .map(PathBuf::from)
+        .filter(|path| path.is_file());
+    requested_path
+        .or(tracked_path)
+        .or(latest_screen_video_recording_path()?)
+        .ok_or_else(|| "no completed screen video recording was found".to_string())
+}
+
+fn screen_video_recording_preview_mime_type(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<&'static str, String> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "webm" if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) => Ok("video/webm"),
+        "mp4" if bytes.get(4..8) == Some(b"ftyp") => Ok("video/mp4"),
+        "gif" if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => Ok("image/gif"),
+        _ => Err("saved screen video has an invalid or unsupported media container".to_string()),
+    }
+}
+
+fn read_bounded_preview(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > limit {
+        return Err(format!(
+            "media exceeds the {limit} byte in-window preview limit"
+        ));
+    }
+    Ok(bytes)
+}
+
+fn read_screen_video_recording_preview(path: &Path) -> Result<(Vec<u8>, &'static str), String> {
+    let bytes = read_bounded_preview(path, SCREEN_VIDEO_PREVIEW_MAX_BYTES)?;
+    let mime_type = screen_video_recording_preview_mime_type(path, &bytes)?;
+    Ok((bytes, mime_type))
+}
+
 #[tauri::command]
 // Lists finalized binary recordings for the renderer's Video Show panel.
 fn screen_video_recording_list(
@@ -10370,22 +10629,7 @@ fn screen_video_recording_show(
     {
         return Err("stop the active screen video recording before opening it".to_string());
     }
-    let requested_path =
-        selected_screen_video_recording_path(request.and_then(|value| value.path))?;
-    let tracked_path = state
-        .last_screen_video_path
-        .lock()
-        .ok()
-        .and_then(|path| path.clone())
-        .map(PathBuf::from)
-        .filter(|path| path.is_file());
-    let path = match requested_path
-        .or(tracked_path)
-        .or(latest_screen_video_recording_path()?)
-    {
-        Some(path) => path,
-        None => return Err("no completed screen video recording was found".to_string()),
-    };
+    let path = resolved_screen_video_recording_path(&state, request)?;
     let bytes_written = fs::metadata(&path)
         .map_err(|error| error.to_string())?
         .len();
@@ -10400,6 +10644,36 @@ fn screen_video_recording_show(
         bytes_written,
         max_bytes: video_recording_max_bytes(),
         message: "opened screen video recording in the default application".to_string(),
+    })
+}
+
+#[tauri::command]
+// Returns a bounded, validated recording payload for the in-window Video Show
+// player. Full recordings remain on disk while the preview payload stays
+// bounded in memory.
+fn screen_video_recording_preview(
+    state: State<AppState>,
+    request: Option<TerminalLogPathRequest>,
+) -> Result<ScreenVideoRecordingPreview, String> {
+    if state
+        .screen_video_recording
+        .lock()
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {
+        return Err("stop the active screen video recording before previewing it".to_string());
+    }
+    let path = resolved_screen_video_recording_path(&state, request)?;
+    let (bytes, mime_type) = read_screen_video_recording_preview(&path)?;
+    let path = path.display().to_string();
+    if let Ok(mut last_path) = state.last_screen_video_path.lock() {
+        *last_path = Some(path.clone());
+    }
+    Ok(ScreenVideoRecordingPreview {
+        path,
+        bytes_written: bytes.len() as u64,
+        mime_type: mime_type.to_string(),
+        data_base64: BASE64_STANDARD.encode(bytes),
     })
 }
 
@@ -10623,6 +10897,32 @@ fn latest_screen_screenshot_path() -> Result<Option<PathBuf>, String> {
         .map(|item| PathBuf::from(item.path)))
 }
 
+fn resolved_screen_screenshot_path(
+    state: &State<AppState>,
+    request: Option<TerminalLogPathRequest>,
+) -> Result<PathBuf, String> {
+    let requested_path = selected_screen_screenshot_path(request.and_then(|value| value.path))?;
+    let tracked_path = state
+        .last_screen_screenshot_path
+        .lock()
+        .ok()
+        .and_then(|path| path.clone())
+        .map(PathBuf::from)
+        .filter(|path| path.is_file());
+    requested_path
+        .or(tracked_path)
+        .or(latest_screen_screenshot_path()?)
+        .ok_or_else(|| "no saved screenshot was found".to_string())
+}
+
+fn read_screen_screenshot_preview(path: &Path) -> Result<Vec<u8>, String> {
+    let bytes = read_bounded_preview(path, SCREENSHOT_MAX_BYTES)?;
+    if !bytes.starts_with(&PNG_SIGNATURE) || bytes.get(12..16) != Some(b"IHDR") {
+        return Err("saved screenshot is not a valid PNG image".to_string());
+    }
+    Ok(bytes)
+}
+
 // Canonicalization makes the renderer-selected Show/Delete path safe even if
 // developer tools or a plugin attempt to pass a path outside logging.directory.
 fn selected_screen_screenshot_path(
@@ -10717,21 +11017,7 @@ fn screen_screenshot_show(
     state: State<AppState>,
     request: Option<TerminalLogPathRequest>,
 ) -> Result<ScreenScreenshotStatus, String> {
-    let requested_path = selected_screen_screenshot_path(request.and_then(|value| value.path))?;
-    let tracked_path = state
-        .last_screen_screenshot_path
-        .lock()
-        .ok()
-        .and_then(|path| path.clone())
-        .map(PathBuf::from)
-        .filter(|path| path.is_file());
-    let path = match requested_path
-        .or(tracked_path)
-        .or(latest_screen_screenshot_path()?)
-    {
-        Some(path) => path,
-        None => return Err("no saved screenshot was found".to_string()),
-    };
+    let path = resolved_screen_screenshot_path(&state, request)?;
     let bytes_written = fs::metadata(&path)
         .map_err(|error| error.to_string())?
         .len();
@@ -10744,6 +11030,24 @@ fn screen_screenshot_show(
         path,
         bytes_written,
         message: "opened screenshot in the default application".to_string(),
+    })
+}
+
+#[tauri::command]
+fn screen_screenshot_preview(
+    state: State<AppState>,
+    request: Option<TerminalLogPathRequest>,
+) -> Result<ScreenScreenshotPreview, String> {
+    let path = resolved_screen_screenshot_path(&state, request)?;
+    let bytes = read_screen_screenshot_preview(&path)?;
+    let path = path.display().to_string();
+    if let Ok(mut last_path) = state.last_screen_screenshot_path.lock() {
+        *last_path = Some(path.clone());
+    }
+    Ok(ScreenScreenshotPreview {
+        path,
+        bytes_written: bytes.len() as u64,
+        data_base64: BASE64_STANDARD.encode(bytes),
     })
 }
 
@@ -11332,7 +11636,15 @@ fn write_windows_clipboard_native(text: &str) -> Result<(), String> {
     wide_text.push(0);
     let byte_len = wide_text.len() * std::mem::size_of::<u16>();
 
-    open_windows_clipboard()?;
+    // EmptyClipboard after OpenClipboard(NULL) leaves no clipboard owner and
+    // SetClipboardData can fail. The attached workflow console supplies one.
+    let owner = unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() };
+    if owner.is_null() {
+        return Err("No console window available as clipboard owner".to_string());
+    }
+    if unsafe { OpenClipboard(owner) } == 0 {
+        return Err("OpenClipboard failed".to_string());
+    }
     let result = unsafe {
         let handle = GlobalAlloc(GMEM_MOVEABLE, byte_len);
         if handle.is_null() {
@@ -13612,7 +13924,9 @@ locale = "en"
             ("-c", "config.toml"),
             ("--completion", "bash"),
             ("--completion-install", "bash"),
+            ("--install-completion", "powershell"),
             ("--completion-uninstall", "bash"),
+            ("--uninstall-completion", "powershell"),
             ("--profile", "large-font"),
             ("-p", "large-font"),
             ("--plugin-info", "welcome-banner.ts"),
@@ -14085,6 +14399,32 @@ maxSourceBytes = 8388608
             "video-fpasoterm-42-123.txt"
         ));
         assert!(screen_video_recording_extension("avi").is_err());
+        assert_eq!(
+            screen_video_recording_preview_mime_type(
+                Path::new("video-fpasoterm-42-123.webm"),
+                &[0x1a, 0x45, 0xdf, 0xa3, 0x93]
+            ),
+            Ok("video/webm")
+        );
+        assert_eq!(
+            screen_video_recording_preview_mime_type(
+                Path::new("video-fpasoterm-42-123.mp4"),
+                &[0, 0, 0, 20, b'f', b't', b'y', b'p']
+            ),
+            Ok("video/mp4")
+        );
+        assert_eq!(
+            screen_video_recording_preview_mime_type(
+                Path::new("video-fpasoterm-42-123.gif"),
+                b"GIF89a"
+            ),
+            Ok("image/gif")
+        );
+        assert!(screen_video_recording_preview_mime_type(
+            Path::new("video-fpasoterm-42-123.webm"),
+            b"not a WebM"
+        )
+        .is_err());
     }
 
     #[test]
@@ -14114,6 +14454,21 @@ maxSourceBytes = 8388608
         assert_eq!(decode_screen_screenshot_png(&encoded), Ok(png));
         assert!(decode_screen_screenshot_png("not-base64").is_err());
         assert!(decode_screen_screenshot_png(&BASE64_STANDARD.encode(b"not a png")).is_err());
+
+        let preview_path = std::env::temp_dir().join(format!(
+            "fpasoterm-screenshot-preview-{}-{}.png",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::write(
+            &preview_path,
+            BASE64_STANDARD.decode(encoded).expect("PNG bytes"),
+        )
+        .expect("write preview PNG");
+        assert!(read_screen_screenshot_preview(&preview_path).is_ok());
+        assert!(read_bounded_preview(&preview_path, 16).is_ok());
+        assert!(read_bounded_preview(&preview_path, 15).is_err());
+        let _ = fs::remove_file(preview_path);
     }
 
     #[test]
@@ -14547,10 +14902,14 @@ maxSourceBytes = 8388608
         let value = serde_json::to_value(PluginUrl {
             name: "plugins/example.ts".to_string(),
             url: "file:///tmp/example.js".to_string(),
+            version: "1.2.3".to_string(),
+            fingerprint: "example".to_string(),
             allowed_origins: vec!["https://www.youtube-nocookie.com".to_string()],
             allowed_tcp_targets: vec!["tcp://127.0.0.1:5900".to_string()],
         })
         .expect("serialize plugin URL");
+        assert_eq!(value["version"], "1.2.3");
+        assert_eq!(value["fingerprint"], "example");
         assert_eq!(
             value["allowedOrigins"],
             serde_json::json!(["https://www.youtube-nocookie.com"])
