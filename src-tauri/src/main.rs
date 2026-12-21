@@ -8782,8 +8782,8 @@ fn terminal_start(
     Ok(())
 }
 
-// Adds a Bash prompt hook so the renderer can learn the local directory through
-// OSC 7. Other shells may provide their own OSC 7 shell integration unchanged.
+// Adds Bash prompt hooks for the local directory and prompt lifecycle. Other
+// shells may provide their own OSC 7/133 integrations unchanged.
 fn configure_osc7_shell_integration(command: &mut CommandBuilder, shell: &str) {
     let is_bash = Path::new(shell)
         .file_name()
@@ -8797,13 +8797,17 @@ fn configure_osc7_shell_integration(command: &mut CommandBuilder, shell: &str) {
     // This hook is injected only into a locally-started Bash. Use the stable
     // localhost spelling instead of $HOSTNAME because ChromeOS containers can
     // expose different host names to the shell and Tauri process.
-    let report = r#"printf '\033]7;file://localhost%s\007' "$PWD""#;
-    let prompt_command = env::var("PROMPT_COMMAND")
-        .ok()
+    let existing = env::var("PROMPT_COMMAND").ok();
+    let prompt_command = bash_prompt_command(existing.as_deref());
+    command.env("PROMPT_COMMAND", prompt_command);
+}
+
+fn bash_prompt_command(existing: Option<&str>) -> String {
+    let report = r#"printf '\033]7;file://localhost%s\007\033]133;A\007' "$PWD""#;
+    existing
         .filter(|value| !value.trim().is_empty())
         .map(|value| format!("{value}; {report}"))
-        .unwrap_or_else(|| report.to_string());
-    command.env("PROMPT_COMMAND", prompt_command);
+        .unwrap_or_else(|| report.to_string())
 }
 
 #[tauri::command]
@@ -13771,6 +13775,37 @@ fn window_set_bounds(app: AppHandle, bounds: WindowBoundsRequest) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_prompt_reports_osc7_and_osc133_and_preserves_existing_hook() {
+        let hook = bash_prompt_command(Some("printf 'existing-hook;'"));
+        let mut child = Command::new("bash")
+            .args(["--noprofile", "--norc", "-i"])
+            .env("PROMPT_COMMAND", hook)
+            .env("PS1", "")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start interactive Bash");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"printf '\\033]7501;state=working\\007'\nexit\n")
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("existing-hook;"), "{text:?}");
+        assert!(text.contains("\x1b]7;file://localhost"), "{text:?}");
+        assert!(text.contains("\x1b]133;A\x07"), "{text:?}");
+        let report = text
+            .find("\x1b]7501;state=working\x07")
+            .expect("working report");
+        assert!(text[report..].contains("\x1b]133;A\x07"), "{text:?}");
+    }
 
     #[test]
     fn ui_locale_normalizes_regional_language_tags() {

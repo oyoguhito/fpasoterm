@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.3
+
+- Emit an OSC 133 prompt marker from the built-in Bash integration so an OSC
+  7501 working or blocked report is cleared when Bash returns to its prompt.
+
 ## 1.8.2
 
 - Moved the Codex Develop/Review workflow into the native `fpasoterm workflow`

@@ -44,8 +44,10 @@ printf '\033[38;2;255;80;80mred \033[38;2;80;220;140mgreen \033[38;2;90;150;255m
   open, inspect, or synchronize the reported path. fpasoterm configures Bash
   to report OSC 7 at each prompt; other shells need their own OSC 7 integration.
 - **OSC 133 shell integration:** prompt and command lifecycle markers are
-  retained only as diagnostics metadata. They do not execute a command or
-  replace the shell, multiplexer, or TUI workflow.
+  recorded as diagnostics metadata. A prompt marker also clears transient
+  OSC 7501 activity; it does not execute a command. The built-in Bash prompt
+  hook emits a prompt marker unless shell startup replaces `PROMPT_COMMAND`;
+  other shells need their own integration.
 - **OSC 7501 Program Status:** enabled by default with `security.osc7501 =
   true`. fpasoterm answers capability queries and uses reported `working`,
   `blocked`, `done`, and `error` states for the titlebar activity marker. A
