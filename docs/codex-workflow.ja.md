@@ -61,7 +61,7 @@ Develop と Review は同じ checkout を共有しません。Codex が書き換
 worktree だけで、Review と Test は clean で commit 済みの revision だけを扱います。最後の
 merge、tag、publish は window や helper が実行せず、人が既存の release 手順で判断します。
 
-Guided の **3** または **9** では、Review 用の Codex モデルを指定できます。Enter なら Codex の既定モデルを使います。Develop はそのウィンドウの Codex で `/model` を使って別に選択でき、Review を再開する際は Review の指定が引き継がれます。利用可能なモデルや上限は契約に依存します。異なるモデルや独立したセッションでも、異なる指摘が必ず得られるとは限りません。
+Guided の **3** または **9** では、Review 用の Codex モデルを指定できます。Enter なら Codex の既定モデルを使います。Develop はそのウィンドウの Codex で `/model` を使って別に選択でき、Review を再開する際は Review の指定が引き継がれます。利用可能なモデルや上限は契約に依存します。異なるモデルや独立したセッションでも、異なる指摘が必ず得られるとは限りません。Review 完了後、および Guided の **7** と **10** では、該当する Codex Review セッションの記録からモデル名を表示します。記録が存在しない場合や対応していない Codex では「確認できません」と表示し、既定モデルを推測しません。これは Codex が記録した選択モデルであり、サーバー側の内部ルーティングを保証するものではありません。
 
 Review と中断後の再開には `--sandbox read-only --ask-for-approval never` を指定し、Develop の書き込み権限を引き継ぎません。Guided のリモートレビューは専用 ref と detached worktree を使用し、同名のローカルブランチを移動しません。従来作成した workflow も保存状態から選べます。
 

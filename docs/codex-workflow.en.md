@@ -63,7 +63,7 @@ worktree; Review and Test use only a clean, committed revision. The helper
 does not merge, tag, or publish: a person makes those decisions through the
 existing release process.
 
-Guided choices **3** and **9** allow an optional Codex model for Review. Press Enter to use the Codex default. Develop can be configured separately using `/model` in its Codex window; an interrupted Review retains its chosen model. Model availability and usage limits depend on your plan. Independent sessions or different models do not guarantee different findings.
+Guided choices **3** and **9** allow an optional Codex model for Review. Press Enter to use the Codex default. Develop can be configured separately using `/model` in its Codex window; an interrupted Review retains its chosen model. Model availability and usage limits depend on your plan. Independent sessions or different models do not guarantee different findings. After Review, and in Guided choices **7** and **10**, the model recorded for the corresponding Codex Review session is shown when available. Older or missing session records are reported as unavailable rather than guessed. The recorded selection does not guarantee the server-side routing.
 
 Review and resumed Review explicitly use `--sandbox read-only --ask-for-approval never`, regardless of Develop's write permissions. Guided remote reviews use dedicated refs and detached worktrees without moving local branches of the same name. Previously saved workflows remain selectable.
 

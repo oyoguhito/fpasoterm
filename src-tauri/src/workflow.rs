@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -1497,6 +1497,200 @@ fn latest_review(workflow: &Workflow) -> Result<Option<(ReviewArtifacts, Value)>
     Ok(Some((artifacts, metadata)))
 }
 
+// Codex exec's public JSON stream reports a thread ID but may omit the model.
+// For versions that persist local sessions, identify actual Review child
+// sessions by their parent ID and review role; never substitute a parent model.
+fn review_thread_id(report: &Path) -> Option<String> {
+    const MAX_REPORT: u64 = 32 * 1024 * 1024;
+    if report.metadata().ok()?.len() > MAX_REPORT {
+        return None;
+    }
+    let bytes = fs::read(report).ok()?;
+    let mut id = None;
+    for line in decode_codex_transcript(&bytes).lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if event.get("type").and_then(Value::as_str) == Some("thread.started") {
+            if let Some(value) = event.get("thread_id").and_then(Value::as_str) {
+                let pieces: Vec<_> = value.split('-').collect();
+                if pieces.len() == 5
+                    && pieces.iter().map(|s| s.len()).eq([8, 4, 4, 4, 12])
+                    && pieces
+                        .iter()
+                        .all(|s| s.bytes().all(|c| c.is_ascii_hexdigit()))
+                {
+                    id = Some(value.to_string());
+                }
+            }
+        }
+    }
+    id
+}
+
+fn codex_home() -> PathBuf {
+    env::var_os("CODEX_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(super::home_dir()).join(".codex"))
+}
+
+fn is_review_child(meta: &Value, parent: &str) -> bool {
+    if meta.get("parent_thread_id").and_then(Value::as_str) != Some(parent) {
+        return false;
+    }
+    let source = meta.get("source").and_then(|v| v.get("subagent"));
+    source.and_then(Value::as_str) == Some("review")
+        || source
+            .and_then(Value::as_object)
+            .is_some_and(|v| v.contains_key("review"))
+}
+
+fn valid_model_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-' | b'/' | b':'))
+}
+
+fn review_session_models(home: &Path, report: &Path) -> Vec<String> {
+    let Some(parent) = review_thread_id(report) else {
+        return Vec::new();
+    };
+    let mut todo = vec![
+        (home.join("sessions"), 0_u8),
+        (home.join("archived_sessions"), 0_u8),
+    ];
+    let mut visited = 0_usize;
+    let mut models = Vec::new();
+    while let Some((directory, depth)) = todo.pop() {
+        let Ok(entries) = fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > 50_000 {
+                return models;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() && depth < 4 {
+                todo.push((path, depth + 1));
+                continue;
+            }
+            if !kind.is_file() || path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Ok(file) = File::open(&path) else {
+                continue;
+            };
+            let mut first = String::new();
+            let mut reader = BufReader::new(file).take(1024 * 1024);
+            if reader.read_line(&mut first).is_err() {
+                continue;
+            }
+            let Ok(meta) = serde_json::from_str::<Value>(&first) else {
+                continue;
+            };
+            if meta.get("type").and_then(Value::as_str) != Some("session_meta")
+                || !is_review_child(meta.get("payload").unwrap_or(&Value::Null), &parent)
+            {
+                continue;
+            }
+            // Keep memory bounded. Unknown is safer than reporting stale data.
+            if path.metadata().map_or(true, |m| m.len() > 64 * 1024 * 1024) {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let mut last_turn_model = None;
+            let mut last_setting_model = None;
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                let Ok(event) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                let payload = event.get("payload").unwrap_or(&Value::Null);
+                let (value, is_turn) = match event.get("type").and_then(Value::as_str) {
+                    Some("turn_context") => (payload.get("model"), true),
+                    Some("event_msg")
+                        if payload.get("type").and_then(Value::as_str)
+                            == Some("thread_settings_applied") =>
+                    {
+                        (
+                            payload.get("thread_settings").and_then(|s| s.get("model")),
+                            false,
+                        )
+                    }
+                    _ => (None, false),
+                };
+                if let Some(model) = value
+                    .and_then(Value::as_str)
+                    .filter(|s| valid_model_name(s))
+                {
+                    if is_turn {
+                        last_turn_model = Some(model.to_string());
+                    } else {
+                        last_setting_model = Some(model.to_string());
+                    }
+                }
+            }
+            let latest = last_turn_model.or(last_setting_model);
+            if let Some(model) = latest {
+                if !models.contains(&model) {
+                    models.push(model);
+                }
+            }
+        }
+    }
+    models.sort();
+    models
+}
+
+fn recorded_review_models(report: &Path, status: &Value) -> Vec<String> {
+    let saved: Vec<String> = status
+        .get("observedReviewModels")
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| valid_model_name(s))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if saved.is_empty() {
+        review_session_models(&codex_home(), report)
+    } else {
+        saved
+    }
+}
+
+fn review_models_text(models: &[String], locale: &str) -> String {
+    if models.is_empty() {
+        text(
+            locale,
+            "Review model: unavailable from Codex session records",
+            "Review モデル: Codex のセッション記録から確認できません",
+        )
+        .to_string()
+    } else {
+        format!(
+            "{}: {}",
+            text(
+                locale,
+                "Review model (Codex session record)",
+                "Review モデル（Codex セッション記録）"
+            ),
+            models.join(", ")
+        )
+    }
+}
+
 // Copy the explicit final summary or a successful legacy helper transcript.
 fn copy_review_result(root: &Path, branch: &str, locale: &str) -> Result<PathBuf, String> {
     let workflow = workflow_from_state(root, branch)?;
@@ -2140,7 +2334,9 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
         }
     };
     let summary = review_summary_path(&artifacts);
-    let status = json!({ "version": 2, "report": artifacts.report, "summary": summary, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
+    let observed_models = review_session_models(&codex_home(), &artifacts.report);
+    println!("{}", review_models_text(&observed_models, &locale));
+    let status = json!({ "observedReviewModels": observed_models, "version": 2, "report": artifacts.report, "summary": summary, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
     write_json(&artifacts.status, &status, false)?;
     if exit_code != 0 {
         let hint = codex_failure_hint(&artifacts.report);
@@ -2634,6 +2830,13 @@ fn status(root: &Path, options: &Options) -> Result<(), String> {
             workflow.branch, workflow.base, workflow.develop, workflow.review
         );
         if let Some((artifacts, metadata)) = latest_review(workflow)? {
+            println!(
+                "    {}",
+                review_models_text(
+                    &recorded_review_models(&artifacts.report, &metadata),
+                    &locale
+                )
+            );
             if metadata
                 .get("inProgress")
                 .and_then(Value::as_bool)
@@ -3198,15 +3401,28 @@ fn guided_session(
             "10" => {
                 let branch = prompt_saved_workflow_branch(&root, "copy review", &locale)?;
                 match copy_review_result(&root, &branch, &locale) {
-                    Ok(path) => println!(
-                        "{} {}",
-                        text(
-                            &locale,
-                            "Review result copied to this computer's clipboard (remote clipboard sharing is separate):",
-                            "Review 結果をこのコンピューターのクリップボードにコピーしました（RDP 接続元への共有は別途必要です）:"
-                        ),
-                        path.display()
-                    ),
+                    Ok(path) => {
+                        println!(
+                            "{} {}",
+                            text(
+                                &locale,
+                                "Review result copied to this computer's clipboard (remote clipboard sharing is separate):",
+                                "Review 結果をこのコンピューターのクリップボードにコピーしました（RDP 接続元への共有は別途必要です）:"
+                            ),
+                            path.display()
+                        );
+                        if let Ok(workflow) = workflow_from_state(&root, &branch) {
+                            if let Ok(Some((artifacts, metadata))) = latest_review(&workflow) {
+                                println!(
+                                    "{}",
+                                    review_models_text(
+                                        &recorded_review_models(&artifacts.report, &metadata),
+                                        &locale
+                                    )
+                                );
+                            }
+                        }
+                    }
                     Err(error) => println!(
                         "{} {error}",
                         text(
@@ -3642,6 +3858,73 @@ sandbox_mode = "danger-full-access"
             &json!({"launching": true, "launchId": "first", "succeeded": true}),
             Some("first")
         ));
+    }
+
+    #[test]
+    fn review_models_come_from_matching_review_children_only() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-review-model-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let sessions = root.join("sessions/2026/12/21");
+        fs::create_dir_all(&sessions).unwrap();
+        let parent = "123e4567-e89b-12d3-a456-426614174000";
+        let report = root.join("report.log");
+        fs::write(
+            &report,
+            format!("{}\n", json!({"type":"thread.started", "thread_id":parent})),
+        )
+        .unwrap();
+        let write_session = |name: &str, parent_id: &str, source: Value, model: &str| {
+            let meta = json!({"type":"session_meta", "payload":{"id":name,"parent_thread_id":parent_id,"source":source}});
+            let event = json!({"type":"turn_context","payload":{"model":model}});
+            fs::write(
+                sessions.join(format!("{name}.jsonl")),
+                format!("{meta}\n{event}\n"),
+            )
+            .unwrap();
+        };
+        write_session(
+            "review",
+            parent,
+            json!({"subagent":"review"}),
+            "gpt-review-model",
+        );
+        // A later settings record can describe a subsequent turn; prefer the
+        // model recorded by the Review turn itself.
+        let review_path = sessions.join("review.jsonl");
+        let mut review_file = OpenOptions::new().append(true).open(&review_path).unwrap();
+        writeln!(review_file, "{}", json!({"type":"event_msg", "payload":{"type":"thread_settings_applied", "thread_settings":{"model":"later-setting"}}})).unwrap();
+        write_session(
+            "other-parent",
+            "123e4567-e89b-12d3-a456-426614174001",
+            json!({"subagent":"review"}),
+            "wrong-parent",
+        );
+        write_session(
+            "other-role",
+            parent,
+            json!({"subagent":"worker"}),
+            "wrong-role",
+        );
+        write_session(
+            "unsafe-name",
+            parent,
+            json!({"subagent":"review"}),
+            "\u{1b}[31mspoof",
+        );
+        assert_eq!(
+            review_session_models(&root, &report),
+            vec!["gpt-review-model"]
+        );
+        fs::write(
+            &report,
+            "{\"type\":\"thread.started\",\"thread_id\":\"../../bad\"}\n",
+        )
+        .unwrap();
+        assert!(review_session_models(&root, &report).is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
