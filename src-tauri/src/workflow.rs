@@ -1082,7 +1082,7 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
             workflow_from_state(root, &branch)?
         }
     };
-    guard_review_refresh(&workflow, !options.dry_run)?;
+    guard_review_refresh(&workflow, false)?;
     let develop = PathBuf::from(&workflow.develop);
     let review = PathBuf::from(&workflow.review);
     if !git_success(
@@ -1116,6 +1116,11 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
         &["checkout", "--detach", review_ref],
         options.dry_run,
     )?;
+    // The workflow lock is still held. A delayed child cannot claim its old
+    // reservation between the checkout and this invalidation.
+    if !options.dry_run {
+        guard_review_refresh(&workflow, true)?;
+    }
     if !options.dry_run && workflow.remote_source.is_none() {
         ensure_generated_worktree_config(root, &review, false)?;
     }
@@ -1761,6 +1766,33 @@ fn latest_feedback(workflow: &Workflow) -> Result<Option<FeedbackArtifacts>, Str
         .transpose()
 }
 
+// A Review has already been spawned. An optional window failure must not
+// invalidate its launch reservation or prevent other optional windows opening.
+fn launch_review_auxiliary<F>(label: &str, locale: &str, launch: F) -> bool
+where
+    F: FnOnce() -> Result<Option<u32>, String>,
+{
+    match launch() {
+        Ok(_) => true,
+        Err(error) => {
+            eprintln!(
+                "{} {label}: {error}\n{}",
+                text(
+                    locale,
+                    "Could not open optional window",
+                    "補助ウィンドウを開けませんでした"
+                ),
+                text(
+                    locale,
+                    "Review continues. After it completes, choose Guided 10 to copy the result.",
+                    "Review は続行します。完了後、Guided 10 から結果をコピーできます。"
+                )
+            );
+            false
+        }
+    }
+}
+
 fn open_windows(
     root: &Path,
     workflow: &Workflow,
@@ -1768,6 +1800,20 @@ fn open_windows(
     action: WindowAction,
     supplied: Option<ReviewArtifacts>,
 ) -> Result<(), String> {
+    open_windows_with(root, workflow, options, action, supplied, launch_terminal)
+}
+
+fn open_windows_with<F>(
+    root: &Path,
+    workflow: &Workflow,
+    options: &Options,
+    action: WindowAction,
+    supplied: Option<ReviewArtifacts>,
+    mut launch: F,
+) -> Result<(), String>
+where
+    F: FnMut(&Path, &str, &str, bool) -> Result<Option<u32>, String>,
+{
     let locale = effective_locale(root, options.locale.as_ref());
     let codex = options
         .codex
@@ -1785,7 +1831,7 @@ fn open_windows(
     let review = PathBuf::from(&workflow.review);
     match action {
         WindowAction::Start => {
-            let launched_pid = launch_terminal(
+            let launched_pid = launch(
                 &develop,
                 &format!("{title_prefix} - Develop"),
                 &codex_command(&codex, &develop, "develop", None, &locale, None),
@@ -1832,7 +1878,7 @@ fn open_windows(
             if let Some(id) = &options.review_launch_id {
                 review_args.extend(["--review-launch-id".to_string(), id.clone()]);
             }
-            let launched_pid = launch_terminal(
+            let launched_pid = launch(
                 &review,
                 &format!(
                     "{title_prefix} - Review{}",
@@ -1860,26 +1906,31 @@ fn open_windows(
                 if let Some(id) = &options.review_launch_id {
                     handoff_args.extend(["--review-launch-id".to_string(), id.clone()]);
                 }
-                launch_terminal(
-                    &develop,
-                    &format!("{title_prefix} - Review feedback"),
-                    &native_workflow_command(&handoff_args)?,
-                    options.dry_run,
-                )?;
-                println!("{}", text(&locale, "The Review transcript will be saved locally. After a successful review, the feedback window resumes Develop in planning-only mode.", "Review transcript は local に保存されます。review成功後、feedback window が変更を行わない計画専用modeでDevelopを再開します。"));
+                if launch_review_auxiliary("Review feedback", &locale, || {
+                    launch(
+                        &develop,
+                        &format!("{title_prefix} - Review feedback"),
+                        &native_workflow_command(&handoff_args)?,
+                        options.dry_run,
+                    )
+                }) {
+                    println!("{}", text(&locale, "The Review transcript will be saved locally. After a successful review, the feedback window resumes Develop in planning-only mode.", "Review transcript は local に保存されます。review成功後、feedback window が変更を行わない計画専用modeでDevelopを再開します。"));
+                }
             }
             if let Some(test) = &options.test {
-                launch_terminal(
-                    &review,
-                    &format!("{title_prefix} - Test"),
-                    test,
-                    options.dry_run,
-                )?;
+                launch_review_auxiliary("Test", &locale, || {
+                    launch(
+                        &review,
+                        &format!("{title_prefix} - Test"),
+                        test,
+                        options.dry_run,
+                    )
+                });
             }
             tile_after_launch(options, launched_pid);
         }
         WindowAction::Resume => {
-            launch_terminal(
+            launch(
                 &develop,
                 &format!("{title_prefix} - Develop (resumed)"),
                 &codex_command(&codex, &develop, "resume", None, &locale, None),
@@ -1904,7 +1955,7 @@ fn open_windows(
                 "--locale".to_string(),
                 locale,
             ];
-            launch_terminal(
+            launch(
                 &develop,
                 &format!("{title_prefix} - Review feedback (resumed)"),
                 &native_workflow_command(&args)?,
@@ -2449,11 +2500,7 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
         Some(lock_workflow_review(root, &workflow.branch)?)
     };
     let metadata = read_json_value(&artifacts.status)?;
-    guard_other_reviews(
-        &workflow,
-        &artifacts.status,
-        options.launch && !options.dry_run,
-    )?;
+    guard_other_reviews(&workflow, &artifacts.status, false)?;
     if feedback_still_running(&metadata) {
         return Err(format!(
             "The latest Review is still running: {}",
@@ -2480,6 +2527,7 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
             return Err("Review worktree revision changed after the interruption. Start a new sync-review instead.".to_string());
         }
     }
+    guard_other_reviews(&workflow, &artifacts.status, true)?;
     let launch_id = now_id();
     let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "reviewModel": metadata.get("reviewModel"), "attempt": metadata.get("attempt").and_then(Value::as_u64).unwrap_or(1) + 1, "handoff": options.handoff || metadata.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds(), "resumedAt": now_id() });
     write_json(&artifacts.status, &status, false)?;
@@ -3105,9 +3153,9 @@ fn update_detached_remote_review(
     if !command_text("git", &["status", "--porcelain"], &develop)?.is_empty() {
         return Err("Develop worktree has uncommitted changes. Commit or stash them before refreshing the downloaded review target.".to_string());
     }
-    // Keep an expired launch usable until this checkout can actually proceed.
-    // The caller holds the workflow lock from the initial guard through here.
-    guard_review_refresh(&workflow, true)?;
+    // The caller holds the workflow lock until Review is checked out. Keep a
+    // delayed Review reservation usable if this Develop checkout fails.
+    guard_review_refresh(&workflow, false)?;
     run_git(&develop, &["checkout", "--detach", source_ref], false)?;
     let head = command_text("git", &["rev-parse", "HEAD"], &develop)?;
     let fetched = command_text("git", &["rev-parse", source_ref], &develop)?;
@@ -4205,6 +4253,62 @@ sandbox_mode = "danger-full-access"
     }
 
     #[test]
+    fn auxiliary_launch_failure_keeps_review_started_for_new_and_resumed_reviews() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-aux-window-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let workflow = workflow_paths(&root, "review/test");
+        let mut options = Options::defaults();
+        options.tile = false;
+        options.handoff = true;
+        options.test = Some("test command".to_string());
+        for action in [WindowAction::Review, WindowAction::ResumeReview] {
+            let mut calls = Vec::new();
+            let result = open_windows_with(
+                &root,
+                &workflow,
+                &options,
+                action,
+                None,
+                |_, title, _, _| {
+                    calls.push(title.to_string());
+                    if calls.len() == 1 {
+                        Ok(Some(42))
+                    } else {
+                        Err("injected launch failure".to_string())
+                    }
+                },
+            );
+            assert!(
+                result.is_ok(),
+                "optional window failure must not cancel the Review"
+            );
+            assert_eq!(
+                calls.len(),
+                3,
+                "test window should still be attempted after feedback fails"
+            );
+            assert!(calls[1].contains("Review feedback"));
+            assert!(calls[2].ends_with(" - Test"));
+            let mut primary_calls = 0;
+            let result =
+                open_windows_with(&root, &workflow, &options, action, None, |_, _, _, _| {
+                    primary_calls += 1;
+                    Err("review window failed".to_string())
+                });
+            assert!(
+                result.is_err(),
+                "primary Review launch failure must still be reported"
+            );
+            assert_eq!(primary_calls, 1);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn remote_review_does_not_move_existing_local_branches() {
         let parent = env::temp_dir().join(format!(
             "fpasoterm-remote-isolation-{}-{}",
@@ -4310,6 +4414,43 @@ sandbox_mode = "danger-full-access"
         expired["launchingAt"] = json!(1);
         expired["launchId"] = json!("late-child");
         write_json(&artifacts.status, &expired, false).unwrap();
+        let mut sync = options.clone();
+        sync.branch = Some(workflow.branch.clone());
+        let develop_file = Path::new(&workflow.develop).join("file");
+        fs::write(&develop_file, "uncommitted change").unwrap();
+        assert!(sync_review(&root, &sync)
+            .unwrap_err()
+            .contains("uncommitted"));
+        assert_eq!(read_json_value(&artifacts.status).unwrap(), expired);
+        run_git(
+            Path::new(&workflow.develop),
+            &["checkout", "--", "file"],
+            false,
+        )
+        .unwrap();
+        let mut saved = read_state(&root).unwrap();
+        let valid_base = saved.workflows[&workflow.key].base.clone();
+        saved.workflows.get_mut(&workflow.key).unwrap().base =
+            "refs/heads/missing-base".to_string();
+        write_state(&root, &saved, false).unwrap();
+        assert!(sync_review(&root, &sync).unwrap_err().contains("base ref"));
+        assert_eq!(read_json_value(&artifacts.status).unwrap(), expired);
+        saved.workflows.get_mut(&workflow.key).unwrap().base = valid_base;
+        write_state(&root, &saved, false).unwrap();
+        // Even a checkout error must leave the original reservation usable.
+        let target = remote_review_target("feature/test").unwrap();
+        fetch_remote_review_target(&root, &target, false).unwrap();
+        let review_file = Path::new(&workflow.review).join("file");
+        fs::write(&review_file, "local review change").unwrap();
+        assert!(sync_review(&root, &sync).is_err());
+        assert_eq!(read_json_value(&artifacts.status).unwrap(), expired);
+        assert!(review_launch_matches(&expired, Some("late-child")));
+        run_git(
+            Path::new(&workflow.review),
+            &["checkout", "--", "file"],
+            false,
+        )
+        .unwrap();
         let mut preview = options.clone();
         preview.dry_run = true;
         preview.branch = Some(workflow.branch.clone());
