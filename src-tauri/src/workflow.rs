@@ -2842,6 +2842,23 @@ fn resume(root: &Path, options: &Options) -> Result<(), String> {
     }
 }
 
+fn review_status_label(status: &Value, locale: &str) -> &'static str {
+    if status.get("launching").and_then(Value::as_bool) == Some(true) {
+        return if feedback_still_running(status) {
+            text(locale, "starting", "起動待ち")
+        } else {
+            text(locale, "launch reservation expired", "起動予約が期限切れ")
+        };
+    }
+    if feedback_still_running(status) {
+        return text(locale, "running", "実行中");
+    }
+    if status.get("succeeded").and_then(Value::as_bool) == Some(true) {
+        return text(locale, "completed", "完了");
+    }
+    text(locale, "interrupted or failed", "中断または失敗")
+}
+
 fn status(root: &Path, options: &Options) -> Result<(), String> {
     let locale = effective_locale(root, options.locale.as_ref());
     let config = root.join(".codex/config.toml");
@@ -2855,6 +2872,14 @@ fn status(root: &Path, options: &Options) -> Result<(), String> {
             "missing".to_string()
         },
         locale
+    );
+    println!(
+        "{}",
+        text(
+            &locale,
+            "Values in the project Codex config (Review uses read-only):",
+            "プロジェクトの Codex 設定値（Review は read-only で実行）:"
+        )
     );
     for key in ["sandbox_mode", "approval_policy", "approvals_reviewer"] {
         let value = content
@@ -2880,7 +2905,22 @@ fn status(root: &Path, options: &Options) -> Result<(), String> {
             "  {} (base {})\n    develop: {}\n    review:  {}",
             workflow.branch, workflow.base, workflow.develop, workflow.review
         );
+        for (role, path) in [("Develop", &workflow.develop), ("Review", &workflow.review)] {
+            if !Path::new(path).exists() {
+                println!(
+                    "    {} {role}: {}",
+                    text(&locale, "Missing worktree", "worktree が見つかりません"),
+                    path
+                );
+            }
+        }
         if let Some((artifacts, metadata)) = latest_review(workflow)? {
+            println!(
+                "    {}: {} ({})",
+                text(&locale, "Review status", "Review 状態"),
+                review_status_label(&metadata, &locale),
+                artifacts.report.display()
+            );
             println!(
                 "    {}",
                 review_models_text(
@@ -2888,23 +2928,28 @@ fn status(root: &Path, options: &Options) -> Result<(), String> {
                     &locale
                 )
             );
-            if metadata
-                .get("inProgress")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
+            if metadata.get("launching").and_then(Value::as_bool) != Some(true)
+                && !feedback_still_running(&metadata)
+                && metadata.get("succeeded").and_then(Value::as_bool) != Some(true)
             {
                 println!(
-                    "    review:  {} ({})",
-                    text(&locale, "in progress", "実行中"),
-                    artifacts.report.display()
+                    "    {}",
+                    text(
+                        &locale,
+                        "Use Guided 5 to resume an interrupted Review.",
+                        "中断した Review は Guided 5 から再開できます。"
+                    )
                 );
-            } else if !metadata
-                .get("succeeded")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                println!("    review:  {} ({})\n    continue: fpasoterm workflow resume-review --project {} --branch {}", text(&locale, "interrupted", "中断"), artifacts.report.display(), shell_quote(&root.to_string_lossy()), shell_quote(&workflow.branch));
             }
+        } else {
+            println!(
+                "    {}",
+                text(
+                    &locale,
+                    "Review status: no saved review",
+                    "Review 状態: 参照できる記録なし"
+                )
+            );
         }
     }
     Ok(())
@@ -3512,26 +3557,142 @@ fn browse_project_directory(start: &Path, locale: &str) -> Result<PathBuf, Strin
     }
 }
 
-fn prompt_project_directory(current: &Path, locale: &str) -> Result<PathBuf, String> {
-    let mut candidates = vec![current.to_path_buf()];
-    if let Ok(cwd) = env::current_dir() {
-        let startup = project_root(Some(&cwd)).unwrap_or(cwd);
-        if !candidates.iter().any(|p| {
-            p.canonicalize()
-                .ok()
-                .zip(startup.canonicalize().ok())
-                .is_some_and(|(a, b)| a == b)
-        }) {
-            candidates.push(startup);
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProjectCandidateKind {
+    Selected,
+    Startup,
+    Original,
+    Sibling,
+}
+
+#[derive(Clone, Debug)]
+struct ProjectCandidate {
+    path: PathBuf,
+    kind: ProjectCandidateKind,
+}
+
+fn push_project_candidate(
+    candidates: &mut Vec<ProjectCandidate>,
+    path: PathBuf,
+    kind: ProjectCandidateKind,
+) {
+    let normalized = path.canonicalize().unwrap_or_else(|_| path.clone());
+    if !candidates.iter().any(|candidate| {
+        candidate
+            .path
+            .canonicalize()
+            .unwrap_or_else(|_| candidate.path.clone())
+            == normalized
+    }) {
+        candidates.push(ProjectCandidate { path, kind });
+    }
+}
+
+// Prefer actual checkout roots, including the source of a managed worktree.
+// A nested development checkout must not hide that source from the chooser.
+fn project_candidates(current: &Path, startup: &Path) -> Vec<ProjectCandidate> {
+    let mut candidates = Vec::new();
+    push_project_candidate(
+        &mut candidates,
+        current.to_path_buf(),
+        ProjectCandidateKind::Selected,
+    );
+    let startup_root = project_root(Some(startup)).unwrap_or_else(|_| startup.to_path_buf());
+    push_project_candidate(
+        &mut candidates,
+        startup_root.clone(),
+        ProjectCandidateKind::Startup,
+    );
+    let mut sources = vec![current.to_path_buf(), startup_root.clone()];
+    for checkout in [current, startup_root.as_path()] {
+        for ancestor in checkout.ancestors() {
+            if ancestor.join(".git").is_file() {
+                if let Some(original) = guided_source_project(ancestor) {
+                    push_project_candidate(
+                        &mut candidates,
+                        original.clone(),
+                        ProjectCandidateKind::Original,
+                    );
+                    sources.push(original);
+                }
+            }
         }
     }
+    for source in sources {
+        let Some(parent) = source.parent() else {
+            continue;
+        };
+        let Ok(directories) = project_subdirectories(parent, false) else {
+            continue;
+        };
+        for path in directories {
+            if candidates.len() >= 25 {
+                break;
+            }
+            if path.join(".git").exists() {
+                push_project_candidate(&mut candidates, path, ProjectCandidateKind::Sibling);
+            }
+        }
+    }
+    candidates
+}
+
+fn project_browser_start(
+    current: &Path,
+    startup: &Path,
+    candidates: &[ProjectCandidate],
+) -> PathBuf {
+    let direct_source = if current.join(".git").is_file() {
+        guided_source_project(current)
+    } else {
+        None
+    };
+    let same_checkout = current
+        .canonicalize()
+        .ok()
+        .zip(startup.canonicalize().ok())
+        .is_some_and(|(a, b)| a == b);
+    let nested_source = if same_checkout {
+        candidates
+            .iter()
+            .find(|candidate| candidate.kind == ProjectCandidateKind::Original)
+            .map(|candidate| candidate.path.clone())
+    } else {
+        None
+    };
+    let checkout = direct_source
+        .or(nested_source)
+        .unwrap_or_else(|| current.to_path_buf());
+    if checkout.join(".git").exists() {
+        checkout.parent().unwrap_or(&checkout).to_path_buf()
+    } else {
+        checkout
+    }
+}
+
+fn prompt_project_directory(current: &Path, locale: &str) -> Result<PathBuf, String> {
+    let startup = env::current_dir().unwrap_or_else(|_| current.to_path_buf());
+    let candidates = project_candidates(current, &startup);
+    let startup_root = project_root(Some(&startup)).unwrap_or(startup);
     loop {
         println!(
             "{}",
-            text(locale, "Project candidates:", "プロジェクト候補:")
+            text(locale, "Git project candidates:", "Git プロジェクト候補:")
         );
-        for (i, path) in candidates.iter().enumerate() {
-            println!("  {}) {}", i + 1, path.display());
+        for (i, candidate) in candidates.iter().enumerate() {
+            let role = match candidate.kind {
+                ProjectCandidateKind::Selected => text(locale, "current selection", "現在の対象"),
+                ProjectCandidateKind::Startup => text(locale, "startup checkout", "起動元"),
+                ProjectCandidateKind::Original => text(
+                    locale,
+                    "managed worktree source",
+                    "worktree の元プロジェクト",
+                ),
+                ProjectCandidateKind::Sibling => {
+                    text(locale, "nearby Git checkout", "近くの Git リポジトリ")
+                }
+            };
+            println!("  {}) {} ({role})", i + 1, candidate.path.display());
         }
         println!(
             "{}",
@@ -3543,12 +3704,15 @@ fn prompt_project_directory(current: &Path, locale: &str) -> Result<PathBuf, Str
             "プロジェクト（Enter: 1、番号・b・パスを入力、q: メニュー）: ",
         ))?;
         let chosen = if input.is_empty() {
-            candidates[0].clone()
+            candidates[0].path.clone()
         } else if input.eq_ignore_ascii_case("b") {
-            browse_project_directory(current, locale)?
+            // Start alongside the selected checkout, where other projects
+            // are usually located, not inside its source directories.
+            let start = project_browser_start(current, &startup_root, &candidates);
+            browse_project_directory(&start, locale)?
         } else if let Ok(number) = input.parse::<usize>() {
             match number.checked_sub(1).and_then(|i| candidates.get(i)) {
-                Some(path) => path.clone(),
+                Some(candidate) => candidate.path.clone(),
                 None => {
                     println!(
                         "{}",
@@ -4237,6 +4401,92 @@ sandbox_mode = "danger-full-access"
         oversized.set_len(4 * 1024 * 1024 + 1).unwrap();
         assert!(cached_review_models(&home).is_empty());
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn project_candidates_include_managed_source_and_sibling_repositories() {
+        let parent = env::temp_dir().join(format!(
+            "fpasoterm-project-candidates-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let root = parent.join("project");
+        let sibling = parent.join("neighbor");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        fs::create_dir_all(parent.join("not-a-repository")).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        run_git(&root, &["config", "commit.gpgsign", "false"], false).unwrap();
+        fs::write(root.join("file"), "base").unwrap();
+        run_git(&root, &["add", "file"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "base"], false).unwrap();
+        run_git(&sibling, &["init", "-q", "-b", "main"], false).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("feature/test".to_string());
+        options.launch = false;
+        start(&root, &options).unwrap();
+        let workflow = workflow_from_state(&root, "feature/test").unwrap();
+        let nested = Path::new(&workflow.develop).join("v183");
+        fs::create_dir_all(&nested).unwrap();
+        run_git(&nested, &["init", "-q", "-b", "v183"], false).unwrap();
+        let candidates = project_candidates(&nested, &nested);
+        assert_eq!(candidates[0].path, nested);
+        assert!(candidates
+            .iter()
+            .any(|c| c.path == root && c.kind == ProjectCandidateKind::Original));
+        assert!(candidates
+            .iter()
+            .any(|c| c.path == sibling && c.kind == ProjectCandidateKind::Sibling));
+        assert_eq!(project_browser_start(&nested, &nested, &candidates), parent);
+        assert_eq!(
+            project_browser_start(&sibling, &nested, &candidates),
+            parent
+        );
+        let unrelated = parent.join("other-root/checkout");
+        fs::create_dir_all(&unrelated).unwrap();
+        run_git(&unrelated, &["init", "-q", "-b", "main"], false).unwrap();
+        assert_eq!(
+            project_browser_start(&unrelated, &nested, &candidates),
+            parent.join("other-root")
+        );
+        assert!(!candidates
+            .iter()
+            .any(|c| c.path == parent.join("not-a-repository")));
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn review_status_reports_completed_running_and_interrupted_states() {
+        assert_eq!(
+            review_status_label(&json!({"succeeded":true}), "ja"),
+            "完了"
+        );
+        assert_eq!(
+            review_status_label(&json!({"inProgress":true, "pid":std::process::id()}), "ja"),
+            "実行中"
+        );
+        assert_eq!(
+            review_status_label(&json!({"succeeded":false, "inProgress":false}), "ja"),
+            "中断または失敗"
+        );
+        assert_eq!(
+            review_status_label(
+                &json!({"launching":true, "launchingAt":unix_seconds()}),
+                "ja"
+            ),
+            "起動待ち"
+        );
+        assert_eq!(
+            review_status_label(&json!({"launching":true, "launchingAt":1}), "ja"),
+            "起動予約が期限切れ"
+        );
     }
 
     #[test]
