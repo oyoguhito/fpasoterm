@@ -1717,6 +1717,27 @@ function showScreenMediaPreview({ kind, mimeType, dataBase64 }) {
   requestAnimationFrame(() => screenMediaPreviewElement.focus({ preventScroll: true }));
 }
 
+screenScreenshotPreviewElement?.addEventListener('load', () => {
+  if (!screenScreenshotPreviewElement.hidden && diagnosticsPanelMode === 'screen-video') {
+    setScreenVideoFeedback('Video preview ready');
+  }
+});
+
+screenScreenshotPreviewElement?.addEventListener('error', () => {
+  if (screenScreenshotPreviewElement.hidden || !screenScreenshotPreviewElement.getAttribute('src')) return;
+  if (diagnosticsPanelMode === 'screen-video') {
+    const path = screenVideoSelectElement?.value || '(none)';
+    renderScreenVideoViewer();
+    diagnosticsElement.value = `Cannot decode this recording in fpasoterm.\n\nChoose Open in Default Player to play this file outside fpasoterm.\n\npath: ${path}`;
+    setScreenVideoFeedback('Preview unavailable');
+  } else if (diagnosticsPanelMode === 'screen-screenshot') {
+    const path = screenScreenshotSelectElement?.value || '(none)';
+    renderScreenScreenshotViewer();
+    diagnosticsElement.value = `Cannot decode this screenshot in fpasoterm.\n\npath: ${path}`;
+    setScreenScreenshotFeedback('Preview unavailable');
+  }
+});
+
 screenVideoPreviewElement?.addEventListener('loadedmetadata', () => {
   updateScreenMediaPreviewZoom();
   if (!screenVideoPreviewElement.hidden) setScreenVideoFeedback('Video preview ready');
@@ -7454,7 +7475,7 @@ async function openSelectedScreenVideoRecording() {
   if (diagnosticsTitleElement) {
     diagnosticsTitleElement.textContent = 'Video Preview';
   }
-  setScreenVideoFeedback(kind === 'video' ? 'Loading video preview' : 'Video preview ready');
+  setScreenVideoFeedback('Loading video preview');
   diagnosticsPathElement.textContent = preview.path;
   showDiagnostic(`screen video recording previewed path=${preview.path} bytes=${preview.bytesWritten}`);
   return preview;
