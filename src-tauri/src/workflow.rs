@@ -33,6 +33,7 @@ struct Options {
     base: String,
     test: Option<String>,
     codex: Option<String>,
+    review_model: Option<String>,
     locale: Option<String>,
     launch: bool,
     tile: bool,
@@ -165,7 +166,7 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn usage() -> &'static str {
-    "Usage: fpasoterm workflow [guided] | <command> [options]\n\nCommands:\n  guided          Open the interactive workflow menu.\n  init            Add safe missing Codex defaults to .codex/config.toml.\n  status          Show saved workflow state.\n  start           Create Develop and Review worktrees and open Develop.\n  sync-review     Review the latest clean Develop commit.\n  resume-review   Continue an interrupted Review.\n  resume-feedback Deliver or retry saved Review feedback.\n  resume          Resume the Develop Codex session.\n  restore         Restore the workflow-managed Codex configuration (--yes).\n\nOptions:\n  --project <path>  Source Git checkout (default: current directory).\n  --branch <name>   Workflow branch (required except init/status).\n  --base <ref>      Comparison base (default: main).\n  --test <command>  Optional command in a separate Test window.\n  --codex <command> Codex command (default: CODEX_BIN or codex).\n  --locale <auto|en|ja>\n  --handoff         Send saved Review feedback to Develop after success.\n  --no-launch       Create or synchronize worktrees without opening windows.\n  --no-tile         Do not tile Review/Test windows.\n  --dry-run         Print changes and commands without writing.\n  --yes             Confirm restore.\n\nThe workflow is built into fpasoterm; it does not require Node.js. Git and\nCodex CLI remain external prerequisites.\n"
+    "Usage: fpasoterm workflow [guided] | <command> [options]\n\nCommands:\n  guided          Open the interactive workflow menu.\n  init            Add safe missing Codex defaults to .codex/config.toml.\n  status          Show saved workflow state.\n  start           Create Develop and Review worktrees and open Develop.\n  sync-review     Review the latest clean Develop commit.\n  resume-review   Continue an interrupted Review.\n  resume-feedback Deliver or retry saved Review feedback.\n  resume          Resume the Develop Codex session.\n  restore         Restore the workflow-managed Codex configuration (--yes).\n\nOptions:\n  --project <path>  Source Git checkout (default: current directory).\n  --branch <name>   Workflow branch (required except init/status).\n  --base <ref>      Comparison base (default: main).\n  --test <command>  Optional command in a separate Test window.\n  --codex <command> Codex command (default: CODEX_BIN or codex).\n  --review-model <model> Use a specific Codex model for Review.\n  --locale <auto|en|ja>\n  --handoff         Send saved Review feedback to Develop after success.\n  --no-launch       Create or synchronize worktrees without opening windows.\n  --no-tile         Do not tile Review/Test windows.\n  --dry-run         Print changes and commands without writing.\n  --yes             Confirm restore.\n\nThe workflow is built into fpasoterm; it does not require Node.js. Git and\nCodex CLI remain external prerequisites.\n"
 }
 
 fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
@@ -183,7 +184,8 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
             "--handoff" => options.handoff = true,
             "--resume-review" => options.resume_review = true,
             "--project" | "--branch" | "--base" | "--test" | "--codex" | "--locale"
-            | "--review-report" | "--review-status" | "--feedback-file" | "--review-launch-id" => {
+            | "--review-report" | "--review-status" | "--feedback-file" | "--review-launch-id"
+            | "--review-model" => {
                 let value = args
                     .get(index + 1)
                     .filter(|value| !value.starts_with('-'))
@@ -194,6 +196,7 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
                     "--base" => options.base = value.clone(),
                     "--test" => options.test = Some(value.clone()),
                     "--codex" => options.codex = Some(value.clone()),
+                    "--review-model" => options.review_model = Some(value.clone()),
                     "--locale" => options.locale = Some(normalize_locale(value)?),
                     "--review-report" => options.review_report = Some(PathBuf::from(value)),
                     "--review-status" => options.review_status = Some(PathBuf::from(value)),
@@ -1120,7 +1123,7 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
         let artifacts = review_artifacts(&workflow);
         let launch_id = now_id();
         let commit = command_text("git", &["rev-parse", "HEAD"], &review)?;
-        let status = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "attempt": 1, "handoff": options.handoff, "inProgress": false, "succeeded": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds()});
+        let status = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "reviewModel": options.review_model, "attempt": 1, "handoff": options.handoff, "inProgress": false, "succeeded": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds()});
         write_json(&artifacts.status, &status, false)?;
         let mut launched = options.clone();
         launched.review_launch_id = Some(launch_id);
@@ -1623,6 +1626,9 @@ fn open_windows(
                 "--locale".to_string(),
                 locale.clone(),
             ];
+            if let Some(model) = &options.review_model {
+                review_args.extend(["--review-model".to_string(), model.clone()]);
+            }
             if options.handoff {
                 review_args.push("--handoff".to_string());
             }
@@ -1840,6 +1846,28 @@ fn codex_arguments(
         }
     }
     arguments
+}
+
+fn review_codex_arguments(
+    cwd: &Path,
+    base: &str,
+    locale: &str,
+    resume: bool,
+    summary: &Path,
+    model: Option<&str>,
+) -> Vec<String> {
+    let mut args = codex_arguments(
+        cwd,
+        if resume { "review-resume" } else { "review" },
+        Some(base),
+        locale,
+        None,
+        Some(summary),
+    );
+    if let Some(model) = model {
+        args.splice(0..0, ["--model".to_string(), model.to_string()]);
+    }
+    args
 }
 
 #[cfg(not(windows))]
@@ -2066,7 +2094,11 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     let attempt = prior.get("attempt").and_then(Value::as_u64).unwrap_or(1);
-    let started = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": true, "succeeded": false, "pid": std::process::id(), "startedAt": now_id()});
+    let review_model = prior
+        .get("reviewModel")
+        .and_then(Value::as_str)
+        .or(options.review_model.as_deref());
+    let started = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": true, "succeeded": false, "pid": std::process::id(), "startedAt": now_id()});
     write_json(&artifacts.status, &started, false)?;
     drop(reservation_lock);
     println!(
@@ -2091,24 +2123,24 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
         .clone()
         .or_else(|| env::var("CODEX_BIN").ok())
         .unwrap_or_else(|| "codex".to_string());
-    let arguments = codex_arguments(
+    let arguments = review_codex_arguments(
         &review,
-        if resume { "review-resume" } else { "review" },
-        Some(&workflow.base),
+        &workflow.base,
         &locale,
-        None,
-        Some(&review_summary_path(&artifacts)),
+        resume,
+        &review_summary_path(&artifacts),
+        review_model,
     );
     let exit_code = match run_codex_to_log(&codex, &arguments, &review, &artifacts.report, resume) {
         Ok(code) => code,
         Err(error) => {
-            let failed = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff, "inProgress": false, "succeeded": false, "error": error});
+            let failed = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff, "inProgress": false, "succeeded": false, "error": error});
             write_json(&artifacts.status, &failed, false)?;
             return Err(error);
         }
     };
     let summary = review_summary_path(&artifacts);
-    let status = json!({ "version": 2, "report": artifacts.report, "summary": summary, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
+    let status = json!({ "version": 2, "report": artifacts.report, "summary": summary, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
     write_json(&artifacts.status, &status, false)?;
     if exit_code != 0 {
         let hint = codex_failure_hint(&artifacts.report);
@@ -2253,7 +2285,7 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
         }
     }
     let launch_id = now_id();
-    let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "attempt": metadata.get("attempt").and_then(Value::as_u64).unwrap_or(1) + 1, "handoff": options.handoff || metadata.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds(), "resumedAt": now_id() });
+    let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "reviewModel": metadata.get("reviewModel"), "attempt": metadata.get("attempt").and_then(Value::as_u64).unwrap_or(1) + 1, "handoff": options.handoff || metadata.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds(), "resumedAt": now_id() });
     write_json(&artifacts.status, &status, false)?;
     drop(reservation_lock);
     let mut resumed = options.clone();
@@ -2984,6 +3016,24 @@ fn choose_guided_locale(root: &Path, options: &Options, locale: &str) -> Result<
     Ok(locale)
 }
 
+fn prompt_review_model(locale: &str, current: Option<&str>) -> Result<Option<String>, String> {
+    let default = current.unwrap_or("Codex default");
+    let answer = prompt(text(
+        locale,
+        &format!(
+            "Review model [{default}] (Enter uses the default; check your plan and usage limits): "
+        ),
+        &format!(
+            "Review のモデル [{default}]（Enter で既定値。プランと利用上限を確認してください）: "
+        ),
+    ))?;
+    if answer.is_empty() {
+        Ok(current.map(str::to_string))
+    } else {
+        Ok(Some(answer))
+    }
+}
+
 fn guided(options: Options) -> Result<(), String> {
     let mut project = options
         .project
@@ -3187,6 +3237,8 @@ fn guided_session(
                 let branch = prompt_saved_workflow_branch(&root, "review", &locale)?;
                 let mut action = options.clone();
                 action.branch = Some(branch);
+                action.review_model =
+                    prompt_review_model(&locale, options.review_model.as_deref())?;
                 let test = prompt(text(
                     &locale,
                     "Optional test command (press Enter to skip): ",
@@ -3246,6 +3298,7 @@ fn guided_session(
                     );
                     continue;
                 }
+                let review_model = prompt_review_model(&locale, options.review_model.as_deref())?;
                 if prompt(text(
                     &locale,
                     &format!(
@@ -3260,6 +3313,7 @@ fn guided_session(
                 {
                     let mut action = options.clone();
                     action.base = base;
+                    action.review_model = review_model;
                     review_remote_target(&root, &target, &action)?;
                 }
             }
@@ -3517,6 +3571,40 @@ sandbox_mode = "danger-full-access"
             &json!({"launching": true, "launchId": "first", "succeeded": true}),
             Some("first")
         ));
+    }
+
+    #[test]
+    fn review_model_is_optional_and_applies_to_new_and_resumed_reviews() {
+        let args = vec![
+            "guided".to_string(),
+            "--review-model".to_string(),
+            "example-model".to_string(),
+        ];
+        let (_, options) = parse_args(&args).unwrap();
+        assert_eq!(options.review_model.as_deref(), Some("example-model"));
+        for resume in [false, true] {
+            let args = review_codex_arguments(
+                Path::new("/review"),
+                "main",
+                "ja",
+                resume,
+                Path::new("/review/result.md"),
+                options.review_model.as_deref(),
+            );
+            assert_eq!(&args[..2], ["--model", "example-model"]);
+            assert!(args
+                .windows(2)
+                .any(|pair| pair == ["--sandbox", "read-only"]));
+        }
+        let default = review_codex_arguments(
+            Path::new("/review"),
+            "main",
+            "en",
+            false,
+            Path::new("/review/result.md"),
+            None,
+        );
+        assert!(!default.iter().any(|arg| arg == "--model"));
     }
 
     #[test]
