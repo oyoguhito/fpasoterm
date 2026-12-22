@@ -71,6 +71,10 @@ Guided **7** is read-only: it shows values written in the selected project's Cod
 
 The suggested model is the first entry in Codex's local catalog order, not an independent review-quality ranking. Enter its number to select it; Enter alone continues to use the existing default. No model is suggested when the catalog is unavailable.
 
+When finished, Guided **11** closes a selected workflow. Close all Develop and Review windows first, then inspect and confirm the paths. It uses `git worktree remove`, keeps branches, and moves workflow Review and feedback records under the source project's `.codex/fpasoterm-agent-workflow/closed/`, printing their location. Archived records are no longer selectable through Guided 10. Uncommitted or untracked files, ignored files other than generated settings and workflow records, and active or reserved Reviews block removal. Not every process using a worktree can be detected, so close its windows first. Worktrees can be recreated from their branches. Guided **0** still only exits the menu.
+
+Removal is also blocked if a worktree commit is unreachable from every Git ref, or its directory is missing while Git still registers it. The command does not automatically prune registrations or repair a broken `.git` file.
+
 Review and resumed Review explicitly use `--sandbox read-only --ask-for-approval never`, regardless of Develop's write permissions. Guided remote reviews use dedicated refs and detached worktrees without moving local branches of the same name. Previously saved workflows remain selectable.
 
 ## Window and automation boundary

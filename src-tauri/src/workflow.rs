@@ -845,6 +845,128 @@ fn verify_worktree(path: &Path, source: &Path, label: &str) -> Result<(), String
     Ok(())
 }
 
+// Only managed worktrees with no user changes can be closed. Git's ordinary
+// worktree remove deletes ignored files, so examine those separately as well.
+fn check_worktree_for_close(root: &Path, path: &Path) -> Result<(), String> {
+    verify_worktree(path, root, "Workflow worktree")?;
+    let reachable = command_text(
+        "git",
+        &[
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            "--contains",
+            "HEAD",
+        ],
+        path,
+    )?;
+    if reachable.is_empty() {
+        return Err(format!(
+            "The worktree commit is not reachable from a Git ref; preserve it before closing: {}",
+            path.display()
+        ));
+    }
+    let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+    for used in [env::current_dir().ok(), env::current_exe().ok()]
+        .into_iter()
+        .flatten()
+    {
+        if used
+            .canonicalize()
+            .ok()
+            .is_some_and(|used| used.starts_with(&canonical))
+        {
+            return Err(format!(
+                "Close the terminal or executable using this worktree first: {}",
+                path.display()
+            ));
+        }
+    }
+    let status = Command::new("git")
+        .args([
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ])
+        .current_dir(path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !status.status.success() {
+        return Err(format!(
+            "Cannot inspect {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&status.stderr)
+        ));
+    }
+    for item in status
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|item| !item.is_empty())
+    {
+        // Older workflows may not yet exclude their own records. They are
+        // moved to the archive, including any unknown files beneath them.
+        if item.starts_with(b"?? .codex/fpasoterm-agent-workflow/") {
+            continue;
+        }
+        return Err(format!(
+            "Uncommitted or untracked files must be preserved before closing {}: {}",
+            path.display(),
+            String::from_utf8_lossy(item)
+        ));
+    }
+    let output = Command::new("git")
+        .args([
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+        ])
+        .current_dir(path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "Could not inspect ignored files in {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    for raw in output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        let name = std::str::from_utf8(raw)
+            .map_err(|_| "Cannot safely inspect a non-UTF-8 ignored path".to_string())?;
+        if name.starts_with(".codex/fpasoterm-agent-workflow/") {
+            continue; // preserved separately before removal
+        }
+        let candidate = path.join(name);
+        let is_plain = fs::symlink_metadata(&candidate)
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false);
+        let generated_agents = name == "AGENTS.md"
+            && is_plain
+            && fs::read(&candidate).ok().as_deref() == Some(GENERATED_AGENTS.as_bytes());
+        let generated_config = name == ".codex/config.toml"
+            && is_plain
+            && fs::read(&candidate)
+                .ok()
+                .zip(fs::read(root.join(name)).ok())
+                .is_some_and(|(a, b)| a == b);
+        if !generated_agents && !generated_config {
+            return Err(format!(
+                "Ignored file must be preserved before closing the worktree: {}",
+                candidate.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn ensure_generated_worktree_config(
     source: &Path,
     target: &Path,
@@ -2532,6 +2654,200 @@ fn guard_review_refresh(workflow: &Workflow, invalidate: bool) -> Result<(), Str
     guard_other_reviews(workflow, Path::new(""), invalidate)
 }
 
+fn check_close_tasks(workflow: &Workflow) -> Result<(), String> {
+    for directory in [
+        PathBuf::from(&workflow.review)
+            .join(".codex")
+            .join(REVIEW_DIRECTORY),
+        PathBuf::from(&workflow.develop)
+            .join(".codex")
+            .join(FEEDBACK_DIRECTORY),
+    ] {
+        if !directory.exists() {
+            continue;
+        }
+        for entry in fs::read_dir(&directory).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            if !path_within(&directory, &path) {
+                return Err(format!("Unsafe status path: {}", path.display()));
+            }
+            let status = read_json_value(&path)?;
+            // An expired launch can still be claimed by a delayed child.
+            if status.get("launching").and_then(Value::as_bool) == Some(true)
+                || feedback_still_running(&status)
+            {
+                return Err(format!(
+                    "A Review or feedback task is running or reserved: {}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn close_worktree_exists(root: &Path, path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_dir() => Ok(true),
+        Ok(_) => Err(format!(
+            "Worktree path is not a directory: {}",
+            path.display()
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let output = Command::new("git")
+                .args(["worktree", "list", "--porcelain", "-z"])
+                .current_dir(root)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !output.status.success() {
+                return Err("Could not inspect registered Git worktrees".to_string());
+            }
+            for field in output.stdout.split(|byte| *byte == 0) {
+                if let Some(name) = field.strip_prefix(b"worktree ") {
+                    let name = std::str::from_utf8(name).map_err(|_| {
+                        "Cannot safely inspect a non-UTF-8 worktree path".to_string()
+                    })?;
+                    if Path::new(name) == path {
+                        return Err(format!("Worktree is missing but still registered with Git: {}. Repair it before closing.", path.display()));
+                    }
+                }
+            }
+            Ok(false)
+        }
+        Err(error) => Err(format!("Cannot inspect {}: {error}", path.display())),
+    }
+}
+
+fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String> {
+    let workflow = workflow_from_state(root, branch)?;
+    let expected = workflow_paths(root, branch);
+    if workflow.worktree_root != expected.worktree_root
+        || workflow.develop != expected.develop
+        || workflow.review != expected.review
+    {
+        return Err(
+            "Saved worktree paths do not match this workflow; refusing removal.".to_string(),
+        );
+    }
+    for path in [
+        root.join(".codex"),
+        root.join(".codex/fpasoterm-agent-workflow"),
+        root.join(".codex/fpasoterm-agent-workflow/locks"),
+    ] {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if !metadata.file_type().is_dir() => {
+                return Err(format!("Unsafe workflow directory: {}", path.display()));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", path.display())),
+        }
+    }
+    let _lock = if dry_run {
+        None
+    } else {
+        Some(lock_workflow_review(root, branch)?)
+    };
+    check_close_tasks(&workflow)?;
+    let roles = [
+        ("develop", PathBuf::from(&workflow.develop)),
+        ("review", PathBuf::from(&workflow.review)),
+    ];
+    for (_, path) in &roles {
+        if close_worktree_exists(root, path)? {
+            check_worktree_for_close(root, path)?;
+        }
+    }
+    if dry_run {
+        for (role, path) in &roles {
+            if close_worktree_exists(root, path)? {
+                println!(
+                    "would preserve workflow records and remove {role}: {}",
+                    path.display()
+                );
+            }
+        }
+        return Ok(());
+    }
+    exclude_remote_review_artifacts(root, false)?;
+    let mut archive = root.to_path_buf();
+    for component in [".codex", "fpasoterm-agent-workflow", "closed"] {
+        archive.push(component);
+        if !archive.exists() {
+            fs::create_dir(&archive)
+                .map_err(|e| format!("Cannot create {}: {e}", archive.display()))?;
+        }
+        if !fs::symlink_metadata(&archive)
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_dir()
+        {
+            return Err(format!("Unsafe archive directory: {}", archive.display()));
+        }
+    }
+    archive.push(format!("{}-{}", workflow.key, now_id()));
+    fs::create_dir(&archive).map_err(|e| format!("Cannot create {}: {e}", archive.display()))?;
+    for (role, path) in &roles {
+        if !close_worktree_exists(root, path)? {
+            continue;
+        }
+        check_close_tasks(&workflow)?;
+        check_worktree_for_close(root, path)?;
+        let codex = path.join(".codex");
+        if codex.exists()
+            && !fs::symlink_metadata(&codex)
+                .map_err(|e| e.to_string())?
+                .file_type()
+                .is_dir()
+        {
+            return Err(format!("Unsafe Codex directory: {}", codex.display()));
+        }
+        let records = codex.join("fpasoterm-agent-workflow");
+        let saved = archive.join(role);
+        let moved = records.exists();
+        if moved {
+            if !fs::symlink_metadata(&records)
+                .map_err(|e| e.to_string())?
+                .file_type()
+                .is_dir()
+            {
+                return Err(format!("Unsafe records directory: {}", records.display()));
+            }
+            fs::rename(&records, &saved)
+                .map_err(|e| format!("Cannot preserve {}: {e}", records.display()))?;
+        }
+        let result = run_git(
+            root,
+            &["worktree", "remove", &normalized_path_string(path)],
+            false,
+        );
+        if let Err(error) = result {
+            if moved {
+                if let Err(restore) = fs::rename(&saved, &records) {
+                    return Err(format!(
+                        "{error}\nRecords remain at {} (restore failed: {restore})",
+                        saved.display()
+                    ));
+                }
+            }
+            return Err(error);
+        }
+        if moved {
+            println!("Preserved {role} records: {}", saved.display());
+        }
+    }
+    let mut state = read_state(root)?;
+    state.workflows.remove(&workflow.key);
+    write_state(root, &state, false)?;
+    let _ = fs::remove_dir(&workflow.worktree_root); // only if empty
+    let _ = fs::remove_dir(&archive); // only if no records were saved
+    println!("Workflow closed. Git branches were retained.");
+    Ok(())
+}
+
 fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
     let workflow = workflow_from_state(root, &require_branch(options)?)?;
     verify_worktree(Path::new(&workflow.review), root, "Review worktree")?;
@@ -3324,8 +3640,8 @@ fn prompt_saved_workflow_branch(root: &Path, action: &str, locale: &str) -> Resu
 fn guided_menu(locale: &str) -> &str {
     text(
         locale,
-        "1) Set up a project\n2) Start Develop (enter a task in Codex)\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n9) Download a GitHub branch or PR and review it\n10) Copy completed Review result\n0) Exit",
-        "1) プロジェクトを設定\n2) Develop を開始（Codex に作業内容を入力）\n3) commit 済みの変更を review\n4) 前回の Codex を再開\n5) 中断した Review を再開\n6) 保存済み Review feedback を実行・再試行\n7) 状態を表示\n8) 表示言語\n9) GitHub の branch / PR を取得して review\n10) 完了した Review 結果をコピー\n0) 終了",
+        "1) Set up a project\n2) Start Develop (enter a task in Codex)\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n9) Download a GitHub branch or PR and review it\n10) Copy completed Review result\n11) Close a workflow and remove its worktrees\n0) Exit",
+        "1) プロジェクトを設定\n2) Develop を開始（Codex に作業内容を入力）\n3) commit 済みの変更を review\n4) 前回の Codex を再開\n5) 中断した Review を再開\n6) 保存済み Review feedback を実行・再試行\n7) 状態を表示\n8) 表示言語\n9) GitHub の branch / PR を取得して review\n10) 完了した Review 結果をコピー\n11) workflow を終了して worktree を削除\n0) 終了",
     )
 }
 
@@ -3929,14 +4245,14 @@ fn guided_session(
         }
         if !matches!(
             choice.as_str(),
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10"
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11"
         ) {
             println!(
                 "{}",
                 text(
                     &locale,
-                    "Please enter 0 through 10.",
-                    "0 から 10 を入力してください。",
+                    "Please enter 0 through 11.",
+                    "0 から 11 を入力してください。",
                 )
             );
             continue;
@@ -3959,6 +4275,22 @@ fn guided_session(
             guided_git_branch(&root)
         );
         match choice.as_str() {
+            "11" => {
+                let branch = prompt_saved_workflow_branch(&root, "close", &locale)?;
+                let workflow = workflow_from_state(&root, &branch)?;
+                println!("{}\n  Develop: {}\n  Review: {}", text(&locale,
+                    "Close all Develop and Review windows before continuing. Workflow records are preserved; branches are kept. Other untracked or ignored files block removal.",
+                    "続行前に Develop と Review のウィンドウをすべて閉じてください。workflow の記録は保存し、branch は残します。その他の未追跡・無視対象ファイルがある場合は削除しません。"), workflow.develop, workflow.review);
+                if prompt(text(
+                    &locale,
+                    "Close this workflow and remove these worktrees? [y/N]: ",
+                    "この workflow を終了し、表示した worktree を削除しますか? [y/N]: ",
+                ))?
+                .eq_ignore_ascii_case("y")
+                {
+                    close_workflow(&root, &branch, options.dry_run)?;
+                }
+            }
             "10" => {
                 let branch = prompt_saved_workflow_branch(&root, "copy review", &locale)?;
                 match copy_review_result(&root, &branch, &locale) {
@@ -4281,6 +4613,118 @@ mod tests {
             "tracked instructions must not be hidden"
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn close_preserves_records_and_refuses_user_files_or_active_reviews() {
+        let parent = env::temp_dir().join(format!(
+            "fpasoterm-close-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let root = parent.join("project");
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        run_git(&root, &["config", "commit.gpgsign", "false"], false).unwrap();
+        fs::write(root.join("tracked"), "original").unwrap();
+        run_git(&root, &["add", "tracked"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "initial"], false).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("feature/close".to_string());
+        options.launch = false;
+        start(&root, &options).unwrap();
+        let workflow = workflow_from_state(&root, "feature/close").unwrap();
+        let develop = PathBuf::from(&workflow.develop);
+        let review = PathBuf::from(&workflow.review);
+        let records = review.join(".codex").join(REVIEW_DIRECTORY);
+        fs::create_dir_all(&records).unwrap();
+        fs::write(records.join("review-test.log"), "review contents").unwrap();
+        fs::write(
+            records.join("review-test.json"),
+            r#"{"launching":true,"launchingAt":1}"#,
+        )
+        .unwrap();
+        assert!(close_workflow(&root, "feature/close", false)
+            .unwrap_err()
+            .contains("reserved"));
+        fs::write(records.join("review-test.json"), r#"{"succeeded":true}"#).unwrap();
+        let review_commit = command_text("git", &["rev-parse", "HEAD"], &review).unwrap();
+        run_git(
+            &review,
+            &[
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "unreferenced review commit",
+            ],
+            false,
+        )
+        .unwrap();
+        assert!(close_workflow(&root, "feature/close", false)
+            .unwrap_err()
+            .contains("not reachable"));
+        run_git(&review, &["checkout", "--detach", &review_commit], false).unwrap();
+        fs::write(develop.join("tracked"), "modified").unwrap();
+        assert!(close_workflow(&root, "feature/close", false)
+            .unwrap_err()
+            .contains("Uncommitted"));
+        fs::write(develop.join("tracked"), "original").unwrap();
+        fs::write(develop.join("user-untracked.txt"), "important").unwrap();
+        assert!(close_workflow(&root, "feature/close", false)
+            .unwrap_err()
+            .contains("untracked"));
+        fs::remove_file(develop.join("user-untracked.txt")).unwrap();
+        fs::write(develop.join(".codex/user-notes"), "important").unwrap();
+        assert!(close_workflow(&root, "feature/close", false)
+            .unwrap_err()
+            .contains("Ignored file"));
+        assert!(develop.exists() && review.exists());
+        fs::remove_file(develop.join(".codex/user-notes")).unwrap();
+        let temporarily_moved = review.with_extension("temporarily-moved");
+        fs::rename(&review, &temporarily_moved).unwrap();
+        assert!(close_workflow(&root, "feature/close", false)
+            .unwrap_err()
+            .contains("still registered"));
+        assert!(develop.exists() && temporarily_moved.exists());
+        fs::rename(&temporarily_moved, &review).unwrap();
+        close_workflow(&root, "feature/close", true).unwrap();
+        assert!(develop.exists() && review.exists());
+        close_workflow(&root, "feature/close", false).unwrap();
+        assert!(!develop.exists() && !review.exists());
+        assert!(workflow_from_state(&root, "feature/close").is_err());
+        assert!(git_success(
+            &root,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                "refs/heads/feature/close"
+            ]
+        ));
+        let closed = root.join(".codex/fpasoterm-agent-workflow/closed");
+        let archive = fs::read_dir(closed)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            fs::read_to_string(archive.join("review/reviews/review-test.log")).unwrap(),
+            "review contents"
+        );
+        assert!(
+            !command_text("git", &["worktree", "list", "--porcelain"], &root)
+                .unwrap()
+                .contains(&workflow.develop)
+        );
+        fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
