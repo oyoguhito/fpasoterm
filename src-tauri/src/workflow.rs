@@ -35,6 +35,10 @@ struct Options {
     test: Option<String>,
     codex: Option<String>,
     review_model: Option<String>,
+    review_effort: Option<String>,
+    review_override: bool,
+    develop_model: Option<String>,
+    develop_effort: Option<String>,
     locale: Option<String>,
     launch: bool,
     tile: bool,
@@ -57,6 +61,10 @@ impl Options {
             base: "main".to_string(),
             launch: true,
             tile: true,
+            develop_model: Some("gpt-6.1-terra".to_string()),
+            develop_effort: Some("high".to_string()),
+            review_model: Some("gpt-6.2-sol".to_string()),
+            review_effort: Some("medium".to_string()),
             ..Self::default()
         }
     }
@@ -167,7 +175,7 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn usage() -> &'static str {
-    "Usage: fpasoterm workflow [guided] | <command> [options]\n\nCommands:\n  guided          Open the interactive workflow menu.\n  init            Add safe missing Codex defaults to .codex/config.toml.\n  status          Show saved workflow state.\n  start           Create Develop and Review worktrees and open Develop.\n  sync-review     Review the latest clean Develop commit.\n  resume-review   Continue an interrupted Review.\n  resume-feedback Deliver or retry saved Review feedback.\n  resume          Resume the Develop Codex session.\n  restore         Restore the workflow-managed Codex configuration (--yes).\n\nOptions:\n  --project <path>  Source Git checkout (default: current directory).\n  --branch <name>   Workflow branch (required except init/status).\n  --base <ref>      Comparison base (default: main).\n  --test <command>  Optional command in a separate Test window.\n  --codex <command> Codex command (default: CODEX_BIN or codex).\n  --review-model <model> Use a specific Codex model for Review.\n  --locale <auto|en|ja>\n  --handoff         Send saved Review feedback to Develop after success.\n  --no-launch       Create or synchronize worktrees without opening windows.\n  --no-tile         Do not tile Review/Test windows.\n  --dry-run         Print changes and commands without writing.\n  --yes             Confirm restore.\n\nThe workflow is built into fpasoterm; it does not require Node.js. Git and\nCodex CLI remain external prerequisites.\n"
+    "Usage: fpasoterm workflow [guided] | <command> [options]\n\nCommands:\n  guided          Open the interactive workflow menu.\n  init            Add safe missing Codex defaults to .codex/config.toml.\n  status          Show saved workflow state.\n  start           Create Develop and Review worktrees and open Develop.\n  sync-review     Review the latest clean Develop commit.\n  resume-review   Continue an interrupted Review.\n  resume-feedback Deliver or retry saved Review feedback.\n  resume          Resume the Develop Codex session.\n  restore         Restore the workflow-managed Codex configuration (--yes).\n\nOptions:\n  --project <path>  Source Git checkout (default: current directory).\n  --branch <name>   Workflow branch (required except init/status).\n  --base <ref>      Comparison base (default: main).\n  --test <command>  Optional command in a separate Test window.\n  --codex <command> Codex command (default: CODEX_BIN or codex).\n  --review-model <model|default> Review model (default: gpt-6.2-sol).\n  --review-effort <level|default> Review effort (default: medium).\n  --develop-model <model|default> Develop model (default: gpt-6.1-terra).\n  --develop-effort <level|default> Develop effort (default: high).\n  --locale <auto|en|ja>\n  --handoff         Send saved Review feedback to Develop after success.\n  --no-launch       Create or synchronize worktrees without opening windows.\n  --no-tile         Do not tile Review/Test windows.\n  --dry-run         Print changes and commands without writing.\n  --yes             Confirm restore.\n\nThe workflow is built into fpasoterm; it does not require Node.js. Git and\nCodex CLI remain external prerequisites.\n"
 }
 
 fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
@@ -186,7 +194,7 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
             "--resume-review" => options.resume_review = true,
             "--project" | "--branch" | "--base" | "--test" | "--codex" | "--locale"
             | "--review-report" | "--review-status" | "--feedback-file" | "--review-launch-id"
-            | "--review-model" => {
+            | "--review-model" | "--review-effort" | "--develop-model" | "--develop-effort" => {
                 let value = args
                     .get(index + 1)
                     .filter(|value| !value.starts_with('-'))
@@ -197,7 +205,44 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
                     "--base" => options.base = value.clone(),
                     "--test" => options.test = Some(value.clone()),
                     "--codex" => options.codex = Some(value.clone()),
-                    "--review-model" => options.review_model = Some(value.clone()),
+                    "--review-model" => {
+                        options.review_override = true;
+                        if value != "default" && !valid_model_name(value) {
+                            return Err("Invalid Review model name".to_string());
+                        }
+                        options.review_model = (value != "default").then(|| value.clone());
+                    }
+                    "--develop-model" => {
+                        if value != "default" && !valid_model_name(value) {
+                            return Err("Invalid Develop model name".to_string());
+                        }
+                        options.develop_model = (value != "default").then(|| value.clone())
+                    }
+                    "--develop-effort" => {
+                        if !matches!(
+                            value.as_str(),
+                            "default" | "low" | "medium" | "high" | "xhigh"
+                        ) {
+                            return Err(
+                                "Develop effort must be default, low, medium, high, or xhigh"
+                                    .to_string(),
+                            );
+                        }
+                        options.develop_effort = (value != "default").then(|| value.clone());
+                    }
+                    "--review-effort" => {
+                        options.review_override = true;
+                        if !matches!(
+                            value.as_str(),
+                            "default" | "low" | "medium" | "high" | "xhigh"
+                        ) {
+                            return Err(
+                                "Review effort must be default, low, medium, high, or xhigh"
+                                    .to_string(),
+                            );
+                        }
+                        options.review_effort = (value != "default").then(|| value.clone());
+                    }
                     "--locale" => options.locale = Some(normalize_locale(value)?),
                     "--review-report" => options.review_report = Some(PathBuf::from(value)),
                     "--review-status" => options.review_status = Some(PathBuf::from(value)),
@@ -314,6 +359,7 @@ fn effective_locale(root: &Path, requested: Option<&String>) -> String {
 
 fn save_locale(root: &Path, locale: &str, dry_run: bool) -> Result<String, String> {
     let locale = normalize_locale(locale)?;
+    let _state_lock = lock_workflow_state(root, dry_run)?;
     let mut state = read_state(root)?;
     state.version = 1;
     state.locale = Some(locale.clone());
@@ -452,6 +498,23 @@ fn read_state(root: &Path) -> Result<WorkflowState, String> {
     let text = fs::read_to_string(&path)
         .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
     serde_json::from_str(&text).map_err(|error| format!("Cannot read {}: {error}", path.display()))
+}
+
+// Serialize every read-modify-write of the one project-wide state file.
+fn lock_workflow_state(root: &Path, dry_run: bool) -> Result<Option<File>, String> {
+    if dry_run {
+        return Ok(None);
+    }
+    let directory = root.join(".codex/fpasoterm-agent-workflow/locks");
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("project-state.lock"))
+        .map_err(|error| error.to_string())?;
+    file.lock().map_err(|error| error.to_string())?;
+    Ok(Some(file))
 }
 
 fn write_json(path: &Path, value: &impl Serialize, dry_run: bool) -> Result<(), String> {
@@ -625,6 +688,7 @@ fn write_file(path: &Path, content: &str, dry_run: bool) -> Result<(), String> {
 }
 
 fn ensure_config(root: &Path, options: &Options) -> Result<(), String> {
+    let _state_lock = lock_workflow_state(root, options.dry_run)?;
     let codex = root.join(".codex");
     let path = codex.join("config.toml");
     let mut state = read_state(root)?;
@@ -849,6 +913,27 @@ fn verify_worktree(path: &Path, source: &Path, label: &str) -> Result<(), String
 // worktree remove deletes ignored files, so examine those separately as well.
 fn check_worktree_for_close(root: &Path, path: &Path) -> Result<(), String> {
     verify_worktree(path, root, "Workflow worktree")?;
+    let flags = Command::new("git")
+        .args(["ls-files", "-v", "-z"])
+        .current_dir(path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !flags.status.success() {
+        return Err(format!(
+            "Cannot inspect Git index flags in {}",
+            path.display()
+        ));
+    }
+    for entry in flags
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        let tag = entry[0];
+        if tag.is_ascii_lowercase() || tag == b'S' {
+            return Err(format!("Git skips checking a tracked file; clear assume-unchanged / skip-worktree before closing: {}", String::from_utf8_lossy(entry)));
+        }
+    }
     let reachable = command_text(
         "git",
         &[
@@ -994,7 +1079,7 @@ fn ensure_generated_worktree_config(
     }
     let exclusion = command_text("git", &["rev-parse", "--git-path", "info/exclude"], target)?;
     let exclusion = absolute_from(target, Path::new(&exclusion));
-    let current = fs::read_to_string(&exclusion).unwrap_or_default();
+    let current = read_git_exclude(&exclusion)?;
     let mut next = current.clone();
     for entry in [Some("/.codex/"), generated_agents.then_some("/AGENTS.md")]
         .into_iter()
@@ -1018,12 +1103,23 @@ fn init(root: &Path, options: &Options) -> Result<(), String> {
     ensure_config(root, options)
 }
 
+fn read_git_exclude(path: &Path) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Ok(contents) => Ok(contents),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!(
+            "Cannot read Git exclude file {}: {error}",
+            path.display()
+        )),
+    }
+}
+
 // Remote reviews must not alter a tracked Codex configuration. Ignore only
 // files owned by this workflow; Git's common exclude applies to its worktrees.
 fn exclude_remote_review_artifacts(root: &Path, dry_run: bool) -> Result<(), String> {
     let exclusion = command_text("git", &["rev-parse", "--git-path", "info/exclude"], root)?;
     let exclusion = absolute_from(root, Path::new(&exclusion));
-    let current = fs::read_to_string(&exclusion).unwrap_or_default();
+    let current = read_git_exclude(&exclusion)?;
     let mut next = current.clone();
     for entry in [
         "/.codex/fpasoterm-agent-workflow.json",
@@ -1045,6 +1141,27 @@ fn exclude_remote_review_artifacts(root: &Path, dry_run: bool) -> Result<(), Str
 
 fn start(root: &Path, options: &Options) -> Result<(), String> {
     let branch = require_branch(options)?;
+    if options.launch && !options.dry_run {
+        let codex = options
+            .codex
+            .clone()
+            .or_else(|| env::var("CODEX_BIN").ok())
+            .unwrap_or_else(|| "codex".to_string());
+        let catalog = codex_model_catalog(&codex, root);
+        ensure_subscription_account(catalog.as_ref())?;
+        if catalog.is_none() {
+            eprintln!(
+                "Codex authentication and billing could not be verified before starting Develop."
+            );
+        }
+        if let (Some(model), Some(effort)) = (&options.develop_model, &options.develop_effort) {
+            match catalog_supports(catalog.as_ref(), model, effort) {
+                Some(false) => return Err(format!("Develop model {model} / {effort} is not in Codex's current list. Use --develop-model default --develop-effort default to use the Codex default, or choose another model.")),
+                None => eprintln!("Develop model {model} / {effort}: availability could not be confirmed; Codex will check access when it starts."),
+                Some(true) => println!("Develop: {model} / {effort} (listed by Codex; access and quota are checked at execution)."),
+            }
+        }
+    }
     if options.source_ref.is_none() {
         ensure_config(root, options)?;
     } else {
@@ -1188,6 +1305,7 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
             ensure_generated_worktree_config(root, &develop, false)?;
             ensure_generated_worktree_config(root, &review, false)?;
         }
+        let _state_lock = lock_workflow_state(root, false)?;
         let mut state = read_state(root)?;
         state
             .workflows
@@ -1215,6 +1333,27 @@ fn sync_review(root: &Path, options: &Options) -> Result<(), String> {
 }
 
 fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
+    if options.launch && !options.dry_run {
+        let codex = options
+            .codex
+            .clone()
+            .or_else(|| env::var("CODEX_BIN").ok())
+            .unwrap_or_else(|| "codex".to_string());
+        let catalog = codex_model_catalog(&codex, root);
+        ensure_subscription_account(catalog.as_ref())?;
+        if catalog.is_none() {
+            eprintln!(
+                "Codex authentication and billing could not be verified before starting Review."
+            );
+        }
+        if let (Some(model), Some(effort)) = (&options.review_model, &options.review_effort) {
+            match catalog_supports(catalog.as_ref(), model, effort) {
+                Some(false) => return Err(format!("Review model {model} / {effort} is not in Codex's current list. Choose another model or the Codex default.")),
+                None => eprintln!("Review model {model} / {effort}: access and billing could not be verified; Codex will check access at launch."),
+                Some(true) => println!("Review: {model} / {effort} (listed by Codex; access and quota are checked at execution)."),
+            }
+        }
+    }
     let branch = require_branch(options)?;
     let workflow = match workflow_from_state(root, &branch) {
         Ok(workflow) => workflow,
@@ -1266,6 +1405,10 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
         &["checkout", "--detach", review_ref],
         options.dry_run,
     )?;
+    let artifacts = review_artifacts(&workflow);
+    if !options.dry_run {
+        validate_review_artifacts(&artifacts)?;
+    }
     // The workflow lock is still held. A delayed child cannot claim its old
     // reservation between the checkout and this invalidation.
     if !options.dry_run {
@@ -1275,10 +1418,9 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
         ensure_generated_worktree_config(root, &review, false)?;
     }
     if options.launch && !options.dry_run {
-        let artifacts = review_artifacts(&workflow);
         let launch_id = now_id();
         let commit = command_text("git", &["rev-parse", "HEAD"], &review)?;
-        let status = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "reviewModel": options.review_model, "attempt": 1, "handoff": options.handoff, "inProgress": false, "succeeded": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds()});
+        let status = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "reviewModel": options.review_model, "reviewEffort": options.review_effort, "attempt": 1, "handoff": options.handoff, "inProgress": false, "succeeded": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds()});
         write_json(&artifacts.status, &status, false)?;
         let mut launched = options.clone();
         launched.review_launch_id = Some(launch_id);
@@ -1380,6 +1522,20 @@ fn codex_command(
         _ => {}
     }
     parts.join(" ")
+}
+
+fn develop_codex_command(codex: &str, cwd: &Path, options: &Options) -> String {
+    let mut command = codex_command(codex, cwd, "develop", None, "en", None);
+    if let Some(model) = &options.develop_model {
+        command.push_str(&format!(" --model {}", shell_quote(model)));
+    }
+    if let Some(effort) = &options.develop_effort {
+        command.push_str(&format!(
+            " --config {}",
+            shell_quote(&format!("model_reasoning_effort=\"{effort}\""))
+        ));
+    }
+    command
 }
 
 fn launch_terminal(
@@ -1515,6 +1671,11 @@ fn review_artifacts_from_options(
         report,
         status,
     };
+    validate_review_artifacts(&artifacts)?;
+    Ok(artifacts)
+}
+
+fn validate_review_artifacts(artifacts: &ReviewArtifacts) -> Result<(), String> {
     if !path_within(&artifacts.directory, &artifacts.report)
         || !path_within(&artifacts.directory, &artifacts.status)
         || !path_within(&artifacts.directory, &review_summary_path(&artifacts))
@@ -1523,7 +1684,7 @@ fn review_artifacts_from_options(
             "Review artifacts must remain inside the generated Review worktree.".to_string(),
         );
     }
-    Ok(artifacts)
+    Ok(())
 }
 
 fn feedback_artifacts(workflow: &Workflow, feedback: &Path) -> Result<FeedbackArtifacts, String> {
@@ -1849,8 +2010,34 @@ fn review_models_text(models: &[String], locale: &str) -> String {
     }
 }
 
+fn deliver_review_copy<F, G>(
+    contents: &str,
+    use_terminal: bool,
+    terminal: G,
+    native: F,
+) -> Result<bool, String>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+    G: FnOnce(&str) -> Result<(), String>,
+{
+    // Deliver the terminal copy last, so a local clipboard helper cannot
+    // immediately replace the GUI's shared-clipboard owner with a stale one.
+    // Record the native result without returning early: OSC remains available
+    // when all local helpers fail.
+    let local_result = native(contents);
+    if use_terminal {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(contents.as_bytes());
+        terminal(&encoded)?;
+    }
+    match local_result {
+        Ok(()) => Ok(true),
+        Err(_) if use_terminal => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 // Copy the explicit final summary or a successful legacy helper transcript.
-fn copy_review_result(root: &Path, branch: &str, locale: &str) -> Result<PathBuf, String> {
+fn copy_review_result(root: &Path, branch: &str, locale: &str) -> Result<(PathBuf, bool), String> {
     let workflow = workflow_from_state(root, branch)?;
     verify_worktree(Path::new(&workflow.review), root, "Review worktree")?;
     let (artifacts, status) = latest_review(&workflow)?
@@ -1862,21 +2049,29 @@ fn copy_review_result(root: &Path, branch: &str, locale: &str) -> Result<PathBuf
     if contents.trim().is_empty() {
         return Err(format!("Review result is empty: {}", source.display()));
     }
-    super::clipboard_write_cli(contents.clone())?;
     // In fpasoterm, retain the same text for the user-gesture-based host
     // clipboard action as well. Crostini's local selection and the host
     // clipboard do not necessarily share an owner.
-    if cfg!(all(unix, not(target_os = "macos")))
+    let terminal_available = cfg!(all(unix, not(target_os = "macos")))
         && env::var("TERM_PROGRAM").as_deref() == Ok("fpasoterm")
         && io::stdout().is_terminal()
-        && contents.len() <= 65536
-    {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(contents.as_bytes());
-        print!("\x1b]52;c;{encoded}\x07");
-        io::stdout().flush().map_err(|error| error.to_string())?;
+        && contents.len() <= 65536;
+    let local_copied = deliver_review_copy(
+        &contents,
+        terminal_available,
+        |encoded| {
+            print!("\x1b]52;c;{encoded}\x07");
+            io::stdout().flush().map_err(|error| error.to_string())
+        },
+        |text| super::clipboard_write_cli(text.to_string()),
+    )?;
+    if terminal_available {
         println!("{}", text(locale, "If host paste does not update, choose Copy Last OSC 52 from the fpasoterm window menu.", "貼り付けが更新されない場合は、fpasoterm のウィンドウメニューで Copy Last OSC 52 を選んでください。"));
     }
-    Ok(source)
+    if !local_copied {
+        eprintln!("{}", text(locale, "Local clipboard failed; the result was sent to the terminal. Use Copy Last OSC 52 to copy to the host.", "Linux 側のコピーは失敗しましたが、結果を端末へ送りました。Copy Last OSC 52 からホストへコピーしてください。"));
+    }
+    Ok((source, local_copied))
 }
 
 fn read_review_copy_content(
@@ -2000,7 +2195,7 @@ where
             let launched_pid = launch(
                 &develop,
                 &format!("{title_prefix} - Develop"),
-                &codex_command(&codex, &develop, "develop", None, &locale, None),
+                &develop_codex_command(&codex, &develop, options),
                 options.dry_run,
             )?;
             println!(
@@ -2034,6 +2229,9 @@ where
             ];
             if let Some(model) = &options.review_model {
                 review_args.extend(["--review-model".to_string(), model.clone()]);
+            }
+            if let Some(effort) = &options.review_effort {
+                review_args.extend(["--review-effort".to_string(), effort.clone()]);
             }
             if options.handoff {
                 review_args.push("--handoff".to_string());
@@ -2266,6 +2464,7 @@ fn review_codex_arguments(
     resume: bool,
     summary: &Path,
     model: Option<&str>,
+    effort: Option<&str>,
 ) -> Vec<String> {
     let mut args = codex_arguments(
         cwd,
@@ -2277,8 +2476,34 @@ fn review_codex_arguments(
     );
     if let Some(model) = model {
         args.splice(0..0, ["--model".to_string(), model.to_string()]);
+        args.splice(
+            0..0,
+            ["--config".to_string(), format!("review_model=\"{model}\"")],
+        );
+    }
+    if let Some(effort) = effort {
+        args.splice(
+            0..0,
+            [
+                "--config".to_string(),
+                format!("model_reasoning_effort=\"{effort}\""),
+            ],
+        );
     }
     args
+}
+
+fn resolve_review_setting<'a>(
+    prior: &'a Value,
+    key: &str,
+    configured: Option<&'a str>,
+    use_prior: bool,
+) -> Option<&'a str> {
+    if use_prior {
+        prior.get(key).and_then(Value::as_str)
+    } else {
+        configured
+    }
 }
 
 #[cfg(not(windows))]
@@ -2505,11 +2730,29 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     let attempt = prior.get("attempt").and_then(Value::as_u64).unwrap_or(1);
-    let review_model = prior
-        .get("reviewModel")
-        .and_then(Value::as_str)
-        .or(options.review_model.as_deref());
-    let started = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": true, "succeeded": false, "pid": std::process::id(), "startedAt": now_id()});
+    let review_model = resolve_review_setting(
+        &prior,
+        "reviewModel",
+        options.review_model.as_deref(),
+        resume || reserved,
+    );
+    let review_effort = resolve_review_setting(
+        &prior,
+        "reviewEffort",
+        options.review_effort.as_deref(),
+        resume || reserved,
+    );
+    if review_model.is_some_and(|model| !valid_model_name(model)) {
+        return Err(
+            "The saved Review model name is invalid; refusing to launch Codex.".to_string(),
+        );
+    }
+    if review_effort.is_some_and(|effort| !matches!(effort, "low" | "medium" | "high" | "xhigh")) {
+        return Err(
+            "The saved Review reasoning effort is invalid; refusing to launch Codex.".to_string(),
+        );
+    }
+    let started = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "reviewEffort": review_effort, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": true, "succeeded": false, "pid": std::process::id(), "startedAt": now_id()});
     write_json(&artifacts.status, &started, false)?;
     drop(reservation_lock);
     println!(
@@ -2541,11 +2784,12 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
         resume,
         &review_summary_path(&artifacts),
         review_model,
+        review_effort,
     );
     let exit_code = match run_codex_to_log(&codex, &arguments, &review, &artifacts.report, resume) {
         Ok(code) => code,
         Err(error) => {
-            let failed = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff, "inProgress": false, "succeeded": false, "error": error});
+            let failed = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "reviewEffort": review_effort, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff, "inProgress": false, "succeeded": false, "error": error});
             write_json(&artifacts.status, &failed, false)?;
             return Err(error);
         }
@@ -2553,7 +2797,7 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
     let summary = review_summary_path(&artifacts);
     let observed_models = review_session_models(&codex_home(), &artifacts.report);
     println!("{}", review_models_text(&observed_models, &locale));
-    let status = json!({ "observedReviewModels": observed_models, "version": 2, "report": artifacts.report, "summary": summary, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
+    let status = json!({ "observedReviewModels": observed_models, "version": 2, "report": artifacts.report, "summary": summary, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "reviewEffort": review_effort, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
     write_json(&artifacts.status, &status, false)?;
     if exit_code != 0 {
         let hint = codex_failure_hint(&artifacts.report);
@@ -2654,7 +2898,7 @@ fn guard_review_refresh(workflow: &Workflow, invalidate: bool) -> Result<(), Str
     guard_other_reviews(workflow, Path::new(""), invalidate)
 }
 
-fn check_close_tasks(workflow: &Workflow) -> Result<(), String> {
+fn check_close_tasks(workflow: &Workflow, cancel_expired: bool) -> Result<(), String> {
     for directory in [
         PathBuf::from(&workflow.review)
             .join(".codex")
@@ -2674,15 +2918,24 @@ fn check_close_tasks(workflow: &Workflow) -> Result<(), String> {
             if !path_within(&directory, &path) {
                 return Err(format!("Unsafe status path: {}", path.display()));
             }
-            let status = read_json_value(&path)?;
-            // An expired launch can still be claimed by a delayed child.
+            let mut status = read_json_value(&path)?;
             if status.get("launching").and_then(Value::as_bool) == Some(true)
-                || feedback_still_running(&status)
+                && status.get("launchingAt").and_then(Value::as_u64).is_none()
             {
+                return Err(format!("Review launch time is unknown: {}", path.display()));
+            }
+            if feedback_still_running(&status) {
                 return Err(format!(
                     "A Review or feedback task is running or reserved: {}",
                     path.display()
                 ));
+            }
+            // The workflow lock is held when cancelling. A delayed child must
+            // observe the revoked reservation before it can claim the launch.
+            if cancel_expired && status.get("launching").and_then(Value::as_bool) == Some(true) {
+                status["launching"] = json!(false);
+                status["error"] = json!("Review launch was cancelled when closing the workflow.");
+                write_json(&path, &status, false)?;
             }
         }
     }
@@ -2751,7 +3004,7 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
     } else {
         Some(lock_workflow_review(root, branch)?)
     };
-    check_close_tasks(&workflow)?;
+    check_close_tasks(&workflow, false)?;
     let roles = [
         ("develop", PathBuf::from(&workflow.develop)),
         ("review", PathBuf::from(&workflow.review)),
@@ -2790,11 +3043,12 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
     }
     archive.push(format!("{}-{}", workflow.key, now_id()));
     fs::create_dir(&archive).map_err(|e| format!("Cannot create {}: {e}", archive.display()))?;
+    check_close_tasks(&workflow, true)?;
     for (role, path) in &roles {
         if !close_worktree_exists(root, path)? {
             continue;
         }
-        check_close_tasks(&workflow)?;
+        check_close_tasks(&workflow, false)?;
         check_worktree_for_close(root, path)?;
         let codex = path.join(".codex");
         if codex.exists()
@@ -2839,6 +3093,7 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
             println!("Preserved {role} records: {}", saved.display());
         }
     }
+    let _state_lock = lock_workflow_state(root, false)?;
     let mut state = read_state(root)?;
     state.workflows.remove(&workflow.key);
     write_state(root, &state, false)?;
@@ -2860,6 +3115,26 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
         Some(lock_workflow_review(root, &workflow.branch)?)
     };
     let metadata = read_json_value(&artifacts.status)?;
+    if options.launch && !options.dry_run {
+        let codex = options
+            .codex
+            .clone()
+            .or_else(|| env::var("CODEX_BIN").ok())
+            .unwrap_or_else(|| "codex".to_string());
+        let catalog = codex_model_catalog(&codex, root);
+        ensure_subscription_account(catalog.as_ref())?;
+        if let (Some(model), Some(effort)) = (
+            metadata.get("reviewModel").and_then(Value::as_str),
+            metadata.get("reviewEffort").and_then(Value::as_str),
+        ) {
+            if catalog_supports(catalog.as_ref(), model, effort) == Some(false) {
+                return Err(format!("The saved Review model {model} / {effort} is not in Codex's current list; the interrupted session was not changed."));
+            }
+        }
+        if catalog.is_none() {
+            eprintln!("Codex authentication, model access and billing could not be verified before resuming.");
+        }
+    }
     guard_other_reviews(&workflow, &artifacts.status, false)?;
     if feedback_still_running(&metadata) {
         return Err(format!(
@@ -2889,7 +3164,7 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
     }
     guard_other_reviews(&workflow, &artifacts.status, true)?;
     let launch_id = now_id();
-    let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "reviewModel": metadata.get("reviewModel"), "attempt": metadata.get("attempt").and_then(Value::as_u64).unwrap_or(1) + 1, "handoff": options.handoff || metadata.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds(), "resumedAt": now_id() });
+    let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "reviewModel": metadata.get("reviewModel"), "reviewEffort": metadata.get("reviewEffort"), "attempt": metadata.get("attempt").and_then(Value::as_u64).unwrap_or(1) + 1, "handoff": options.handoff || metadata.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds(), "resumedAt": now_id() });
     write_json(&artifacts.status, &status, false)?;
     drop(reservation_lock);
     let mut resumed = options.clone();
@@ -3313,6 +3588,7 @@ fn status(root: &Path, options: &Options) -> Result<(), String> {
 }
 
 fn restore(root: &Path, options: &Options) -> Result<(), String> {
+    let _state_lock = lock_workflow_state(root, options.dry_run)?;
     let state = read_state(root)?;
     let config = state.config.ok_or_else(|| {
         format!(
@@ -3721,93 +3997,302 @@ fn cached_review_models(home: &Path) -> Vec<String> {
     result
 }
 
-fn select_review_model(
-    answer: &str,
-    current: Option<&str>,
-    models: &[String],
-) -> Result<Option<String>, ()> {
-    if answer.is_empty() {
-        return Ok(current.map(str::to_string));
+// Ask the installed Codex for its current picker and login state. This does
+// not start a model turn; it can still use a stale server-side catalog and
+// cannot guarantee quota or access when the eventual review starts.
+fn codex_model_catalog(codex: &str, root: &Path) -> Option<Value> {
+    let mut command = codex_process(codex, &["app-server".to_string()], root).ok()?;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut input = child.stdin.take()?;
+    let output = child.stdout.take()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let reader = BufReader::new(output.take(4 * 1024 * 1024));
+        for line in reader.lines().map_while(Result::ok) {
+            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                if sender.send(value).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let requests = [
+        json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"fpasoterm","version":env!("CARGO_PKG_VERSION")}}}),
+        json!({"method":"initialized"}),
+        json!({"method":"account/read","id":2,"params":{"refreshToken":false}}),
+        json!({"method":"model/list","id":3,"params":{"limit":200,"includeHidden":false}}),
+    ];
+    let written = requests
+        .iter()
+        .try_for_each(|request| writeln!(input, "{request}"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut account_type = None;
+    let mut account_plan = None;
+    let mut account_received = false;
+    let mut catalog = None;
+    if written.is_ok() {
+        while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
+            let Ok(message) = receiver.recv_timeout(remaining) else {
+                break;
+            };
+            if message.get("id").and_then(Value::as_i64) == Some(2) {
+                account_received = true;
+                account_type = message
+                    .pointer("/result/account/type")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                account_plan = message
+                    .pointer("/result/account/planType")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+            } else if message.get("id").and_then(Value::as_i64) == Some(3) {
+                catalog = message.get("result").cloned();
+            }
+            if account_received && catalog.is_some() {
+                break;
+            }
+        }
     }
-    if let Ok(number) = answer.parse::<usize>() {
-        return number
-            .checked_sub(1)
-            .and_then(|i| models.get(i))
-            .cloned()
-            .map(Some)
-            .ok_or(());
-    }
-    if valid_model_name(answer) {
-        Ok(Some(answer.to_string()))
-    } else {
-        Err(())
+    drop(input);
+    let _ = child.kill();
+    let _ = child.wait();
+    match account_type {
+        Some(account_type) => {
+            let mut catalog = catalog
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            catalog["fpasotermAccountType"] = json!(account_type);
+            catalog["fpasotermAccountPlan"] = json!(account_plan);
+            Some(catalog)
+        }
+        None => None,
     }
 }
 
-fn review_model_recommendation(models: &[String], locale: &str) -> String {
-    match models.first() {
-        Some(model) => format!(
+fn ensure_subscription_account(catalog: Option<&Value>) -> Result<(), String> {
+    let account_type = catalog
+        .and_then(|c| c.get("fpasotermAccountType"))
+        .and_then(Value::as_str);
+    let plan = catalog
+        .and_then(|c| c.get("fpasotermAccountPlan"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if matches!(account_type, Some("apiKey" | "amazonBedrock" | "gcp"))
+        || plan.contains("usage_based")
+        || plan.contains("consumption")
+    {
+        return Err("Codex reports an API or usage-based account, which can incur usage-based charges. Switch to the intended ChatGPT account before starting this workflow.".to_string());
+    }
+    if account_type == Some("chatgpt") && (plan.is_empty() || plan == "unknown") {
+        eprintln!("Codex account plan and billing could not be verified. / Codex のプランと課金設定は確認できませんでした。");
+    }
+    Ok(())
+}
+
+fn catalog_supports(catalog: Option<&Value>, model: &str, effort: &str) -> Option<bool> {
+    let result = catalog?;
+    let models = result.get("data")?.as_array()?;
+    if let Some(entry) = models.iter().find(|entry| {
+        entry.get("model").and_then(Value::as_str) == Some(model)
+            && entry.get("hidden").and_then(Value::as_bool) != Some(true)
+    }) {
+        return entry
+            .get("supportedReasoningEfforts")?
+            .as_array()
+            .map(|levels| {
+                levels.iter().any(|level| {
+                    level.get("reasoningEffort").and_then(Value::as_str) == Some(effort)
+                })
+            });
+    }
+    if result
+        .get("nextCursor")
+        .is_some_and(|cursor| !cursor.is_null())
+    {
+        None
+    } else {
+        Some(false)
+    }
+}
+
+fn review_preset(answer: &str) -> Option<(Option<String>, Option<String>)> {
+    let (model, effort) = match answer {
+        "" | "1" => ("gpt-6.2-sol", "medium"),
+        "2" => ("gpt-6.2-sol", "high"),
+        "3" => ("gpt-6.3-astra", "medium"),
+        "4" => return Some((None, None)),
+        _ => return None,
+    };
+    Some((Some(model.to_string()), Some(effort.to_string())))
+}
+
+fn prompt_develop_model(
+    options: &Options,
+    locale: &str,
+) -> Result<(Option<String>, Option<String>), String> {
+    println!("{}", text(locale,
+        "Develop model: 1) gpt-6.1-terra / high (recommended)  2) Codex default  3) enter a model",
+        "Develop モデル: 1) gpt-6.1-terra / high（推奨）  2) Codex の既定値  3) モデルを入力"));
+    loop {
+        let answer = prompt(text(
+            locale,
+            "Develop model (Enter: current setting; q: menu): ",
+            "Develop モデル（Enter: 現在の設定、q: メニュー）: ",
+        ))?;
+        match answer.as_str() {
+            "" => {
+                return Ok((
+                    options.develop_model.clone(),
+                    options.develop_effort.clone(),
+                ))
+            }
+            "1" => return Ok((Some("gpt-6.1-terra".to_string()), Some("high".to_string()))),
+            "2" => return Ok((None, None)),
+            "3" => {
+                let model = prompt(text(locale, "Develop model name: ", "Develop モデル名: "))?;
+                let effort = prompt(text(
+                    locale,
+                    "Reasoning effort [high] (low / medium / high / xhigh): ",
+                    "推論強度 [high]（low / medium / high / xhigh）: ",
+                ))?;
+                let effort = if effort.is_empty() {
+                    "high".to_string()
+                } else {
+                    effort
+                };
+                if valid_model_name(&model)
+                    && matches!(effort.as_str(), "low" | "medium" | "high" | "xhigh")
+                {
+                    return Ok((Some(model), Some(effort)));
+                }
+                println!("Invalid model or effort / モデル名または推論強度が正しくありません。");
+            }
+            _ => println!("Choose 1, 2, or 3 / 1、2、3 から選択してください。"),
+        }
+    }
+}
+
+fn prompt_review_model(
+    root: &Path,
+    options: &Options,
+    locale: &str,
+) -> Result<(Option<String>, Option<String>), String> {
+    let models = cached_review_models(&codex_home());
+    let codex = options
+        .codex
+        .clone()
+        .or_else(|| env::var("CODEX_BIN").ok())
+        .unwrap_or_else(|| "codex".to_string());
+    let catalog = if options.dry_run {
+        None
+    } else {
+        println!(
             "{}",
             text(
                 locale,
-                &format!("Suggested: 1) {model} (first in Codex's cached catalog order; not a review-quality ranking). Enter 1 to select it; Enter alone keeps the default."),
-                &format!("推奨候補: 1) {model}（Codex のキャッシュの候補順が先頭。レビュー品質の比較結果ではありません）。選ぶには 1、既定値を使うには Enter を入力してください。"),
+                "Checking Codex's model list (no model request is sent)...",
+                "Codex のモデル一覧を確認しています（モデルへの生成要求は行いません）..."
             )
-        ),
-        None => text(
-            locale,
-            "No model recommendation is available without Codex's local catalog; the default remains available.",
-            "Codex の候補一覧がないため、推奨モデルは表示できません。既定値は利用できます。",
-        )
-        .to_string(),
-    }
-}
-
-fn prompt_review_model(locale: &str, current: Option<&str>) -> Result<Option<String>, String> {
-    let default = current.unwrap_or("Codex default");
-    let models = cached_review_models(&codex_home());
-    if models.is_empty() {
-        println!("{}", text(locale,
-            "Codex model cache is unavailable. Use the default or enter a model name.",
-            "Codex のモデルキャッシュがありません。既定値を使うか、モデル名を入力してください。"));
-    } else {
-        println!("{}", text(locale,
-            "Models from Codex's local cache (availability depends on your account and may have changed):",
-            "Codex のローカルキャッシュの候補（利用可否はアカウントや時期により変わります）:"));
-        for (index, model) in models.iter().enumerate() {
-            println!("  {}) {}", index + 1, model);
-        }
-    }
-    println!("{}", review_model_recommendation(&models, locale));
+        );
+        codex_model_catalog(&codex, root)
+    };
+    ensure_subscription_account(catalog.as_ref())?;
     println!("{}", text(locale,
-        "For another perspective, you can choose a different model from Develop; different findings are not guaranteed.",
-        "別の観点を試したい場合は Develop と異なるモデルも選べます（異なる指摘が得られる保証はありません）。"));
-    let selected = loop {
+        "Review presets (availability and quota are ultimately checked by Codex):\n  1) gpt-6.2-sol / medium — recommended balance with Develop gpt-6.1-terra / high\n  2) gpt-6.2-sol / high — deeper review\n  3) gpt-6.3-astra / medium — advanced alternative\n  4) Codex default",
+        "Review の選択肢（利用権限や上限は最終的に Codex が確認します）:\n  1) gpt-6.2-sol / medium — 推奨: Develop gpt-6.1-terra / high との組み合わせと使用量のバランス\n  2) gpt-6.2-sol / high — より深い Review\n  3) gpt-6.3-astra / medium — 高度な Review の別候補\n  4) Codex の既定値"));
+    for (i, model) in models.iter().enumerate() {
+        println!(
+            "  {}) {} / medium ({} )",
+            i + 5,
+            model,
+            text(locale, "cached", "キャッシュ")
+        );
+    }
+    if catalog.as_ref().and_then(|c| c.get("data")).is_none() {
+        println!("{}", text(locale, "Codex's current authenticated list could not be verified. Cached entries do not prove access; check authentication, usage limits and billing before starting.", "Codex の認証済み一覧を確認できません。キャッシュは利用可能を保証しません。開始前に認証・利用上限・課金設定を確認してください。"));
+    }
+    loop {
         let answer = prompt(text(
             locale,
-            &format!(
-                "Review model [{default}] (Enter: default; choose a number or enter a name): "
-            ),
-            &format!("Review のモデル [{default}]（Enter: 既定値、番号またはモデル名）: "),
+            "Review model (Enter: recommended, number, or model name; q: menu): ",
+            "Review モデル（Enter: 推奨、番号またはモデル名、q: メニュー）: ",
         ))?;
-        match select_review_model(&answer, current, &models) {
-            Ok(selected) => break selected,
-            Err(()) => println!(
-                "{}",
-                text(
-                    locale,
-                    "Choose a listed number or enter a valid model name.",
-                    "表示された番号または有効なモデル名を入力してください。"
-                )
-            ),
+        let (model, effort) = if answer.is_empty() && options.review_override {
+            (options.review_model.clone(), options.review_effort.clone())
+        } else if let Some(preset) = review_preset(&answer) {
+            preset
+        } else if let Ok(number) = answer.parse::<usize>() {
+            match number.checked_sub(5).and_then(|i| models.get(i)) {
+                Some(model) => (Some(model.clone()), Some("medium".to_string())),
+                None => {
+                    println!(
+                        "{}",
+                        text(
+                            locale,
+                            "Choose a listed number.",
+                            "表示された番号を選択してください。"
+                        )
+                    );
+                    continue;
+                }
+            }
+        } else if valid_model_name(&answer) {
+            let effort = prompt(text(
+                locale,
+                "Reasoning effort [medium] (low / medium / high / xhigh): ",
+                "推論強度 [medium]（low / medium / high / xhigh）: ",
+            ))?;
+            let effort = if effort.is_empty() {
+                "medium".to_string()
+            } else {
+                effort
+            };
+            if !matches!(effort.as_str(), "low" | "medium" | "high" | "xhigh") {
+                println!("Invalid reasoning effort / 推論強度が正しくありません。");
+                continue;
+            }
+            (Some(answer), Some(effort))
+        } else {
+            println!("Invalid model name / モデル名が正しくありません。");
+            continue;
+        };
+        if let (Some(model), Some(effort)) = (&model, &effort) {
+            match catalog_supports(catalog.as_ref(), model, effort) {
+                Some(false) => {
+                    println!("{}", text(locale, "That model / effort is not in Codex's current list. Choose another or the Codex default.", "このモデル／推論強度は Codex の現在の一覧にありません。他の候補か Codex の既定値を選んでください。"));
+                    continue;
+                }
+                Some(true) => println!(
+                    "{}",
+                    text(
+                        locale,
+                        "Listed by Codex; availability and quota are not guaranteed.",
+                        "Codex の一覧にあります。利用権限・上限は保証されません。"
+                    )
+                ),
+                None => println!(
+                    "{}",
+                    text(
+                        locale,
+                        "Access is unverified; the review may fail.",
+                        "利用可否は未確認です。Review 開始時に失敗する場合があります。"
+                    )
+                ),
+            }
         }
-    };
-    println!(
-        "{}: {}",
-        text(locale, "Review model selection", "Review モデルの指定"),
-        selected.as_deref().unwrap_or("Codex default")
-    );
-    Ok(selected)
+        println!(
+            "{}: {} / {}",
+            text(locale, "Review model selection", "Review モデルの指定"),
+            model.as_deref().unwrap_or("Codex default"),
+            effort.as_deref().unwrap_or("default")
+        );
+        return Ok((model, effort));
+    }
 }
 
 fn expand_project_path(value: &str) -> PathBuf {
@@ -4294,14 +4779,18 @@ fn guided_session(
             "10" => {
                 let branch = prompt_saved_workflow_branch(&root, "copy review", &locale)?;
                 match copy_review_result(&root, &branch, &locale) {
-                    Ok(path) => {
+                    Ok((path, local_copied)) => {
                         println!(
                             "{} {}",
-                            text(
+                            if local_copied {
+                                text(
                                 &locale,
                                 "Review result copied to this computer's clipboard (remote clipboard sharing is separate):",
                                 "Review 結果をこのコンピューターのクリップボードにコピーしました（RDP 接続元への共有は別途必要です）:"
-                            ),
+                            )
+                            } else {
+                                text(&locale, "Review result sent to the terminal (host copy not yet confirmed):", "Review 結果を端末へ送りました（ホストへのコピーは未確認です）:")
+                            },
                             path.display()
                         );
                         if let Ok(workflow) = workflow_from_state(&root, &branch) {
@@ -4376,6 +4865,13 @@ fn guided_session(
                         input
                     }
                 };
+                let (develop_model, develop_effort) = prompt_develop_model(options, &locale)?;
+                println!(
+                    "{}: {} / {}",
+                    text(&locale, "Develop model selection", "Develop モデルの指定"),
+                    develop_model.as_deref().unwrap_or("Codex default"),
+                    develop_effort.as_deref().unwrap_or("default")
+                );
                 if prompt(text(
                     &locale,
                     &format!("Create Develop and Review worktrees for {branch}? [y/N]: "),
@@ -4387,6 +4883,8 @@ fn guided_session(
                     let mut action = options.clone();
                     action.branch = Some(branch);
                     action.base = base;
+                    action.develop_model = develop_model;
+                    action.develop_effort = develop_effort;
                     start(&root, &action)?;
                 }
             }
@@ -4394,8 +4892,8 @@ fn guided_session(
                 let branch = prompt_saved_workflow_branch(&root, "review", &locale)?;
                 let mut action = options.clone();
                 action.branch = Some(branch);
-                action.review_model =
-                    prompt_review_model(&locale, options.review_model.as_deref())?;
+                (action.review_model, action.review_effort) =
+                    prompt_review_model(&root, options, &locale)?;
                 let test = prompt(text(
                     &locale,
                     "Optional test command (press Enter to skip): ",
@@ -4455,7 +4953,7 @@ fn guided_session(
                     );
                     continue;
                 }
-                let review_model = prompt_review_model(&locale, options.review_model.as_deref())?;
+                let (review_model, review_effort) = prompt_review_model(&root, options, &locale)?;
                 if prompt(text(
                     &locale,
                     &format!(
@@ -4471,6 +4969,7 @@ fn guided_session(
                     let mut action = options.clone();
                     action.base = base;
                     action.review_model = review_model;
+                    action.review_effort = review_effort;
                     review_remote_target(&root, &target, &action)?;
                 }
             }
@@ -4534,23 +5033,29 @@ fn guided_session(
 }
 
 fn guided_source_project(current: &Path) -> Option<PathBuf> {
-    let common = command_text("git", &["rev-parse", "--git-common-dir"], current).ok()?;
+    let current = normalize_windows_path(&current.canonicalize().ok()?);
+    let common = command_text("git", &["rev-parse", "--git-common-dir"], &current).ok()?;
     let common = PathBuf::from(common);
     let common = if common.is_absolute() {
         common
     } else {
         current.join(common)
     };
-    let common = common.canonicalize().ok()?;
-    let source = common.parent()?.canonicalize().ok()?;
+    let common = normalize_windows_path(&common.canonicalize().ok()?);
+    let source = normalize_windows_path(&common.parent()?.canonicalize().ok()?);
     if source == current {
         return Some(source);
     }
     let state = read_state(&source).ok()?;
     let is_managed = state.workflows.values().any(|workflow| {
-        [&workflow.develop, &workflow.review]
-            .iter()
-            .any(|path| Path::new(path).canonicalize().ok().as_deref() == Some(current))
+        [&workflow.develop, &workflow.review].iter().any(|path| {
+            Path::new(path)
+                .canonicalize()
+                .ok()
+                .map(|p| normalize_windows_path(&p))
+                .as_deref()
+                == Some(current.as_path())
+        })
     });
     is_managed.then_some(source)
 }
@@ -4648,7 +5153,7 @@ mod tests {
         fs::write(records.join("review-test.log"), "review contents").unwrap();
         fs::write(
             records.join("review-test.json"),
-            r#"{"launching":true,"launchingAt":1}"#,
+            json!({"launching":true,"launchingAt":unix_seconds()}).to_string(),
         )
         .unwrap();
         assert!(close_workflow(&root, "feature/close", false)
@@ -4671,6 +5176,20 @@ mod tests {
             .unwrap_err()
             .contains("not reachable"));
         run_git(&review, &["checkout", "--detach", &review_commit], false).unwrap();
+        for flag in ["--assume-unchanged", "--skip-worktree"] {
+            run_git(&develop, &["update-index", flag, "tracked"], false).unwrap();
+            fs::write(develop.join("tracked"), "hidden modification").unwrap();
+            assert!(close_workflow(&root, "feature/close", false)
+                .unwrap_err()
+                .contains("skips checking"));
+            let clear = if flag == "--assume-unchanged" {
+                "--no-assume-unchanged"
+            } else {
+                "--no-skip-worktree"
+            };
+            run_git(&develop, &["update-index", clear, "tracked"], false).unwrap();
+            fs::write(develop.join("tracked"), "original").unwrap();
+        }
         fs::write(develop.join("tracked"), "modified").unwrap();
         assert!(close_workflow(&root, "feature/close", false)
             .unwrap_err()
@@ -4694,6 +5213,11 @@ mod tests {
             .contains("still registered"));
         assert!(develop.exists() && temporarily_moved.exists());
         fs::rename(&temporarily_moved, &review).unwrap();
+        fs::write(
+            records.join("review-test.json"),
+            r#"{"launching":true,"launchingAt":1,"launchId":"late"}"#,
+        )
+        .unwrap();
         close_workflow(&root, "feature/close", true).unwrap();
         assert!(develop.exists() && review.exists());
         close_workflow(&root, "feature/close", false).unwrap();
@@ -4719,6 +5243,10 @@ mod tests {
             fs::read_to_string(archive.join("review/reviews/review-test.log")).unwrap(),
             "review contents"
         );
+        let saved_status =
+            read_json_value(&archive.join("review/reviews/review-test.json")).unwrap();
+        assert_eq!(saved_status["launching"], false);
+        assert!(!review_launch_matches(&saved_status, Some("late")));
         assert!(
             !command_text("git", &["worktree", "list", "--porcelain"], &root)
                 .unwrap()
@@ -4888,27 +5416,20 @@ sandbox_mode = "danger-full-access"
         .unwrap();
         let models = cached_review_models(&home);
         assert_eq!(models, vec!["gpt-a", "gpt-b"]);
-        let recommendation = review_model_recommendation(&models, "ja");
-        assert!(recommendation.contains("1) gpt-a"));
-        assert!(recommendation.contains("比較結果ではありません"));
-        assert!(review_model_recommendation(&[], "en").contains("No model recommendation"));
-        assert_eq!(select_review_model("", None, &models), Ok(None));
         assert_eq!(
-            select_review_model("", Some("configured"), &models),
-            Ok(Some("configured".to_string()))
+            review_preset(""),
+            Some((Some("gpt-6.2-sol".into()), Some("medium".into())))
         );
         assert_eq!(
-            select_review_model("2", None, &models),
-            Ok(Some("gpt-b".to_string()))
+            review_preset("2"),
+            Some((Some("gpt-6.2-sol".into()), Some("high".into())))
         );
         assert_eq!(
-            select_review_model("custom-model", None, &[]),
-            Ok(Some("custom-model".to_string()))
+            review_preset("3"),
+            Some((Some("gpt-6.3-astra".into()), Some("medium".into())))
         );
-        assert!(select_review_model("0", None, &models).is_err());
-        assert!(select_review_model("9", None, &models).is_err());
-        assert!(select_review_model("bad model", None, &models).is_err());
-        assert!(select_review_model("--help", None, &models).is_err());
+        assert_eq!(review_preset("4"), Some((None, None)));
+        assert_eq!(review_preset("5"), None);
         fs::write(home.join("models_cache.json"), b"not json").unwrap();
         assert!(cached_review_models(&home).is_empty());
         let oversized = File::create(home.join("models_cache.json")).unwrap();
@@ -5118,8 +5639,17 @@ sandbox_mode = "danger-full-access"
                 resume,
                 Path::new("/review/result.md"),
                 options.review_model.as_deref(),
+                Some("medium"),
             );
-            assert_eq!(&args[..2], ["--model", "example-model"]);
+            assert!(args
+                .windows(2)
+                .any(|pair| pair == ["--model", "example-model"]));
+            assert!(args
+                .windows(2)
+                .any(|pair| pair == ["--config", "review_model=\"example-model\""]));
+            assert!(args
+                .windows(2)
+                .any(|pair| pair == ["--config", "model_reasoning_effort=\"medium\""]));
             assert!(args
                 .windows(2)
                 .any(|pair| pair == ["--sandbox", "read-only"]));
@@ -5131,8 +5661,102 @@ sandbox_mode = "danger-full-access"
             false,
             Path::new("/review/result.md"),
             None,
+            None,
         );
         assert!(!default.iter().any(|arg| arg == "--model"));
+        assert!(!default.iter().any(|arg| arg.starts_with("review_model=")));
+        assert_eq!(
+            resolve_review_setting(&json!({}), "reviewModel", Some("new-default"), true),
+            None
+        );
+        assert_eq!(
+            resolve_review_setting(
+                &json!({"reviewModel":"old"}),
+                "reviewModel",
+                Some("new-default"),
+                true
+            ),
+            Some("old")
+        );
+        let options = Options::defaults();
+        assert_eq!(options.develop_model.as_deref(), Some("gpt-6.1-terra"));
+        assert_eq!(options.develop_effort.as_deref(), Some("high"));
+        assert_eq!(options.review_model.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(options.review_effort.as_deref(), Some("medium"));
+        let command = develop_codex_command("codex", Path::new("/tmp/project"), &options);
+        assert!(command.contains("gpt-6.1-terra") && command.contains("model_reasoning_effort"));
+    }
+
+    #[test]
+    fn model_catalog_checks_effort_and_auth_without_treating_cache_as_access() {
+        let catalog = json!({"data":[{"model":"gpt-6.2-sol","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}],"nextCursor":null,"fpasotermAccountType":"chatgpt"});
+        assert_eq!(
+            catalog_supports(Some(&catalog), "gpt-6.2-sol", "medium"),
+            Some(true)
+        );
+        assert_eq!(
+            catalog_supports(Some(&catalog), "gpt-6.2-sol", "xhigh"),
+            Some(false)
+        );
+        assert_eq!(
+            catalog_supports(Some(&catalog), "unknown", "medium"),
+            Some(false)
+        );
+        assert_eq!(catalog_supports(None, "gpt-6.2-sol", "medium"), None);
+        assert!(
+            ensure_subscription_account(Some(&json!({"fpasotermAccountType":"apiKey"}))).is_err()
+        );
+        assert!(ensure_subscription_account(Some(&catalog)).is_ok());
+        assert!(ensure_subscription_account(Some(&json!({"fpasotermAccountType":"chatgpt","fpasotermAccountPlan":"self_serve_business_usage_based"}))).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_catalog_uses_account_and_model_list_without_starting_a_turn() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-catalog-rpc-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let script = root.join("fake-codex");
+        fs::write(&script, "#!/bin/sh\nread a; read b; read c; read d\nprintf '%s\\n' '{\"id\":1,\"result\":{}}' '{\"id\":2,\"result\":{\"account\":{\"type\":\"chatgpt\"}}}' '{\"id\":3,\"result\":{\"data\":[{\"model\":\"gpt-6.2-sol\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"medium\"}]}],\"nextCursor\":null}}'\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let catalog = codex_model_catalog(script.to_str().unwrap(), &root).unwrap();
+        assert_eq!(
+            catalog_supports(Some(&catalog), "gpt-6.2-sol", "medium"),
+            Some(true)
+        );
+        assert_eq!(catalog["fpasotermAccountType"], "chatgpt");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_state_updates_are_serialized_across_workflows() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-state-lock-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let mut workers = Vec::new();
+        for branch in ["feature/a", "feature/b"] {
+            let root = root.clone();
+            workers.push(thread::spawn(move || {
+                let _lock = lock_workflow_state(&root, false).unwrap();
+                let mut state = read_state(&root).unwrap();
+                thread::sleep(Duration::from_millis(50));
+                let workflow = workflow_paths(&root, branch);
+                state.workflows.insert(workflow.key.clone(), workflow);
+                write_state(&root, &state, false).unwrap();
+            }));
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(read_state(&root).unwrap().workflows.len(), 2);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5228,6 +5852,38 @@ sandbox_mode = "danger-full-access"
     }
 
     #[test]
+    fn review_copy_sends_osc_even_when_local_clipboard_fails() {
+        let sent = std::cell::RefCell::new(String::new());
+        let order = std::cell::RefCell::new(Vec::new());
+        let copied = deliver_review_copy(
+            "review text",
+            true,
+            |encoded| {
+                order.borrow_mut().push("terminal");
+                *sent.borrow_mut() = encoded.to_string();
+                Ok(())
+            },
+            |_| {
+                order.borrow_mut().push("local");
+                Err("no clipboard helper".to_string())
+            },
+        )
+        .unwrap();
+        assert!(!copied);
+        assert_eq!(*order.borrow(), vec!["local", "terminal"]);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(sent.borrow().as_bytes())
+                .unwrap(),
+            b"review text"
+        );
+        assert!(
+            deliver_review_copy("review", false, |_| Ok(()), |_| Err("unavailable".into()))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn review_copy_supports_legacy_transcripts_without_falling_back_for_native_reviews() {
         let worktree = env::temp_dir().join(format!(
             "fpasoterm-review-copy-{}-{}",
@@ -5314,6 +5970,65 @@ sandbox_mode = "danger-full-access"
         options.review_status = Some(artifacts.status);
         assert!(review_artifacts_from_options(&workflow, &options).is_err());
         assert_eq!(fs::read_to_string(outside).unwrap(), "outside");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn review_reservation_rejects_worktree_symlink_before_writing() {
+        use std::os::unix::fs::symlink;
+        let parent = env::temp_dir().join(format!(
+            "fpasoterm-review-path-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let root = parent.join("project");
+        let outside = parent.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        run_git(&root, &["config", "commit.gpgsign", "false"], false).unwrap();
+        fs::write(root.join("file"), "base").unwrap();
+        run_git(&root, &["add", "file"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "base"], false).unwrap();
+        run_git(&root, &["checkout", "-qb", "dangerous-review"], false).unwrap();
+        symlink(&outside, root.join(".codex")).unwrap();
+        run_git(&root, &["add", "-f", ".codex"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "symlink"], false).unwrap();
+        run_git(&root, &["checkout", "-q", "main"], false).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("review/remote/test".to_string());
+        options.source_ref = Some("refs/heads/dangerous-review".to_string());
+        options.launch = false;
+        start(&root, &options).unwrap();
+        let error = sync_review(&root, &options).unwrap_err();
+        assert!(error.contains("artifacts must remain"), "{error}");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_git_excludes_are_never_overwritten() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-exclude-bytes-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q"], false).unwrap();
+        let exclude = root.join(".git/info/exclude");
+        let original = b"*.tmp\n\xff-pattern\n";
+        fs::write(&exclude, original).unwrap();
+        assert!(exclude_remote_review_artifacts(&root, false).is_err());
+        assert_eq!(fs::read(&exclude).unwrap(), original);
         fs::remove_dir_all(root).unwrap();
     }
 
