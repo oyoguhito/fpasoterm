@@ -11815,16 +11815,17 @@ fn write_windows_clipboard_with_powershell(text: &str) -> Result<(), String> {
 // Wayland clipboard helpers can remain alive as the selection owner. Check
 // immediate failures without waiting indefinitely for an owner to exit.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn wait_for_wayland_clipboard(
+fn wait_for_clipboard_owner(
     mut child: std::process::Child,
+    program: &str,
     timeout: Duration,
 ) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(format!("wl-copy exited with {status}")),
-            Err(error) => return Err(format!("wl-copy: {error}")),
+            Ok(Some(status)) => return Err(format!("{program} exited with {status}")),
+            Err(error) => return Err(format!("{program}: {error}")),
             Ok(None) if Instant::now() >= deadline => {
                 // Reap it when the clipboard owner eventually exits, without
                 // holding up the workflow menu or the GUI thread.
@@ -11867,18 +11868,13 @@ fn write_clipboard_with_commands(commands: &[(&str, &[&str])], text: &str) -> Re
 
                 #[cfg(all(unix, not(target_os = "macos")))]
                 {
-                    if *program == "wl-copy" {
-                        match wait_for_wayland_clipboard(child, Duration::from_millis(500)) {
+                    {
+                        match wait_for_clipboard_owner(child, program, Duration::from_millis(500)) {
                             Ok(()) => return Ok(()),
                             Err(error) => errors.push(error),
                         }
                         continue;
                     }
-
-                    // xclip/xsel commonly remain alive as the clipboard owner. Waiting for
-                    // them blocks the Tauri command and freezes the UI, so success is spawn
-                    // plus stdin delivery on Unix desktops.
-                    return Ok(());
                 }
 
                 #[cfg(any(not(unix), target_os = "macos"))]
@@ -13842,22 +13838,24 @@ mod tests {
             .spawn()
             .unwrap();
         let started = Instant::now();
-        assert!(wait_for_wayland_clipboard(owner, Duration::from_millis(60)).is_ok());
+        assert!(wait_for_clipboard_owner(owner, "test", Duration::from_millis(60)).is_ok());
         assert!(started.elapsed() < Duration::from_millis(700));
         let failed = Command::new("sh")
             .args(["-c", "exit 7"])
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        assert!(wait_for_wayland_clipboard(failed, Duration::from_secs(1))
-            .unwrap_err()
-            .contains("7"));
+        assert!(
+            wait_for_clipboard_owner(failed, "test", Duration::from_secs(1))
+                .unwrap_err()
+                .contains("7")
+        );
         let success = Command::new("sh")
             .args(["-c", "exit 0"])
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        assert!(wait_for_wayland_clipboard(success, Duration::from_secs(1)).is_ok());
+        assert!(wait_for_clipboard_owner(success, "test", Duration::from_secs(1)).is_ok());
     }
 
     #[test]

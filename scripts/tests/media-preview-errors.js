@@ -24,6 +24,9 @@ const context = {
   setScreenVideoFeedback: (text) => feedback.push(text),
 };
 vm.runInNewContext(source.slice(start, end), context);
+handlers.load();
+assert.deepEqual(feedback, ['Screenshot preview ready']);
+feedback.length = 0;
 handlers.error();
 assert.deepEqual(feedback, ['screenshot-list', 'Preview unavailable']);
 assert.match(context.diagnosticsElement.value, /Cannot decode this screenshot.*broken\.png/s);

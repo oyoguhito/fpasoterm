@@ -5,6 +5,7 @@
 //! fpasoterm windows through `current_exe()` without depending on npm's .cmd
 //! launchers or on a separately installed Node runtime.
 
+use base64::Engine;
 #[cfg(any(windows, test))]
 use encoding_rs::SHIFT_JIS;
 use serde::{Deserialize, Serialize};
@@ -895,10 +896,37 @@ fn init(root: &Path, options: &Options) -> Result<(), String> {
     ensure_config(root, options)
 }
 
+// Remote reviews must not alter a tracked Codex configuration. Ignore only
+// files owned by this workflow; Git's common exclude applies to its worktrees.
+fn exclude_remote_review_artifacts(root: &Path, dry_run: bool) -> Result<(), String> {
+    let exclusion = command_text("git", &["rev-parse", "--git-path", "info/exclude"], root)?;
+    let exclusion = absolute_from(root, Path::new(&exclusion));
+    let current = fs::read_to_string(&exclusion).unwrap_or_default();
+    let mut next = current.clone();
+    for entry in [
+        "/.codex/fpasoterm-agent-workflow.json",
+        "/.codex/fpasoterm-agent-workflow/",
+    ] {
+        if !current.lines().any(|line| line == entry) {
+            if !next.is_empty() && !next.ends_with('\n') {
+                next.push('\n');
+            }
+            next.push_str(entry);
+            next.push('\n');
+        }
+    }
+    if next != current {
+        write_file(&exclusion, &next, dry_run)?;
+    }
+    Ok(())
+}
+
 fn start(root: &Path, options: &Options) -> Result<(), String> {
     let branch = require_branch(options)?;
     if options.source_ref.is_none() {
         ensure_config(root, options)?;
+    } else {
+        exclude_remote_review_artifacts(root, options.dry_run)?;
     }
     if !(options.dry_run && options.source_ref.is_some())
         && !git_success(
@@ -1712,7 +1740,20 @@ fn copy_review_result(root: &Path, branch: &str, locale: &str) -> Result<PathBuf
     if contents.trim().is_empty() {
         return Err(format!("Review result is empty: {}", source.display()));
     }
-    super::clipboard_write_cli(contents)?;
+    super::clipboard_write_cli(contents.clone())?;
+    // In fpasoterm, retain the same text for the user-gesture-based host
+    // clipboard action as well. Crostini's local selection and the host
+    // clipboard do not necessarily share an owner.
+    if cfg!(all(unix, not(target_os = "macos")))
+        && env::var("TERM_PROGRAM").as_deref() == Ok("fpasoterm")
+        && io::stdout().is_terminal()
+        && contents.len() <= 65536
+    {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(contents.as_bytes());
+        print!("\x1b]52;c;{encoded}\x07");
+        io::stdout().flush().map_err(|error| error.to_string())?;
+        println!("{}", text(locale, "If host paste does not update, choose Copy Last OSC 52 from the fpasoterm window menu.", "貼り付けが更新されない場合は、fpasoterm のウィンドウメニューで Copy Last OSC 52 を選んでください。"));
+    }
     Ok(source)
 }
 
@@ -3154,6 +3195,7 @@ fn review_remote_target(root: &Path, target_input: &str, options: &Options) -> R
         }
     }
     let branch = target.workflow_branch();
+    exclude_remote_review_artifacts(root, options.dry_run)?;
     let _lock = if options.dry_run {
         None
     } else {
@@ -3886,6 +3928,7 @@ fn guided_session(
             continue;
         }
         let root = prompt_project_directory(&root, &locale)?;
+        *project = root.clone();
         println!(
             "{}: {} ({})",
             text(&locale, "Selected project", "対象プロジェクト"),
@@ -4977,6 +5020,18 @@ sandbox_mode = "danger-full-access"
             .status()
             .unwrap()
             .success());
+        let empty_excludes = parent.join("empty-global-excludes");
+        fs::write(&empty_excludes, "").unwrap();
+        run_git(
+            &root,
+            &[
+                "config",
+                "core.excludesFile",
+                empty_excludes.to_str().unwrap(),
+            ],
+            false,
+        )
+        .unwrap();
         run_git(
             &root,
             &["checkout", "-qb", "feature/test", "origin/feature/test"],
@@ -5000,6 +5055,31 @@ sandbox_mode = "danger-full-access"
             "sandbox_mode = \"read-only\"\n"
         );
         let artifacts = review_artifacts(&workflow);
+        for checkout in [
+            &root,
+            Path::new(&workflow.develop),
+            Path::new(&workflow.review),
+        ] {
+            let generated = checkout.join(".codex/fpasoterm-agent-workflow/reviews/test.log");
+            fs::create_dir_all(generated.parent().unwrap()).unwrap();
+            fs::write(&generated, "generated").unwrap();
+            let status = command_text(
+                "git",
+                &["status", "--porcelain", "--untracked-files=all"],
+                checkout,
+            )
+            .unwrap();
+            assert!(!status.contains("fpasoterm-agent-workflow"), "{status}");
+        }
+        fs::write(root.join(".codex/unrelated.toml"), "user data").unwrap();
+        let status = command_text(
+            "git",
+            &["status", "--porcelain", "--untracked-files=all"],
+            &root,
+        )
+        .unwrap();
+        assert!(status.contains(".codex/unrelated.toml"), "{status}");
+        fs::remove_file(root.join(".codex/unrelated.toml")).unwrap();
         let original_review =
             command_text("git", &["rev-parse", "HEAD"], Path::new(&workflow.review)).unwrap();
         let active =

@@ -1720,6 +1720,8 @@ function showScreenMediaPreview({ kind, mimeType, dataBase64 }) {
 screenScreenshotPreviewElement?.addEventListener('load', () => {
   if (!screenScreenshotPreviewElement.hidden && diagnosticsPanelMode === 'screen-video') {
     setScreenVideoFeedback('Video preview ready');
+  } else if (!screenScreenshotPreviewElement.hidden && diagnosticsPanelMode === 'screen-screenshot') {
+    setScreenScreenshotFeedback('Screenshot preview ready');
   }
 });
 
