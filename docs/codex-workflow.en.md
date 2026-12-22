@@ -69,11 +69,15 @@ A project is the Git checkout that owns the remote and saved workflow state. An 
 
 Guided **7** is read-only: it shows values written in the selected project's Codex config, saved Develop / Review locations, Review state and recorded model, and missing worktrees. After a completed Review, choose **10** to copy the result; choose **5** to resume an interrupted one. The config-file values displayed here are not the effective Review permissions.
 
+New worktrees live alongside the source project under `fpasoterm-worktrees/<project>/`, with names such as `review-pr-99-<id>/review` and `develop-<branch>-<id>/develop`. Existing legacy directories remain in place and continue to be reused. Guided 7 shows the actual paths and checked-out branch or detached commit.
+
 The workflow requests Codex account and model-list metadata without generating a model response. It blocks launch when Codex reports API-key authentication to avoid unintentional usage-based billing. If it cannot verify the list, it says so. The list may itself be cached and cannot guarantee actual access, quota or pricing; check your account and billing before starting.
 
 When finished, Guided **11** closes a selected workflow. Close all Develop and Review windows first, then inspect and confirm the paths. It uses `git worktree remove`, keeps branches, and moves workflow Review and feedback records under the source project's `.codex/fpasoterm-agent-workflow/closed/`, printing their location. Archived records are no longer selectable through Guided 10. Uncommitted or untracked files, ignored files other than generated settings and workflow records, and active or reserved Reviews block removal. Not every process using a worktree can be detected, so close its windows first. Worktrees can be recreated from their branches. Guided **0** still only exits the menu.
 
 Removal is also blocked if a worktree commit is unreachable from every Git ref, or its directory is missing while Git still registers it. The command does not automatically prune registrations or repair a broken `.git` file.
+
+For newly managed worktrees, generated Codex settings are checked against their recorded creation hashes, even if the source settings later change or are restored. Legacy workflows are checked against the saved managed hash or the source settings, and are kept if neither can establish a match. `restore` preserves the saved workflow list.
 
 Review and resumed Review explicitly use `--sandbox read-only --ask-for-approval never`, regardless of Develop's write permissions. Guided remote reviews use dedicated refs and detached worktrees without moving local branches of the same name. Previously saved workflows remain selectable.
 

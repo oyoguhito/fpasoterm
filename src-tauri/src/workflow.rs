@@ -104,6 +104,10 @@ struct Workflow {
     created_at: String,
     #[serde(default)]
     remote_source: Option<String>,
+    #[serde(default)]
+    develop_config_sha256: Option<String>,
+    #[serde(default)]
+    review_config_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -826,15 +830,44 @@ fn workflow_key(branch: &str) -> String {
 }
 
 fn workflow_paths(root: &Path, branch: &str) -> Workflow {
+    workflow_paths_with_layout(root, branch, false)
+}
+
+fn workflow_paths_with_layout(root: &Path, branch: &str, legacy: bool) -> Workflow {
     let key = workflow_key(branch);
     let parent = root.parent().unwrap_or(root);
     let name = root
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("project");
-    let worktree_root = parent
-        .join(format!(".{name}-fpasoterm-worktrees"))
-        .join(&key);
+    let worktree_root = if legacy {
+        parent
+            .join(format!(".{name}-fpasoterm-worktrees"))
+            .join(&key)
+    } else {
+        let (kind, label) = if let Some(number) = branch.strip_prefix("review/remote/pr-") {
+            ("review-pr", number.to_string())
+        } else if let Some(remote) = branch.strip_prefix("review/remote/branch/") {
+            ("review-branch", remote.to_string())
+        } else {
+            ("develop", branch.to_string())
+        };
+        let clean: String = label
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .take(40)
+            .collect();
+        parent
+            .join("fpasoterm-worktrees")
+            .join(name)
+            .join(format!("{kind}-{clean}-{}", &sha256(branch)[..8]))
+    };
     Workflow {
         branch: branch.to_string(),
         base: String::new(),
@@ -844,7 +877,19 @@ fn workflow_paths(root: &Path, branch: &str) -> Workflow {
         review: normalized_path_string(&worktree_root.join("review")),
         created_at: now_id(),
         remote_source: None,
+        develop_config_sha256: None,
+        review_config_sha256: None,
     }
+}
+
+fn expected_workflow_location(root: &Path, workflow: &Workflow) -> bool {
+    [false, true].into_iter().any(|legacy| {
+        let expected = workflow_paths_with_layout(root, &workflow.branch, legacy);
+        workflow.key == expected.key
+            && workflow.worktree_root == expected.worktree_root
+            && workflow.develop == expected.develop
+            && workflow.review == expected.review
+    })
 }
 
 fn normalized_path_string(path: &Path) -> String {
@@ -911,7 +956,23 @@ fn verify_worktree(path: &Path, source: &Path, label: &str) -> Result<(), String
 
 // Only managed worktrees with no user changes can be closed. Git's ordinary
 // worktree remove deletes ignored files, so examine those separately as well.
-fn check_worktree_for_close(root: &Path, path: &Path) -> Result<(), String> {
+fn config_matches_hash(path: &Path, expected: &str) -> bool {
+    if !fs::symlink_metadata(path.parent().unwrap_or(path)).is_ok_and(|m| m.file_type().is_dir())
+        || !fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+    {
+        return false;
+    }
+    fs::read_to_string(path)
+        .ok()
+        .is_some_and(|contents| sha256(&contents) == expected)
+}
+
+fn check_worktree_for_close(
+    root: &Path,
+    path: &Path,
+    config_sha256: Option<&str>,
+    legacy_config_sha256: Option<&str>,
+) -> Result<(), String> {
     verify_worktree(path, root, "Workflow worktree")?;
     let flags = Command::new("git")
         .args(["ls-files", "-v", "-z"])
@@ -1038,10 +1099,19 @@ fn check_worktree_for_close(root: &Path, path: &Path) -> Result<(), String> {
             && fs::read(&candidate).ok().as_deref() == Some(GENERATED_AGENTS.as_bytes());
         let generated_config = name == ".codex/config.toml"
             && is_plain
-            && fs::read(&candidate)
-                .ok()
-                .zip(fs::read(root.join(name)).ok())
-                .is_some_and(|(a, b)| a == b);
+            && match config_sha256 {
+                Some(expected) => config_matches_hash(&candidate, expected),
+                // Legacy workflows have no creation hash; refuse removal unless
+                // their config matches the saved managed hash or the source copy.
+                None => {
+                    legacy_config_sha256
+                        .is_some_and(|expected| config_matches_hash(&candidate, expected))
+                        || fs::read(&candidate)
+                            .ok()
+                            .zip(fs::read(root.join(name)).ok())
+                            .is_some_and(|(a, b)| a == b)
+                }
+            };
         if !generated_agents && !generated_config {
             return Err(format!(
                 "Ignored file must be preserved before closing the worktree: {}",
@@ -1183,16 +1253,27 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
             options.base
         ));
     }
-    let mut workflow = workflow_paths(root, &branch);
+    let saved = read_state(root)?
+        .workflows
+        .get(&workflow_key(&branch))
+        .cloned();
+    let mut workflow = saved
+        .clone()
+        .unwrap_or_else(|| workflow_paths(root, &branch));
+    workflow.worktree_root = normalized_path_string(Path::new(&workflow.worktree_root));
+    workflow.develop = normalized_path_string(Path::new(&workflow.develop));
+    workflow.review = normalized_path_string(Path::new(&workflow.review));
+    if workflow.branch != branch || !expected_workflow_location(root, &workflow) {
+        return Err("Saved workflow paths do not match an expected worktree location.".to_string());
+    }
+    if saved.is_some() && workflow.remote_source != options.source_ref {
+        return Err(
+            "The workflow name is already used by a different source; refusing to reuse it."
+                .to_string(),
+        );
+    }
     workflow.base = options.base.clone();
     workflow.remote_source = options.source_ref.clone();
-    if workflow.remote_source.is_some() {
-        if let Some(existing) = read_state(root)?.workflows.get(&workflow.key) {
-            if existing.remote_source.as_deref() != workflow.remote_source.as_deref() {
-                return Err("The remote review name is already used by another workflow; refusing to reuse it.".to_string());
-            }
-        }
-    }
     let root_path = PathBuf::from(&workflow.worktree_root);
     let develop = PathBuf::from(&workflow.develop);
     let review = PathBuf::from(&workflow.review);
@@ -1304,6 +1385,18 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
         if workflow.remote_source.is_none() {
             ensure_generated_worktree_config(root, &develop, false)?;
             ensure_generated_worktree_config(root, &review, false)?;
+            if workflow.develop_config_sha256.is_none() {
+                workflow.develop_config_sha256 = Some(sha256(
+                    &fs::read_to_string(develop.join(".codex/config.toml"))
+                        .map_err(|e| e.to_string())?,
+                ));
+            }
+            if workflow.review_config_sha256.is_none() {
+                workflow.review_config_sha256 = Some(sha256(
+                    &fs::read_to_string(review.join(".codex/config.toml"))
+                        .map_err(|e| e.to_string())?,
+                ));
+            }
         }
         let _state_lock = lock_workflow_state(root, false)?;
         let mut state = read_state(root)?;
@@ -1313,8 +1406,14 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
         write_state(root, &state, false)?;
     }
     println!(
-        "workflow {}:\n  develop: {}\n  review:  {}",
-        workflow.key, workflow.develop, workflow.review
+        "workflow branch: {}\n  source ref: {}\n  develop: {}\n  review:  {}",
+        workflow.branch,
+        workflow
+            .remote_source
+            .as_deref()
+            .unwrap_or(&workflow.branch),
+        workflow.develop,
+        workflow.review
     );
     if options.launch && !options.dry_run {
         open_windows(root, &workflow, options, WindowAction::Start, None)?;
@@ -1415,12 +1514,42 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
         guard_review_refresh(&workflow, true)?;
     }
     if !options.dry_run && workflow.remote_source.is_none() {
+        let config_created = !review.join(".codex/config.toml").exists();
         ensure_generated_worktree_config(root, &review, false)?;
+        if config_created || workflow.review_config_sha256.is_none() {
+            let contents =
+                fs::read_to_string(review.join(".codex/config.toml")).map_err(|e| e.to_string())?;
+            let _state_lock = lock_workflow_state(root, false)?;
+            let mut state = read_state(root)?;
+            let saved = state
+                .workflows
+                .get_mut(&workflow.key)
+                .ok_or("Workflow disappeared while saving its generated configuration")?;
+            saved.review_config_sha256 = Some(sha256(&contents));
+            write_state(root, &state, false)?;
+        }
     }
     if options.launch && !options.dry_run {
         let launch_id = now_id();
         let commit = command_text("git", &["rev-parse", "HEAD"], &review)?;
-        let status = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "reviewModel": options.review_model, "reviewEffort": options.review_effort, "attempt": 1, "handoff": options.handoff, "inProgress": false, "succeeded": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds()});
+        let base_commit = command_text(
+            "git",
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("{}^{{commit}}", workflow.base),
+            ],
+            &review,
+        )?;
+        println!(
+            "Review worktree: {}\nReview source: {}\nReview commit: {}\nComparison base: {} ({})",
+            review.display(),
+            review_ref,
+            commit,
+            workflow.base,
+            base_commit
+        );
+        let status = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "baseCommit": base_commit, "reviewCommit": commit, "reviewModel": options.review_model, "reviewEffort": options.review_effort, "attempt": 1, "handoff": options.handoff, "inProgress": false, "succeeded": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds()});
         write_json(&artifacts.status, &status, false)?;
         let mut launched = options.clone();
         launched.review_launch_id = Some(launch_id);
@@ -2721,6 +2850,43 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
             return Err("Review worktree revision changed after the interruption. Start a new sync-review instead.".to_string());
         }
     }
+    let use_saved_base = resume || reserved;
+    let base_name = if use_saved_base {
+        prior
+            .get("base")
+            .and_then(Value::as_str)
+            .unwrap_or(&workflow.base)
+    } else {
+        &workflow.base
+    };
+    let saved_base_commit = if use_saved_base {
+        prior.get("baseCommit").and_then(Value::as_str)
+    } else {
+        None
+    };
+    if saved_base_commit.is_some_and(|commit| {
+        !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        return Err(
+            "The saved Review base commit is invalid; refusing to launch Codex.".to_string(),
+        );
+    }
+    if use_saved_base && saved_base_commit.is_none() {
+        eprintln!("This older Review did not record a base commit; its saved base ref will be resolved again.");
+    }
+    let base_to_resolve = saved_base_commit.unwrap_or(base_name);
+    if !valid_branch_name(base_to_resolve) {
+        return Err("The saved Review base is invalid; refusing to launch Codex.".to_string());
+    }
+    let base_commit = command_text(
+        "git",
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("{base_to_resolve}^{{commit}}"),
+        ],
+        &review,
+    )?;
     if resume {
         let mut file = OpenOptions::new()
             .append(true)
@@ -2752,7 +2918,7 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
             "The saved Review reasoning effort is invalid; refusing to launch Codex.".to_string(),
         );
     }
-    let started = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "reviewEffort": review_effort, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": true, "succeeded": false, "pid": std::process::id(), "startedAt": now_id()});
+    let started = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": base_name, "baseCommit": base_commit, "reviewCommit": review_commit, "reviewModel": review_model, "reviewEffort": review_effort, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": true, "succeeded": false, "pid": std::process::id(), "startedAt": now_id()});
     write_json(&artifacts.status, &started, false)?;
     drop(reservation_lock);
     println!(
@@ -2779,7 +2945,7 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
         .unwrap_or_else(|| "codex".to_string());
     let arguments = review_codex_arguments(
         &review,
-        &workflow.base,
+        &base_commit,
         &locale,
         resume,
         &review_summary_path(&artifacts),
@@ -2789,7 +2955,7 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
     let exit_code = match run_codex_to_log(&codex, &arguments, &review, &artifacts.report, resume) {
         Ok(code) => code,
         Err(error) => {
-            let failed = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "reviewEffort": review_effort, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff, "inProgress": false, "succeeded": false, "error": error});
+            let failed = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": base_name, "baseCommit": base_commit, "reviewCommit": review_commit, "reviewModel": review_model, "reviewEffort": review_effort, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff, "inProgress": false, "succeeded": false, "error": error});
             write_json(&artifacts.status, &failed, false)?;
             return Err(error);
         }
@@ -2797,7 +2963,7 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
     let summary = review_summary_path(&artifacts);
     let observed_models = review_session_models(&codex_home(), &artifacts.report);
     println!("{}", review_models_text(&observed_models, &locale));
-    let status = json!({ "observedReviewModels": observed_models, "version": 2, "report": artifacts.report, "summary": summary, "branch": workflow.branch, "base": workflow.base, "reviewCommit": review_commit, "reviewModel": review_model, "reviewEffort": review_effort, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
+    let status = json!({ "observedReviewModels": observed_models, "version": 2, "report": artifacts.report, "summary": summary, "branch": workflow.branch, "base": base_name, "baseCommit": base_commit, "reviewCommit": review_commit, "reviewModel": review_model, "reviewEffort": review_effort, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff || prior.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "completedAt": now_id(), "exitCode": exit_code, "signal": Value::Null, "error": Value::Null, "succeeded": exit_code == 0 });
     write_json(&artifacts.status, &status, false)?;
     if exit_code != 0 {
         let hint = codex_failure_hint(&artifacts.report);
@@ -2976,11 +3142,7 @@ fn close_worktree_exists(root: &Path, path: &Path) -> Result<bool, String> {
 
 fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String> {
     let workflow = workflow_from_state(root, branch)?;
-    let expected = workflow_paths(root, branch);
-    if workflow.worktree_root != expected.worktree_root
-        || workflow.develop != expected.develop
-        || workflow.review != expected.review
-    {
+    if workflow.branch != branch || !expected_workflow_location(root, &workflow) {
         return Err(
             "Saved worktree paths do not match this workflow; refusing removal.".to_string(),
         );
@@ -3006,16 +3168,27 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
     };
     check_close_tasks(&workflow, false)?;
     let roles = [
-        ("develop", PathBuf::from(&workflow.develop)),
-        ("review", PathBuf::from(&workflow.review)),
+        (
+            "develop",
+            PathBuf::from(&workflow.develop),
+            workflow.develop_config_sha256.as_deref(),
+        ),
+        (
+            "review",
+            PathBuf::from(&workflow.review),
+            workflow.review_config_sha256.as_deref(),
+        ),
     ];
-    for (_, path) in &roles {
+    let legacy_hash = read_state(root)?.config.and_then(|config| {
+        (!config.managed_content_sha256.is_empty()).then_some(config.managed_content_sha256)
+    });
+    for (_, path, config_hash) in &roles {
         if close_worktree_exists(root, path)? {
-            check_worktree_for_close(root, path)?;
+            check_worktree_for_close(root, path, *config_hash, legacy_hash.as_deref())?;
         }
     }
     if dry_run {
-        for (role, path) in &roles {
+        for (role, path, _) in &roles {
             if close_worktree_exists(root, path)? {
                 println!(
                     "would preserve workflow records and remove {role}: {}",
@@ -3044,12 +3217,12 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
     archive.push(format!("{}-{}", workflow.key, now_id()));
     fs::create_dir(&archive).map_err(|e| format!("Cannot create {}: {e}", archive.display()))?;
     check_close_tasks(&workflow, true)?;
-    for (role, path) in &roles {
+    for (role, path, config_hash) in &roles {
         if !close_worktree_exists(root, path)? {
             continue;
         }
         check_close_tasks(&workflow, false)?;
-        check_worktree_for_close(root, path)?;
+        check_worktree_for_close(root, path, *config_hash, legacy_hash.as_deref())?;
         let codex = path.join(".codex");
         if codex.exists()
             && !fs::symlink_metadata(&codex)
@@ -3164,7 +3337,7 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
     }
     guard_other_reviews(&workflow, &artifacts.status, true)?;
     let launch_id = now_id();
-    let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "reviewCommit": commit, "reviewModel": metadata.get("reviewModel"), "reviewEffort": metadata.get("reviewEffort"), "attempt": metadata.get("attempt").and_then(Value::as_u64).unwrap_or(1) + 1, "handoff": options.handoff || metadata.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds(), "resumedAt": now_id() });
+    let status = json!({ "version": 2, "report": artifacts.report, "branch": workflow.branch, "base": metadata.get("base").and_then(Value::as_str).unwrap_or(&workflow.base), "baseCommit": metadata.get("baseCommit"), "reviewCommit": commit, "reviewModel": metadata.get("reviewModel"), "reviewEffort": metadata.get("reviewEffort"), "attempt": metadata.get("attempt").and_then(Value::as_u64).unwrap_or(1) + 1, "handoff": options.handoff || metadata.get("handoff").and_then(Value::as_bool).unwrap_or(false), "inProgress": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds(), "resumedAt": now_id() });
     write_json(&artifacts.status, &status, false)?;
     drop(reservation_lock);
     let mut resumed = options.clone();
@@ -3544,6 +3717,14 @@ fn status(root: &Path, options: &Options) -> Result<(), String> {
                     text(&locale, "Missing worktree", "worktree が見つかりません"),
                     path
                 );
+            } else if let Ok(commit) =
+                command_text("git", &["rev-parse", "--short", "HEAD"], Path::new(path))
+            {
+                let branch = command_text("git", &["branch", "--show-current"], Path::new(path))
+                    .ok()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| "detached".to_string());
+                println!("    {role} checkout: {branch} ({commit})");
             }
         }
         if let Some((artifacts, metadata)) = latest_review(workflow)? {
@@ -3560,6 +3741,16 @@ fn status(root: &Path, options: &Options) -> Result<(), String> {
                     &locale
                 )
             );
+            if let Some(base) = metadata.get("base").and_then(Value::as_str) {
+                let commit = metadata
+                    .get("baseCommit")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unrecorded");
+                println!(
+                    "    {}: {base} ({commit})",
+                    text(&locale, "Review comparison base", "Review の比較先")
+                );
+            }
             if metadata.get("launching").and_then(Value::as_bool) != Some(true)
                 && !feedback_still_running(&metadata)
                 && metadata.get("succeeded").and_then(Value::as_bool) != Some(true)
@@ -3589,8 +3780,8 @@ fn status(root: &Path, options: &Options) -> Result<(), String> {
 
 fn restore(root: &Path, options: &Options) -> Result<(), String> {
     let _state_lock = lock_workflow_state(root, options.dry_run)?;
-    let state = read_state(root)?;
-    let config = state.config.ok_or_else(|| {
+    let mut state = read_state(root)?;
+    let config = state.config.clone().ok_or_else(|| {
         format!(
             "No workflow-managed config state exists at {}",
             root.join(".codex").join(STATE_FILE).display()
@@ -3622,8 +3813,38 @@ fn restore(root: &Path, options: &Options) -> Result<(), String> {
         }
     }
     if !options.dry_run {
-        fs::remove_file(root.join(".codex").join(STATE_FILE))
-            .map_err(|error| format!("could not remove workflow state: {error}"))?;
+        // Older workflow records predate per-worktree hashes. Before removing
+        // the managed config metadata, retain it only for worktree files that
+        // still match that known generated content.
+        if !config.managed_content_sha256.is_empty() {
+            for workflow in state.workflows.values_mut() {
+                if !expected_workflow_location(root, workflow) {
+                    continue;
+                }
+                for (path, hash) in [
+                    (&workflow.develop, &mut workflow.develop_config_sha256),
+                    (&workflow.review, &mut workflow.review_config_sha256),
+                ] {
+                    let worktree = Path::new(path);
+                    if hash.is_none()
+                        && verify_worktree(worktree, root, "Workflow worktree").is_ok()
+                        && config_matches_hash(
+                            &worktree.join(".codex/config.toml"),
+                            &config.managed_content_sha256,
+                        )
+                    {
+                        *hash = Some(config.managed_content_sha256.clone());
+                    }
+                }
+            }
+        }
+        state.config = None;
+        if state.workflows.is_empty() && state.locale.is_none() {
+            fs::remove_file(root.join(".codex").join(STATE_FILE))
+                .map_err(|error| format!("could not remove workflow state: {error}"))?;
+        } else {
+            write_state(root, &state, false)?;
+        }
     }
     Ok(())
 }
@@ -5121,6 +5342,82 @@ mod tests {
     }
 
     #[test]
+    fn descriptive_worktree_names_keep_existing_legacy_worktrees() {
+        let parent = env::temp_dir().join(format!(
+            "fpasoterm-layout-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let root = parent.join("project");
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        run_git(&root, &["config", "commit.gpgsign", "false"], false).unwrap();
+        fs::write(root.join("file"), "base").unwrap();
+        run_git(&root, &["add", "file"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "base"], false).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("fix/v1.8.3-example".to_string());
+        options.launch = false;
+        start(&root, &options).unwrap();
+        let branch = options.branch.as_deref().unwrap();
+        let created = workflow_from_state(&root, branch).unwrap();
+        assert!(created.worktree_root.contains("fpasoterm-worktrees"));
+        assert!(created.worktree_root.contains("develop-fix-v1.8.3-example"));
+        let remote = workflow_paths(&root, "review/remote/pr-99");
+        assert!(remote.worktree_root.contains("review-pr-99-"));
+        let legacy = workflow_paths_with_layout(&root, branch, true);
+        fs::create_dir_all(&legacy.worktree_root).unwrap();
+        run_git(
+            &root,
+            &["worktree", "move", &created.develop, &legacy.develop],
+            false,
+        )
+        .unwrap();
+        run_git(
+            &root,
+            &["worktree", "move", &created.review, &legacy.review],
+            false,
+        )
+        .unwrap();
+        let mut state = read_state(&root).unwrap();
+        let saved = state.workflows.get_mut(&created.key).unwrap();
+        saved.worktree_root = legacy.worktree_root.clone();
+        saved.develop = legacy.develop.clone();
+        saved.review = legacy.review.clone();
+        write_state(&root, &state, false).unwrap();
+        start(&root, &options).unwrap();
+        let reused = workflow_from_state(&root, branch).unwrap();
+        assert_eq!(reused.develop, legacy.develop);
+        assert_eq!(reused.review, legacy.review);
+        assert!(!Path::new(&created.develop).exists());
+        let original_source_config = fs::read_to_string(root.join(".codex/config.toml")).unwrap();
+        let mut state = read_state(&root).unwrap();
+        let saved = state.workflows.get_mut(&created.key).unwrap();
+        saved.develop_config_sha256 = None;
+        saved.review_config_sha256 = None;
+        write_state(&root, &state, false).unwrap();
+        fs::write(root.join(".codex/config.toml"), "changed after creation\n").unwrap();
+        close_workflow(&root, branch, true).unwrap();
+        fs::write(root.join(".codex/config.toml"), original_source_config).unwrap();
+        let mut restore_options = options.clone();
+        restore_options.yes = true;
+        restore(&root, &restore_options).unwrap();
+        let restored = workflow_from_state(&root, branch).unwrap();
+        assert!(
+            restored.develop_config_sha256.is_some() && restored.review_config_sha256.is_some()
+        );
+        close_workflow(&root, branch, false).unwrap();
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
     fn close_preserves_records_and_refuses_user_files_or_active_reviews() {
         let parent = env::temp_dir().join(format!(
             "fpasoterm-close-{}-{}",
@@ -5206,6 +5503,28 @@ mod tests {
             .contains("Ignored file"));
         assert!(develop.exists() && review.exists());
         fs::remove_file(develop.join(".codex/user-notes")).unwrap();
+        let original_generated_config =
+            fs::read_to_string(develop.join(".codex/config.toml")).unwrap();
+        let mut restore_options = options.clone();
+        restore_options.yes = true;
+        restore(&root, &restore_options).unwrap();
+        assert!(!root.join(".codex/config.toml").exists());
+        assert!(workflow_from_state(&root, "feature/close").is_ok());
+        close_workflow(&root, "feature/close", true).unwrap();
+        fs::write(root.join(".codex/config.toml"), "changed source settings\n").unwrap();
+        fs::write(
+            develop.join(".codex/config.toml"),
+            "changed source settings\n",
+        )
+        .unwrap();
+        assert!(close_workflow(&root, "feature/close", false)
+            .unwrap_err()
+            .contains("Ignored file"));
+        fs::write(
+            develop.join(".codex/config.toml"),
+            original_generated_config,
+        )
+        .unwrap();
         let temporarily_moved = review.with_extension("temporarily-moved");
         fs::rename(&review, &temporarily_moved).unwrap();
         assert!(close_workflow(&root, "feature/close", false)
@@ -5300,6 +5619,8 @@ sandbox_mode = "danger-full-access"
                 review: String::new(),
                 created_at: String::new(),
                 remote_source: None,
+                develop_config_sha256: None,
+                review_config_sha256: None,
             },
             Workflow {
                 branch: "feat/second".to_string(),
@@ -5310,6 +5631,8 @@ sandbox_mode = "danger-full-access"
                 review: String::new(),
                 created_at: String::new(),
                 remote_source: None,
+                develop_config_sha256: None,
+                review_config_sha256: None,
             },
         ];
         assert_eq!(
@@ -5964,6 +6287,8 @@ sandbox_mode = "danger-full-access"
             review: root.to_string_lossy().to_string(),
             created_at: String::new(),
             remote_source: None,
+            develop_config_sha256: None,
+            review_config_sha256: None,
         };
         let mut options = Options::defaults();
         options.review_report = Some(artifacts.report);
@@ -6011,6 +6336,68 @@ sandbox_mode = "danger-full-access"
         let error = sync_review(&root, &options).unwrap_err();
         assert!(error.contains("artifacts must remain"), "{error}");
         assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delayed_review_uses_the_reserved_base_commit_after_state_changes() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = env::temp_dir().join(format!(
+            "fpasoterm-reserved-base-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let root = parent.join("project");
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        run_git(&root, &["config", "commit.gpgsign", "false"], false).unwrap();
+        fs::write(root.join("file"), "base").unwrap();
+        run_git(&root, &["add", "file"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "base"], false).unwrap();
+        let old_base = command_text("git", &["rev-parse", "HEAD"], &root).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("feature/test".to_string());
+        options.launch = false;
+        start(&root, &options).unwrap();
+        let workflow = workflow_from_state(&root, "feature/test").unwrap();
+        let artifacts = review_artifacts(&workflow);
+        let review_commit =
+            command_text("git", &["rev-parse", "HEAD"], Path::new(&workflow.review)).unwrap();
+        write_json(&artifacts.status, &json!({"report": artifacts.report, "base":"main", "baseCommit":old_base, "reviewCommit":review_commit, "launching":true, "launchingAt":1, "launchId":"delayed"}), false).unwrap();
+        fs::write(root.join("file"), "new base").unwrap();
+        run_git(&root, &["commit", "-qam", "new base"], false).unwrap();
+        run_git(&root, &["branch", "different-base"], false).unwrap();
+        let mut state = read_state(&root).unwrap();
+        state.workflows.get_mut(&workflow.key).unwrap().base = "different-base".to_string();
+        write_state(&root, &state, false).unwrap();
+        let arguments_file = parent.join("codex-args");
+        let fake = parent.join("fake-codex");
+        fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n",
+                shell_quote(&arguments_file.to_string_lossy())
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+        options.codex = Some(fake.to_string_lossy().to_string());
+        options.review_report = Some(artifacts.report.clone());
+        options.review_status = Some(artifacts.status.clone());
+        options.review_launch_id = Some("delayed".to_string());
+        capture_review(&root, &options).unwrap();
+        let args = fs::read_to_string(arguments_file).unwrap();
+        assert!(args.contains(&format!("--base\n{old_base}\n")), "{args}");
+        let final_status = read_json_value(&artifacts.status).unwrap();
+        assert_eq!(final_status["baseCommit"], old_base);
         fs::remove_dir_all(parent).unwrap();
     }
 

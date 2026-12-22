@@ -3505,7 +3505,15 @@ function processRuntimeOsc(data) {
   if (lastMatchEnd > 0) {
     pendingOscData = pendingOscData.slice(lastMatchEnd);
   }
-  if (pendingOscData.length > 8192 || !/\x1b\](777|52|7|133|7501|9|99);/.test(pendingOscData)) {
+  // OSC 52 payloads are base64 and may span many PTY chunks. Keep the
+  // incomplete sequence up to the configured decoded-byte limit rather than
+  // applying the much smaller limit used for ordinary runtime commands.
+  const osc52Start = pendingOscData.lastIndexOf('\x1b]52;');
+  if (osc52Start !== -1) {
+    pendingOscData = pendingOscData.slice(osc52Start);
+    const maxOsc52Characters = Math.ceil(osc52MaximumBytes() / 3) * 4 + 64;
+    if (pendingOscData.length > maxOsc52Characters) pendingOscData = pendingOscData.slice(-64);
+  } else if (pendingOscData.length > 8192 || !/\x1b\](777|52|7|133|7501|9|99);/.test(pendingOscData)) {
     pendingOscData = pendingOscData.slice(-64);
   }
 }
