@@ -3428,6 +3428,25 @@ fn select_review_model(
     }
 }
 
+fn review_model_recommendation(models: &[String], locale: &str) -> String {
+    match models.first() {
+        Some(model) => format!(
+            "{}",
+            text(
+                locale,
+                &format!("Suggested: 1) {model} (first in Codex's cached catalog order; not a review-quality ranking). Enter 1 to select it; Enter alone keeps the default."),
+                &format!("推奨候補: 1) {model}（Codex のキャッシュの候補順が先頭。レビュー品質の比較結果ではありません）。選ぶには 1、既定値を使うには Enter を入力してください。"),
+            )
+        ),
+        None => text(
+            locale,
+            "No model recommendation is available without Codex's local catalog; the default remains available.",
+            "Codex の候補一覧がないため、推奨モデルは表示できません。既定値は利用できます。",
+        )
+        .to_string(),
+    }
+}
+
 fn prompt_review_model(locale: &str, current: Option<&str>) -> Result<Option<String>, String> {
     let default = current.unwrap_or("Codex default");
     let models = cached_review_models(&codex_home());
@@ -3443,6 +3462,10 @@ fn prompt_review_model(locale: &str, current: Option<&str>) -> Result<Option<Str
             println!("  {}) {}", index + 1, model);
         }
     }
+    println!("{}", review_model_recommendation(&models, locale));
+    println!("{}", text(locale,
+        "For another perspective, you can choose a different model from Develop; different findings are not guaranteed.",
+        "別の観点を試したい場合は Develop と異なるモデルも選べます（異なる指摘が得られる保証はありません）。"));
     let selected = loop {
         let answer = prompt(text(
             locale,
@@ -4421,6 +4444,10 @@ sandbox_mode = "danger-full-access"
         .unwrap();
         let models = cached_review_models(&home);
         assert_eq!(models, vec!["gpt-a", "gpt-b"]);
+        let recommendation = review_model_recommendation(&models, "ja");
+        assert!(recommendation.contains("1) gpt-a"));
+        assert!(recommendation.contains("比較結果ではありません"));
+        assert!(review_model_recommendation(&[], "en").contains("No model recommendation"));
         assert_eq!(select_review_model("", None, &models), Ok(None));
         assert_eq!(
             select_review_model("", Some("configured"), &models),

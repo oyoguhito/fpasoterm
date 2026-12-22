@@ -69,6 +69,8 @@ A project is the Git checkout that owns the remote and saved workflow state. An 
 
 Guided **7** is read-only: it shows values written in the selected project's Codex config, saved Develop / Review locations, Review state and recorded model, and missing worktrees. After a completed Review, choose **10** to copy the result; choose **5** to resume an interrupted one. The config-file values displayed here are not the effective Review permissions.
 
+The suggested model is the first entry in Codex's local catalog order, not an independent review-quality ranking. Enter its number to select it; Enter alone continues to use the existing default. No model is suggested when the catalog is unavailable.
+
 Review and resumed Review explicitly use `--sandbox read-only --ask-for-approval never`, regardless of Develop's write permissions. Guided remote reviews use dedicated refs and detached worktrees without moving local branches of the same name. Previously saved workflows remain selectable.
 
 ## Window and automation boundary
