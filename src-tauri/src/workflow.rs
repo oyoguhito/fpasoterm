@@ -1146,6 +1146,37 @@ fn check_worktree_for_close(
             Err(error) => return Err(format!("Cannot inspect {}: {error}", git_path.display())),
         }
     }
+    let modules = Command::new("git")
+        .args(["ls-files", "--stage", "-z"])
+        .current_dir(path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !modules.status.success() {
+        return Err(format!("Cannot inspect submodules in {}", path.display()));
+    }
+    for entry in modules
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|entry| entry.starts_with(b"160000 "))
+    {
+        let split = entry
+            .iter()
+            .position(|b| *b == b'\t')
+            .ok_or("Invalid Git index entry")?;
+        let name = std::str::from_utf8(&entry[split + 1..])
+            .map_err(|_| "Cannot inspect non-UTF-8 submodule path")?;
+        let gitfile = path.join(name).join(".git");
+        match fs::symlink_metadata(&gitfile) {
+            Ok(_) => {
+                return Err(format!(
+                    "Initialized submodule must be deinitialized before closing: {}",
+                    path.join(name).display()
+                ))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", gitfile.display())),
+        }
+    }
     let flags = Command::new("git")
         .args(["ls-files", "-v", "-z"])
         .current_dir(path)
@@ -1371,6 +1402,7 @@ fn lock_git_exclude(exclusion: &Path, dry_run: bool) -> Result<Option<File>, Str
         return Ok(None);
     }
     let parent = exclusion.parent().ok_or("Git exclude has no parent")?;
+    fs::create_dir_all(parent).map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
     let file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -3086,14 +3118,23 @@ fn codex_failure_hint(log: &Path) -> Option<String> {
 }
 
 fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
-    let workflow = workflow_from_state(root, &require_branch(options)?)?;
+    let branch = require_branch(options)?;
+    let reservation_lock = lock_workflow_review(root, &branch)?;
+    let workflow = workflow_from_state(root, &branch)?;
     let review = PathBuf::from(&workflow.review);
     verify_worktree(&review, root, "Review worktree")?;
+    if workflow.remote_source.is_some() || workflow.branch.starts_with("review/remote/") {
+        let config = review.join(".codex/config.toml");
+        match fs::symlink_metadata(&config) {
+            Ok(_) => return Err(format!("Remote Review contains project Codex configuration {}; refusing to launch because it could start untrusted MCP servers. / リモート側の Codex 設定を安全に分離できないため Review を停止しました。", config.display())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", config.display())),
+        }
+    }
     let artifacts = review_artifacts_from_options(&workflow, options)?;
     let resume = options.resume_review;
     fs::create_dir_all(&artifacts.directory).map_err(|error| error.to_string())?;
     let locale = effective_locale(root, options.locale.as_ref());
-    let reservation_lock = lock_workflow_review(root, &workflow.branch)?;
     if resume && (!artifacts.report.exists() || !artifacts.status.exists()) {
         return Err("Cannot resume Review because its saved transcript or status is missing. Start a new sync-review instead.".to_string());
     }
@@ -3553,6 +3594,22 @@ fn copy_workflow_records(source: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
+struct StagedWorkflowRecords(Vec<(String, PathBuf, PathBuf)>);
+impl Drop for StagedWorkflowRecords {
+    fn drop(&mut self) {
+        for (_, original, stage) in self.0.iter().rev() {
+            if stage.exists() && original.parent().is_some_and(Path::exists) && !original.exists() {
+                if let Err(error) = fs::rename(stage, original) {
+                    eprintln!(
+                        "Could not restore staged records; preserved at {}: {error}",
+                        stage.display()
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String> {
     for path in [
         root.join(".codex"),
@@ -3637,61 +3694,65 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
     archive.push(format!("{}-{}", workflow.key, now_id()));
     fs::create_dir(&archive).map_err(|e| format!("Cannot create {}: {e}", archive.display()))?;
     check_close_tasks(&workflow, true)?;
-    // Copy and verify every role before removing either worktree. This also
-    // works when the archive and worktrees are on different file systems.
+    // Stage records outside both worktrees on their own filesystem. Keep
+    // staged originals after copying: writers with open handles may still
+    // update them, even after the worktree path has been removed.
+    let mut staged = StagedWorkflowRecords(Vec::new());
     for (role, path, _) in &roles {
         let records = path.join(".codex/fpasoterm-agent-workflow");
         match fs::symlink_metadata(&records) {
-            Ok(_) => copy_workflow_records(&records, &archive.join(role))?,
+            Ok(metadata) if metadata.file_type().is_dir() => {
+                let stage = PathBuf::from(&workflow.worktree_root).join(format!(
+                    ".preserved-{}-{}",
+                    role,
+                    now_id()
+                ));
+                if let Err(error) = fs::rename(&records, &stage) {
+                    for (_, original, saved) in staged.0.iter().rev() {
+                        let _ = fs::rename(saved, original);
+                    }
+                    return Err(format!("Cannot stage {}: {error}", records.display()));
+                }
+                staged.0.push((role.to_string(), records, stage));
+            }
+            Ok(_) => return Err(format!("Unsafe records directory: {}", records.display())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("Cannot inspect {}: {error}", records.display())),
+        }
+    }
+    for (role, _, stage) in &staged.0 {
+        if let Err(error) = copy_workflow_records(stage, &archive.join(role)) {
+            for (_, original, saved) in staged.0.iter().rev() {
+                let _ = fs::rename(saved, original);
+            }
+            return Err(format!("Cannot preserve records: {error}"));
+        }
+    }
+    for (_, original, stage) in &staged.0 {
+        if original.exists() {
+            return Err(format!("Records were recreated while closing. Preserved original at {} and new records at {}.", stage.display(), original.display()));
         }
     }
     for (role, path, config_hash) in &roles {
         if !close_worktree_exists(root, path)? {
             continue;
         }
-        check_close_tasks(&workflow, false)?;
         check_worktree_for_close(root, path, *config_hash, legacy_hash.as_deref())?;
-        let codex = path.join(".codex");
-        if codex.exists()
-            && !fs::symlink_metadata(&codex)
-                .map_err(|e| e.to_string())?
-                .file_type()
-                .is_dir()
-        {
-            return Err(format!("Unsafe Codex directory: {}", codex.display()));
-        }
-        let records = codex.join("fpasoterm-agent-workflow");
-        let saved = archive.join(role);
-        let moved = records.exists();
-        if moved {
-            fs::remove_dir_all(&records).map_err(|e| {
-                format!(
-                    "Cannot remove preserved records {}; copy remains at {}: {e}",
-                    records.display(),
-                    saved.display()
-                )
-            })?;
-        }
-        let result = run_git(
+        run_git(
             root,
             &["worktree", "remove", &normalized_path_string(path)],
             false,
-        );
-        if let Err(error) = result {
-            if moved {
-                if let Err(restore) = copy_workflow_records(&saved, &records) {
-                    return Err(format!(
-                        "{error}\nRecords remain at {} (restore failed: {restore})",
-                        saved.display()
-                    ));
-                }
-            }
-            return Err(error);
-        }
-        if moved {
-            println!("Preserved {role} records: {}", saved.display());
+        )?;
+        if let Some((_, _, stage)) = staged
+            .0
+            .iter()
+            .find(|(saved_role, _, _)| saved_role == role)
+        {
+            println!(
+                "Preserved {role} records: {} (live original: {})",
+                archive.join(role).display(),
+                stage.display()
+            );
         }
     }
     let _state_lock = lock_workflow_state(root, false)?;
@@ -6042,6 +6103,30 @@ mod tests {
             false,
         )
         .unwrap();
+        let head = command_text("git", &["rev-parse", "HEAD"], &review).unwrap();
+        run_git(
+            &review,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{head},module"),
+            ],
+            false,
+        )
+        .unwrap();
+        fs::create_dir_all(review.join("module/.git")).unwrap();
+        assert!(close_workflow(&root, "feature/close", false)
+            .unwrap_err()
+            .contains("Initialized submodule"));
+        assert!(develop.exists() && review.exists());
+        run_git(
+            &review,
+            &["update-index", "--force-remove", "module"],
+            false,
+        )
+        .unwrap();
+        fs::remove_dir_all(review.join("module")).unwrap();
         let marker =
             command_text("git", &["rev-parse", "--git-path", "rebase-merge"], &review).unwrap();
         let marker = absolute_from(&review, Path::new(&marker));
@@ -7270,6 +7355,24 @@ sandbox_mode = "danger-full-access"
     }
 
     #[test]
+    fn git_exclude_lock_creates_missing_info_only_when_needed() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-no-info-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "--template="], false).unwrap();
+        let info = root.join(".git/info");
+        assert!(!info.exists());
+        exclude_remote_review_artifacts(&root, true).unwrap();
+        assert!(!info.exists());
+        exclude_remote_review_artifacts(&root, false).unwrap();
+        assert!(info.join("exclude").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn shared_git_exclude_updates_are_serialized() {
         let root = env::temp_dir().join(format!(
             "fpasoterm-exclude-lock-{}-{}",
@@ -7528,6 +7631,15 @@ sandbox_mode = "danger-full-access"
         options.tile = false;
         review_remote_target(&root, "feature/test", &options).unwrap();
         let workflow = workflow_from_state(&root, "review/remote/branch/feature/test").unwrap();
+        assert_eq!(
+            fs::read_to_string(Path::new(&workflow.review).join(".codex/config.toml")).unwrap(),
+            "sandbox_mode = \"read-only\"\n"
+        );
+        let mut denied = options.clone();
+        denied.branch = Some(workflow.branch.clone());
+        assert!(capture_review(&root, &denied)
+            .unwrap_err()
+            .contains("untrusted MCP"));
         assert_eq!(
             fs::read_to_string(Path::new(&workflow.review).join(".codex/config.toml")).unwrap(),
             "sandbox_mode = \"read-only\"\n"

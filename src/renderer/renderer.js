@@ -3480,7 +3480,9 @@ function applyFpasotermOsc(command) {
 // Watches PTY output for runtime OSC commands before xterm draws it.
 function processRuntimeOsc(data) {
   pendingOscData = `${pendingOscData}${data}`;
-  const oscPattern = /\x1bc|\x1b\](\d+);([\s\S]*?)(?:\x07|\x1b\\)/g;
+  // An interrupted OSC must not consume a later OSC's terminator.
+  // ESC ] cannot occur in an OSC 52 base64 payload.
+  const oscPattern = /\x1bc|\x1b\](\d+);((?:(?!\x1b\])[\s\S])*?)(?:\x07|\x1b\\)/g;
   let match;
   let lastMatchEnd = 0;
   while ((match = oscPattern.exec(pendingOscData)) !== null) {
