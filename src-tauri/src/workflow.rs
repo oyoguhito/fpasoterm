@@ -984,22 +984,45 @@ fn config_matches_hash(path: &Path, expected: &str) -> bool {
 // A worktree's HEAD reflog is deleted with it. Protect commits that would
 // otherwise have no remaining named ref, even when its current HEAD is safe.
 fn check_worktree_reflog(path: &Path) -> Result<(), String> {
-    let mut reflog = command_text("git", &["reflog", "show", "--format=%H", "HEAD"], path)?;
-    reflog.push_str("\n");
-    reflog.push_str(&command_text(
+    let log = command_text("git", &["rev-parse", "--git-path", "logs/HEAD"], path)?;
+    let log = absolute_from(path, Path::new(&log));
+    let mut commits = Vec::new();
+    match fs::read(&log) {
+        Ok(contents) => {
+            for line in contents
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+            {
+                let mut fields = line.split(|byte| *byte == b' ');
+                for field in [fields.next(), fields.next()] {
+                    let field = field.ok_or("Cannot safely inspect the worktree reflog")?;
+                    if !matches!(field.len(), 40 | 64) || !field.iter().all(u8::is_ascii_hexdigit) {
+                        return Err("Cannot safely inspect the worktree reflog".to_string());
+                    }
+                    if field.iter().any(|byte| *byte != b'0') {
+                        commits.push(
+                            std::str::from_utf8(field)
+                                .map_err(|e| e.to_string())?
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "Cannot inspect worktree reflog {}: {error}",
+                log.display()
+            ))
+        }
+    }
+    commits.push(command_text(
         "git",
         &["rev-parse", "--verify", "HEAD^{commit}"],
         path,
     )?);
-    for commit in reflog.lines().filter(|line| !line.is_empty()) {
-        if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
-            return Err(format!(
-                "Cannot safely inspect the worktree reflog: {}",
-                path.display()
-            ));
-        }
-    }
+    let reflog = commits.join("\n");
     // `rev-list --all` also considers detached HEADs in other worktrees.
     // Only named refs are durable enough to protect this worktree's reflog.
     let refs = command_text(
@@ -1091,6 +1114,23 @@ fn check_worktree_for_close(
     legacy_config_sha256: Option<&str>,
 ) -> Result<(), String> {
     verify_worktree(path, root, "Workflow worktree")?;
+    for marker in [
+        "rebase-merge",
+        "rebase-apply",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "sequencer",
+        "BISECT_LOG",
+    ] {
+        let git_path = command_text("git", &["rev-parse", "--git-path", marker], path)?;
+        let git_path = absolute_from(path, Path::new(&git_path));
+        match fs::symlink_metadata(&git_path) {
+            Ok(_) => return Err(format!("Git operation in progress ({marker}) in {}. Complete or abort it before closing. / Git 操作を完了または中止してから終了してください。", path.display())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", git_path.display())),
+        }
+    }
     let flags = Command::new("git")
         .args(["ls-files", "-v", "-z"])
         .current_dir(path)
@@ -1286,6 +1326,7 @@ fn ensure_generated_worktree_config(
     }
     let exclusion = command_text("git", &["rev-parse", "--git-path", "info/exclude"], target)?;
     let exclusion = absolute_from(target, Path::new(&exclusion));
+    let _exclude_lock = lock_git_exclude(&exclusion, dry_run)?;
     let current = read_git_exclude(&exclusion)?;
     let mut next = current.clone();
     for entry in [Some("/.codex/"), generated_agents.then_some("/AGENTS.md")]
@@ -1310,6 +1351,21 @@ fn init(root: &Path, options: &Options) -> Result<(), String> {
     ensure_config(root, options)
 }
 
+fn lock_git_exclude(exclusion: &Path, dry_run: bool) -> Result<Option<File>, String> {
+    if dry_run {
+        return Ok(None);
+    }
+    let parent = exclusion.parent().ok_or("Git exclude has no parent")?;
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join("fpasoterm-exclude.lock"))
+        .map_err(|e| e.to_string())?;
+    file.lock().map_err(|e| e.to_string())?;
+    Ok(Some(file))
+}
+
 fn read_git_exclude(path: &Path) -> Result<String, String> {
     match fs::read_to_string(path) {
         Ok(contents) => Ok(contents),
@@ -1326,6 +1382,7 @@ fn read_git_exclude(path: &Path) -> Result<String, String> {
 fn exclude_remote_review_artifacts(root: &Path, dry_run: bool) -> Result<(), String> {
     let exclusion = command_text("git", &["rev-parse", "--git-path", "info/exclude"], root)?;
     let exclusion = absolute_from(root, Path::new(&exclusion));
+    let _exclude_lock = lock_git_exclude(&exclusion, dry_run)?;
     let current = read_git_exclude(&exclusion)?;
     let mut next = current.clone();
     for entry in [
@@ -2450,6 +2507,18 @@ fn open_windows(
     action: WindowAction,
     supplied: Option<ReviewArtifacts>,
 ) -> Result<(), String> {
+    if !options.dry_run && matches!(action, WindowAction::Start | WindowAction::Resume) {
+        let codex = options
+            .codex
+            .clone()
+            .or_else(|| env::var("CODEX_BIN").ok())
+            .unwrap_or_else(|| "codex".to_string());
+        let catalog = codex_model_catalog(&codex, Path::new(&workflow.develop));
+        ensure_subscription_account(catalog.as_ref())?;
+        if catalog.is_none() {
+            eprintln!("Codex authentication and billing could not be verified before Develop launch. / Codex の課金設定を確認できませんでした。");
+        }
+    }
     open_windows_with(root, workflow, options, action, supplied, launch_terminal)
 }
 
@@ -3054,11 +3123,14 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
             "The saved Review base commit is invalid; refusing to launch Codex.".to_string(),
         );
     }
-    if use_saved_base && saved_base_commit.is_none() {
-        eprintln!("This older Review did not record a base commit; its saved base ref will be resolved again.");
-    }
-    let base_to_resolve = saved_base_commit.unwrap_or(base_name);
-    let base_commit = resolve_review_base_commit(&review, base_to_resolve)?;
+    let base_commit = if resume && saved_base_commit.is_none() {
+        None
+    } else {
+        Some(resolve_review_base_commit(
+            &review,
+            saved_base_commit.unwrap_or(base_name),
+        )?)
+    };
     if resume {
         let mut file = OpenOptions::new()
             .append(true)
@@ -3117,7 +3189,7 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
         .unwrap_or_else(|| "codex".to_string());
     let arguments = review_codex_arguments(
         &review,
-        &base_commit,
+        base_commit.as_deref().unwrap_or(""),
         &locale,
         resume,
         &review_summary_path(&artifacts),
@@ -3882,6 +3954,15 @@ fn wait_review_handoff(root: &Path, options: &Options) -> Result<(), String> {
     capture_feedback_locked(root, &feedback_options, lock)
 }
 
+fn feedback_reservation(
+    workflow: &Workflow,
+    artifacts: &FeedbackArtifacts,
+    id: &str,
+    attempt: u64,
+) -> Value {
+    json!({"version": 1, "feedback": artifacts.feedback, "log": artifacts.log, "branch": workflow.branch, "launching": true, "launchId": id, "launchingAt": unix_seconds(), "inProgress": false, "succeeded": false, "attempt": attempt})
+}
+
 fn resume_feedback(root: &Path, options: &Options) -> Result<(), String> {
     let _lock = if options.launch && !options.dry_run {
         Some(lock_workflow_review(root, &require_branch(options)?)?)
@@ -3893,7 +3974,7 @@ fn resume_feedback(root: &Path, options: &Options) -> Result<(), String> {
     let artifacts = latest_feedback(&workflow)?.ok_or_else(|| {
         "No saved Review feedback was found. Run sync-review with --handoff first.".to_string()
     })?;
-    if artifacts.status.exists() {
+    let previous_attempt = if artifacts.status.exists() {
         let status = read_json_value(&artifacts.status)?;
         if status
             .get("succeeded")
@@ -3908,7 +3989,10 @@ fn resume_feedback(root: &Path, options: &Options) -> Result<(), String> {
                 artifacts.log.display()
             ));
         }
-    }
+        status.get("attempt").and_then(Value::as_u64).unwrap_or(0)
+    } else {
+        0
+    };
     if !options.launch || options.dry_run {
         println!(
             "would deliver saved Review feedback from {}",
@@ -3917,7 +4001,7 @@ fn resume_feedback(root: &Path, options: &Options) -> Result<(), String> {
         return Ok(());
     }
     let id = now_id();
-    let reservation = json!({"version": 1, "feedback": artifacts.feedback, "log": artifacts.log, "branch": workflow.branch, "launching": true, "launchId": id, "launchingAt": unix_seconds(), "inProgress": false, "succeeded": false});
+    let reservation = feedback_reservation(&workflow, &artifacts, &id, previous_attempt);
     write_json(&artifacts.status, &reservation, false)?;
     let mut launched = options.clone();
     launched.feedback_launch_id = Some(id);
@@ -5790,6 +5874,15 @@ mod tests {
             false,
         )
         .unwrap();
+        let marker =
+            command_text("git", &["rev-parse", "--git-path", "rebase-merge"], &review).unwrap();
+        let marker = absolute_from(&review, Path::new(&marker));
+        fs::create_dir_all(&marker).unwrap();
+        assert!(close_workflow(&root, "feature/close", false)
+            .unwrap_err()
+            .contains("Git operation in progress"));
+        assert!(develop.exists() && review.exists() && records.join("review-test.log").exists());
+        fs::remove_dir(&marker).unwrap();
         let review_commit = command_text("git", &["rev-parse", "HEAD"], &review).unwrap();
         run_git(
             &review,
@@ -5803,6 +5896,22 @@ mod tests {
         )
         .unwrap();
         let reflog_only_commit = command_text("git", &["rev-parse", "HEAD"], &review).unwrap();
+        let log_path =
+            command_text("git", &["rev-parse", "--git-path", "logs/HEAD"], &review).unwrap();
+        let log_path = absolute_from(&review, Path::new(&log_path));
+        let saved_log = fs::read(&log_path).unwrap();
+        fs::write(&log_path, format!("{reflog_only_commit} {review_commit} Test <test@example.invalid> 1 +0000\tcheckout: test\n")).unwrap();
+        run_git(&review, &["checkout", "--detach", &review_commit], false).unwrap();
+        assert!(check_worktree_reflog(&review)
+            .unwrap_err()
+            .contains(&reflog_only_commit));
+        fs::write(&log_path, saved_log).unwrap();
+        run_git(
+            &review,
+            &["checkout", "--detach", &reflog_only_commit],
+            false,
+        )
+        .unwrap();
         run_git(
             &review,
             &["update-ref", "refs/worktree/only", &reflog_only_commit],
@@ -6641,6 +6750,8 @@ sandbox_mode = "danger-full-access"
         fs::write(&feedback, "review feedback").unwrap();
         options.feedback_file = Some(feedback.clone());
         let artifacts = feedback_artifacts(&workflow, &feedback).unwrap();
+        let reservation = feedback_reservation(&workflow, &artifacts, "retry", 4);
+        assert_eq!(reservation["attempt"], 4);
         write_json(
             &artifacts.status,
             &json!({"launching": true, "launchingAt": unix_seconds(), "launchId": "pending"}),
@@ -6669,6 +6780,12 @@ sandbox_mode = "danger-full-access"
         fs::write(&api_codex, script).unwrap();
         fs::set_permissions(&api_codex, fs::Permissions::from_mode(0o700)).unwrap();
         options.codex = Some(api_codex.to_string_lossy().to_string());
+        let mut resume_options = options.clone();
+        resume_options.launch = true;
+        assert!(resume(&root, &resume_options)
+            .unwrap_err()
+            .contains("usage-based"));
+        assert!(!invoked.exists());
         assert!(capture_feedback(&root, &options)
             .unwrap_err()
             .contains("usage-based"));
@@ -6951,7 +7068,57 @@ sandbox_mode = "danger-full-access"
             let args = fs::read_to_string(&arguments_file).unwrap();
             assert!(args.contains(&format!("--base\n{old_base}\n")), "{args}");
         }
+        let legacy = review_artifacts(&workflow);
+        fs::write(&legacy.report, "interrupted").unwrap();
+        write_json(&legacy.status, &json!({"report":legacy.report,"base":"deleted-branch","reviewCommit":review_commit,"launching":true,"launchingAt":1,"launchId":"resume-legacy"}), false).unwrap();
+        options.review_report = Some(legacy.report.clone());
+        options.review_status = Some(legacy.status.clone());
+        options.review_launch_id = Some("resume-legacy".to_string());
+        options.resume_review = true;
+        capture_review(&root, &options).unwrap();
+        let result = read_json_value(&legacy.status).unwrap();
+        assert!(result["baseCommit"].is_null());
+        let args = fs::read_to_string(&arguments_file).unwrap();
+        assert!(args.lines().any(|arg| arg == "resume"));
+        assert!(!args.lines().any(|arg| arg == "--base"));
         fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn shared_git_exclude_updates_are_serialized() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-exclude-lock-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir_all(root.join(".codex")).unwrap();
+        run_git(&root, &["init", "-q"], false).unwrap();
+        fs::write(
+            root.join(".codex/config.toml"),
+            "sandbox_mode = 'workspace-write'\n",
+        )
+        .unwrap();
+        let exclusion = root.join(".git/info/exclude");
+        let held = lock_git_exclude(&exclusion, false).unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let target = root.clone();
+        let worker = thread::spawn(move || {
+            let result = exclude_remote_review_artifacts(&target, false);
+            sent.send(result).unwrap();
+        });
+        assert!(received.recv_timeout(Duration::from_millis(150)).is_err());
+        drop(held);
+        received
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        worker.join().unwrap();
+        ensure_generated_worktree_config(&root, &root, None, false).unwrap();
+        let rules = fs::read_to_string(exclusion).unwrap();
+        assert!(rules.contains("/.codex/fpasoterm-agent-workflow/"));
+        assert!(rules.contains("/.codex/"));
+        assert!(rules.contains("/AGENTS.md"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
