@@ -75,9 +75,11 @@ The workflow requests Codex account and model-list metadata without generating a
 
 When finished, Guided **11** closes a selected workflow. Close all Develop and Review windows first, then inspect and confirm the paths. It uses `git worktree remove`, keeps branches, and moves workflow Review and feedback records under the source project's `.codex/fpasoterm-agent-workflow/closed/`, printing their location. Archived records are no longer selectable through Guided 10. Uncommitted or untracked files, ignored files other than generated settings and workflow records, and active or reserved Reviews block removal. Not every process using a worktree can be detected, so close its windows first. Worktrees can be recreated from their branches. Guided **0** still only exits the menu.
 
-Removal is also blocked if a worktree commit is unreachable from every Git ref, or its directory is missing while Git still registers it. The command does not automatically prune registrations or repair a broken `.git` file.
+Removal is also blocked if the current commit or a commit in the worktree's HEAD reflog is unreachable from every Git ref; save such commits on a branch or tag first. It also stops if the directory is missing while Git still registers it. The command does not automatically prune registrations or repair a broken `.git` file.
 
 For newly managed worktrees, generated Codex settings are checked against their recorded creation hashes, even if the source settings later change or are restored. Legacy workflows are checked against the saved managed hash or the source settings, and are kept if neither can establish a match. `restore` preserves the saved workflow list.
+
+After `restore`, a saved Review reuses its unchanged generated configuration using the recorded hash. A newly generated configuration after worktree recreation receives a new recorded hash.
 
 Review and resumed Review explicitly use `--sandbox read-only --ask-for-approval never`, regardless of Develop's write permissions. Guided remote reviews use dedicated refs and detached worktrees without moving local branches of the same name. Previously saved workflows remain selectable.
 

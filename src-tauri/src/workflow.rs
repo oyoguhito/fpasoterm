@@ -967,6 +967,52 @@ fn config_matches_hash(path: &Path, expected: &str) -> bool {
         .is_some_and(|contents| sha256(&contents) == expected)
 }
 
+// A worktree's HEAD reflog is deleted with it. Protect commits that would
+// otherwise have no remaining named ref, even when its current HEAD is safe.
+fn check_worktree_reflog(path: &Path) -> Result<(), String> {
+    let reflog = command_text("git", &["reflog", "show", "--format=%H", "HEAD"], path)?;
+    if reflog.is_empty() {
+        return Ok(());
+    }
+    for commit in reflog.lines() {
+        if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(format!(
+                "Cannot safely inspect the worktree reflog: {}",
+                path.display()
+            ));
+        }
+    }
+    let mut child = Command::new("git")
+        .args(["rev-list", "--max-count=1", "--stdin", "--not", "--all"])
+        .current_dir(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("Cannot inspect worktree reflog: {error}"))?;
+    let mut input = child.stdin.take().ok_or("Cannot open Git revision input")?;
+    let writer = thread::spawn(move || writeln!(input, "{reflog}"));
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("Cannot inspect worktree reflog: {error}"))?;
+    writer
+        .join()
+        .map_err(|_| "Git revision input failed".to_string())?
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "Cannot inspect worktree reflog: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !commit.is_empty() {
+        return Err(format!("Worktree reflog contains a commit not reachable from any Git ref: {commit}. Create a branch or tag for it before closing. / worktree の reflog にのみ残るコミットを branch または tag に保存してから終了してください。"));
+    }
+    Ok(())
+}
+
 fn check_worktree_for_close(
     root: &Path,
     path: &Path,
@@ -1012,6 +1058,7 @@ fn check_worktree_for_close(
             path.display()
         ));
     }
+    check_worktree_reflog(path)?;
     let canonical = path.canonicalize().map_err(|e| e.to_string())?;
     for used in [env::current_dir().ok(), env::current_exe().ok()]
         .into_iter()
@@ -1125,25 +1172,61 @@ fn check_worktree_for_close(
 fn ensure_generated_worktree_config(
     source: &Path,
     target: &Path,
+    expected_hash: Option<&str>,
     dry_run: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let source_config = source.join(".codex/config.toml");
     let target_config = target.join(".codex/config.toml");
-    let content = fs::read_to_string(&source_config)
-        .map_err(|error| format!("could not read {}: {error}", source_config.display()))?;
-    if target_config.exists() {
-        let current = fs::read_to_string(&target_config).map_err(|error| error.to_string())?;
-        if current != content {
-            return Err(format!(
-                "Refusing to overwrite existing worktree Codex config: {}",
-                target_config.display()
-            ));
+    let codex_dir = target.join(".codex");
+    match fs::symlink_metadata(&codex_dir) {
+        Ok(metadata) if !metadata.file_type().is_dir() => {
+            return Err(format!("Unsafe Codex directory: {}", codex_dir.display()))
         }
-    } else {
-        write_file(&target_config, &content, dry_run)?;
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Cannot inspect {}: {error}", codex_dir.display())),
     }
+    let created = match fs::symlink_metadata(&target_config) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            let current = fs::read_to_string(&target_config).map_err(|error| error.to_string())?;
+            if expected_hash.is_none_or(|expected| sha256(&current) != expected) {
+                let content = fs::read_to_string(&source_config).map_err(|error| {
+                    format!("could not read {}: {error}", source_config.display())
+                })?;
+                if current != content {
+                    return Err(format!(
+                        "Refusing to overwrite existing worktree Codex config: {}",
+                        target_config.display()
+                    ));
+                }
+            }
+            false
+        }
+        Ok(_) => {
+            return Err(format!(
+                "Unsafe worktree Codex config: {}",
+                target_config.display()
+            ))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let content = fs::read_to_string(&source_config)
+                .map_err(|error| format!("could not read {}: {error}", source_config.display()))?;
+            write_file(&target_config, &content, dry_run)?;
+            true
+        }
+        Err(error) => {
+            return Err(format!(
+                "Cannot inspect {}: {error}",
+                target_config.display()
+            ))
+        }
+    };
     let agents = target.join("AGENTS.md");
-    let generated_agents = !agents.exists();
+    let generated_agents = match fs::symlink_metadata(&agents) {
+        Ok(_) => false,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => return Err(format!("Cannot inspect {}: {error}", agents.display())),
+    };
     if generated_agents {
         write_file(&agents, GENERATED_AGENTS, dry_run)?;
     }
@@ -1166,7 +1249,7 @@ fn ensure_generated_worktree_config(
     if next != current {
         write_file(&exclusion, &next, dry_run)?;
     }
-    Ok(())
+    Ok(created)
 }
 
 fn init(root: &Path, options: &Options) -> Result<(), String> {
@@ -1383,15 +1466,25 @@ fn start(root: &Path, options: &Options) -> Result<(), String> {
     }
     if !options.dry_run {
         if workflow.remote_source.is_none() {
-            ensure_generated_worktree_config(root, &develop, false)?;
-            ensure_generated_worktree_config(root, &review, false)?;
-            if workflow.develop_config_sha256.is_none() {
+            let develop_created = ensure_generated_worktree_config(
+                root,
+                &develop,
+                workflow.develop_config_sha256.as_deref(),
+                false,
+            )?;
+            let review_created = ensure_generated_worktree_config(
+                root,
+                &review,
+                workflow.review_config_sha256.as_deref(),
+                false,
+            )?;
+            if develop_created || workflow.develop_config_sha256.is_none() {
                 workflow.develop_config_sha256 = Some(sha256(
                     &fs::read_to_string(develop.join(".codex/config.toml"))
                         .map_err(|e| e.to_string())?,
                 ));
             }
-            if workflow.review_config_sha256.is_none() {
+            if review_created || workflow.review_config_sha256.is_none() {
                 workflow.review_config_sha256 = Some(sha256(
                     &fs::read_to_string(review.join(".codex/config.toml"))
                         .map_err(|e| e.to_string())?,
@@ -1514,8 +1607,12 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
         guard_review_refresh(&workflow, true)?;
     }
     if !options.dry_run && workflow.remote_source.is_none() {
-        let config_created = !review.join(".codex/config.toml").exists();
-        ensure_generated_worktree_config(root, &review, false)?;
+        let config_created = ensure_generated_worktree_config(
+            root,
+            &review,
+            workflow.review_config_sha256.as_deref(),
+            false,
+        )?;
         if config_created || workflow.review_config_sha256.is_none() {
             let contents =
                 fs::read_to_string(review.join(".codex/config.toml")).map_err(|e| e.to_string())?;
@@ -5326,7 +5423,8 @@ mod tests {
             "sandbox_mode = 'workspace-write'\n",
         )
         .unwrap();
-        ensure_generated_worktree_config(&root, &root, false).expect("exclude generated config");
+        ensure_generated_worktree_config(&root, &root, None, false)
+            .expect("exclude generated config");
         let status = command_text(
             "git",
             &["status", "--porcelain", "--untracked-files=all"],
@@ -5469,10 +5567,20 @@ mod tests {
             false,
         )
         .unwrap();
+        let reflog_only_commit = command_text("git", &["rev-parse", "HEAD"], &review).unwrap();
         assert!(close_workflow(&root, "feature/close", false)
             .unwrap_err()
             .contains("not reachable"));
         run_git(&review, &["checkout", "--detach", &review_commit], false).unwrap();
+        assert!(close_workflow(&root, "feature/close", false)
+            .unwrap_err()
+            .contains("reflog contains a commit"));
+        run_git(
+            &root,
+            &["branch", "preserve-review-commit", &reflog_only_commit],
+            false,
+        )
+        .unwrap();
         for flag in ["--assume-unchanged", "--skip-worktree"] {
             run_git(&develop, &["update-index", flag, "tracked"], false).unwrap();
             fs::write(develop.join("tracked"), "hidden modification").unwrap();
@@ -5571,6 +5679,114 @@ mod tests {
                 .unwrap()
                 .contains(&workflow.develop)
         );
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn restored_source_config_does_not_block_saved_workflow_review() {
+        for preexisting in [false, true] {
+            let parent = env::temp_dir().join(format!(
+                "fpasoterm-restore-review-{}-{}-{preexisting}",
+                std::process::id(),
+                now_id()
+            ));
+            let root = parent.join("project");
+            fs::create_dir_all(&root).unwrap();
+            run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+            run_git(
+                &root,
+                &["config", "user.email", "test@example.invalid"],
+                false,
+            )
+            .unwrap();
+            run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+            run_git(&root, &["config", "commit.gpgsign", "false"], false).unwrap();
+            fs::write(root.join("tracked"), "base").unwrap();
+            run_git(&root, &["add", "tracked"], false).unwrap();
+            run_git(&root, &["commit", "-qm", "base"], false).unwrap();
+            if preexisting {
+                fs::create_dir_all(root.join(".codex")).unwrap();
+                fs::write(root.join(".codex/config.toml"), "model = 'original'\n").unwrap();
+            }
+            let mut options = Options::defaults();
+            options.branch = Some("feature/restore".to_string());
+            options.launch = false;
+            start(&root, &options).unwrap();
+            let workflow = workflow_from_state(&root, "feature/restore").unwrap();
+            let generated =
+                fs::read_to_string(Path::new(&workflow.review).join(".codex/config.toml")).unwrap();
+            options.yes = true;
+            restore(&root, &options).unwrap();
+            if preexisting {
+                assert_eq!(
+                    fs::read_to_string(root.join(".codex/config.toml")).unwrap(),
+                    "model = 'original'\n"
+                );
+            } else {
+                assert!(!root.join(".codex/config.toml").exists());
+            }
+            sync_review(&root, &options).unwrap();
+            assert_eq!(
+                fs::read_to_string(Path::new(&workflow.review).join(".codex/config.toml")).unwrap(),
+                generated
+            );
+            assert_eq!(
+                workflow_from_state(&root, "feature/restore")
+                    .unwrap()
+                    .review_config_sha256,
+                workflow.review_config_sha256
+            );
+            close_workflow(&root, "feature/restore", false).unwrap();
+            fs::remove_dir_all(parent).unwrap();
+        }
+    }
+
+    #[test]
+    fn recreated_worktrees_record_the_new_generated_config_hash() {
+        let parent = env::temp_dir().join(format!(
+            "fpasoterm-recreate-config-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let root = parent.join("project");
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        run_git(&root, &["config", "commit.gpgsign", "false"], false).unwrap();
+        fs::write(root.join("tracked"), "base").unwrap();
+        run_git(&root, &["add", "tracked"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "base"], false).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("feature/recreate".to_string());
+        options.launch = false;
+        start(&root, &options).unwrap();
+        let old = workflow_from_state(&root, "feature/recreate").unwrap();
+        run_git(&root, &["worktree", "remove", &old.develop], false).unwrap();
+        run_git(&root, &["worktree", "remove", &old.review], false).unwrap();
+        let config_path = root.join(".codex/config.toml");
+        let new_config = format!(
+            "{}\n# source changed\n",
+            fs::read_to_string(&config_path).unwrap()
+        );
+        fs::write(&config_path, &new_config).unwrap();
+        start(&root, &options).unwrap();
+        let recreated = workflow_from_state(&root, "feature/recreate").unwrap();
+        assert_ne!(recreated.develop_config_sha256, old.develop_config_sha256);
+        assert_eq!(
+            recreated.develop_config_sha256.as_deref(),
+            Some(sha256(&new_config).as_str())
+        );
+        assert_eq!(
+            recreated.review_config_sha256,
+            recreated.develop_config_sha256
+        );
+        close_workflow(&root, "feature/recreate", false).unwrap();
         fs::remove_dir_all(parent).unwrap();
     }
 
