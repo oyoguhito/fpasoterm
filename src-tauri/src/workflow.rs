@@ -984,11 +984,14 @@ fn config_matches_hash(path: &Path, expected: &str) -> bool {
 // A worktree's HEAD reflog is deleted with it. Protect commits that would
 // otherwise have no remaining named ref, even when its current HEAD is safe.
 fn check_worktree_reflog(path: &Path) -> Result<(), String> {
-    let reflog = command_text("git", &["reflog", "show", "--format=%H", "HEAD"], path)?;
-    if reflog.is_empty() {
-        return Ok(());
-    }
-    for commit in reflog.lines() {
+    let mut reflog = command_text("git", &["reflog", "show", "--format=%H", "HEAD"], path)?;
+    reflog.push_str("\n");
+    reflog.push_str(&command_text(
+        "git",
+        &["rev-parse", "--verify", "HEAD^{commit}"],
+        path,
+    )?);
+    for commit in reflog.lines().filter(|line| !line.is_empty()) {
         if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             return Err(format!(
@@ -1003,28 +1006,34 @@ fn check_worktree_reflog(path: &Path) -> Result<(), String> {
         "git",
         &[
             "for-each-ref",
-            "--format=%(objecttype) %(objectname) %(*objecttype) %(*objectname)",
+            "--format=%(refname) %(objecttype) %(objectname) %(*objecttype) %(*objectname)",
         ],
         path,
     )?;
     let mut excluded = Vec::new();
     for line in refs.lines() {
         let fields: Vec<_> = line.split_whitespace().collect();
-        if fields.len() < 2 {
+        if fields.len() < 3 {
             return Err("Cannot safely inspect Git refs".to_string());
         }
-        let commit = match fields[0] {
-            "commit" => Some(fields[1].to_string()),
-            "tag" if fields.get(2) == Some(&"commit") => {
-                fields.get(3).map(|value| value.to_string())
+        if ["refs/worktree/", "refs/bisect/", "refs/rewritten/"]
+            .iter()
+            .any(|prefix| fields[0].starts_with(prefix))
+        {
+            continue;
+        }
+        let commit = match fields[1] {
+            "commit" => Some(fields[2].to_string()),
+            "tag" if fields.get(3) == Some(&"commit") => {
+                fields.get(4).map(|value| value.to_string())
             }
-            "tag" if fields.get(2) == Some(&"tag") => Some(command_text(
+            "tag" if fields.get(3) == Some(&"tag") => Some(command_text(
                 "git",
                 &[
                     "rev-parse",
                     "--verify",
                     "--end-of-options",
-                    &format!("{}^{{commit}}", fields[1]),
+                    &format!("{}^{{commit}}", fields[2]),
                 ],
                 path,
             )?),
@@ -1102,23 +1111,6 @@ fn check_worktree_for_close(
         if tag.is_ascii_lowercase() || tag == b'S' {
             return Err(format!("Git skips checking a tracked file; clear assume-unchanged / skip-worktree before closing: {}", String::from_utf8_lossy(entry)));
         }
-    }
-    let reachable = command_text(
-        "git",
-        &[
-            "for-each-ref",
-            "--count=1",
-            "--format=%(refname)",
-            "--contains",
-            "HEAD",
-        ],
-        path,
-    )?;
-    if reachable.is_empty() {
-        return Err(format!(
-            "The worktree commit is not reachable from a Git ref; preserve it before closing: {}",
-            path.display()
-        ));
     }
     check_worktree_reflog(path)?;
     let canonical = path.canonicalize().map_err(|e| e.to_string())?;
@@ -1355,6 +1347,16 @@ fn exclude_remote_review_artifacts(root: &Path, dry_run: bool) -> Result<(), Str
 }
 
 fn start(root: &Path, options: &Options) -> Result<(), String> {
+    let branch = require_branch(options)?;
+    let _lock = if options.dry_run {
+        None
+    } else {
+        Some(lock_workflow_review(root, &branch)?)
+    };
+    start_locked(root, options)
+}
+
+fn start_locked(root: &Path, options: &Options) -> Result<(), String> {
     let branch = require_branch(options)?;
     if options.launch && !options.dry_run {
         let codex = options
@@ -1618,7 +1620,7 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
             let mut bootstrap = options.clone();
             bootstrap.launch = false;
             bootstrap.tile = false;
-            start(root, &bootstrap)?;
+            start_locked(root, &bootstrap)?;
             if options.dry_run {
                 return Ok(());
             }
@@ -3310,13 +3312,72 @@ fn close_worktree_exists(root: &Path, path: &Path) -> Result<bool, String> {
     }
 }
 
-fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String> {
-    let workflow = workflow_from_state(root, branch)?;
-    if workflow.branch != branch || !expected_workflow_location(root, &workflow) {
-        return Err(
-            "Saved worktree paths do not match this workflow; refusing removal.".to_string(),
-        );
+fn git_worktree_records(root: &Path) -> Result<Vec<(PathBuf, bool)>, String> {
+    let output = Command::new("git")
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("Cannot inspect registered Git worktrees".to_string());
     }
+    let mut records = Vec::new();
+    let mut path: Option<PathBuf> = None;
+    let mut locked = false;
+    for field in output.stdout.split(|b| *b == 0) {
+        if field.is_empty() {
+            if let Some(p) = path.take() {
+                records.push((p, locked));
+            }
+            locked = false;
+        } else if let Some(value) = field.strip_prefix(b"worktree ") {
+            let value = std::str::from_utf8(value)
+                .map_err(|_| "Cannot safely inspect a non-UTF-8 worktree path")?;
+            path = Some(PathBuf::from(value));
+        } else if field == b"locked" || field.starts_with(b"locked ") {
+            locked = true;
+        }
+    }
+    if let Some(p) = path {
+        records.push((p, locked));
+    }
+    Ok(records)
+}
+
+fn ensure_worktrees_unlocked(root: &Path, paths: &[&Path]) -> Result<(), String> {
+    let records = git_worktree_records(root)?;
+    for path in paths {
+        if !path.exists() {
+            continue;
+        }
+        let wanted = normalize_windows_path(&path.canonicalize().map_err(|e| e.to_string())?);
+        let entry = records.iter().find(|(p, _)| {
+            p.canonicalize()
+                .ok()
+                .map(|p| normalize_windows_path(&p))
+                .as_ref()
+                == Some(&wanted)
+        });
+        match entry {
+            Some((_, false)) => {}
+            Some((_, true)) => {
+                return Err(format!(
+                    "Git worktree is locked; unlock it before closing: {}",
+                    path.display()
+                ))
+            }
+            None => {
+                return Err(format!(
+                    "Cannot find registered Git worktree: {}",
+                    path.display()
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String> {
     for path in [
         root.join(".codex"),
         root.join(".codex/fpasoterm-agent-workflow"),
@@ -3336,6 +3397,12 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
     } else {
         Some(lock_workflow_review(root, branch)?)
     };
+    let workflow = workflow_from_state(root, branch)?;
+    if workflow.branch != branch || !expected_workflow_location(root, &workflow) {
+        return Err(
+            "Saved worktree paths do not match this workflow; refusing removal.".to_string(),
+        );
+    }
     check_close_tasks(&workflow, false)?;
     let roles = [
         (
@@ -3349,6 +3416,13 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
             workflow.review_config_sha256.as_deref(),
         ),
     ];
+    ensure_worktrees_unlocked(
+        root,
+        &roles
+            .iter()
+            .map(|(_, path, _)| path.as_path())
+            .collect::<Vec<_>>(),
+    )?;
     let legacy_hash = read_state(root)?.config.and_then(|config| {
         (!config.managed_content_sha256.is_empty()).then_some(config.managed_content_sha256)
     });
@@ -3458,6 +3532,9 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
         Some(lock_workflow_review(root, &workflow.branch)?)
     };
     let metadata = read_json_value(&artifacts.status)?;
+    if !artifacts.report.is_file() {
+        return Err("The Review never started and has no transcript. Start a new Review with Guided 3 or 9. / Review の記録がないため、Guided 3 または 9 から再実行してください。".to_string());
+    }
     if options.launch && !options.dry_run {
         let codex = options
             .codex
@@ -3675,6 +3752,11 @@ fn capture_feedback_locked(root: &Path, options: &Options, lock: File) -> Result
         artifacts.log.display()
     );
     let execution = (|| -> Result<i32, String> {
+        let catalog = codex_model_catalog(&codex, &develop);
+        ensure_subscription_account(catalog.as_ref())?;
+        if catalog.is_none() {
+            eprintln!("Codex authentication and billing could not be verified before feedback. / 課金設定を確認できませんでした。");
+        }
         if append {
             let mut log = OpenOptions::new()
                 .append(true)
@@ -4247,7 +4329,7 @@ fn review_remote_target(root: &Path, target_input: &str, options: &Options) -> R
     setup.source_ref = Some(source_ref.clone());
     setup.launch = false;
     setup.tile = false;
-    start(root, &setup)?;
+    start_locked(root, &setup)?;
     if options.dry_run {
         println!("would start a read-only review for {branch}");
         return Ok(());
@@ -5471,30 +5553,29 @@ fn guided_session(
 
 fn guided_source_project(current: &Path) -> Option<PathBuf> {
     let current = normalize_windows_path(&current.canonicalize().ok()?);
-    let common = command_text("git", &["rev-parse", "--git-common-dir"], &current).ok()?;
-    let common = PathBuf::from(common);
-    let common = if common.is_absolute() {
-        common
-    } else {
-        current.join(common)
-    };
-    let common = normalize_windows_path(&common.canonicalize().ok()?);
-    let source = normalize_windows_path(&common.parent()?.canonicalize().ok()?);
-    if source == current {
-        return Some(source);
+    let records = git_worktree_records(&current).ok()?;
+    for (source, _) in records {
+        let Ok(source) = source.canonicalize() else {
+            continue;
+        };
+        let source = normalize_windows_path(&source);
+        let Ok(state) = read_state(&source) else {
+            continue;
+        };
+        if state.workflows.values().any(|workflow| {
+            [&workflow.develop, &workflow.review].iter().any(|path| {
+                Path::new(path)
+                    .canonicalize()
+                    .ok()
+                    .map(|p| normalize_windows_path(&p))
+                    .as_ref()
+                    == Some(&current)
+            })
+        }) {
+            return Some(source);
+        }
     }
-    let state = read_state(&source).ok()?;
-    let is_managed = state.workflows.values().any(|workflow| {
-        [&workflow.develop, &workflow.review].iter().any(|path| {
-            Path::new(path)
-                .canonicalize()
-                .ok()
-                .map(|p| normalize_windows_path(&p))
-                .as_deref()
-                == Some(current.as_path())
-        })
-    });
-    is_managed.then_some(source)
+    None
 }
 
 #[cfg(test)]
@@ -5659,6 +5740,24 @@ mod tests {
         options.branch = Some("feature/close".to_string());
         options.launch = false;
         start(&root, &options).unwrap();
+        let held = lock_workflow_review(&root, "feature/close").unwrap();
+        let worker_root = root.clone();
+        let worker_options = options.clone();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            let result = start(&worker_root, &worker_options);
+            done_tx.send(result).unwrap();
+        });
+        ready_rx.recv().unwrap();
+        assert!(done_rx.recv_timeout(Duration::from_millis(150)).is_err());
+        drop(held);
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        worker.join().unwrap();
         let workflow = workflow_from_state(&root, "feature/close").unwrap();
         let develop = PathBuf::from(&workflow.develop);
         let review = PathBuf::from(&workflow.review);
@@ -5674,6 +5773,23 @@ mod tests {
             .unwrap_err()
             .contains("reserved"));
         fs::write(records.join("review-test.json"), r#"{"succeeded":true}"#).unwrap();
+        run_git(
+            &root,
+            &["worktree", "lock", review.to_str().unwrap()],
+            false,
+        )
+        .unwrap();
+        assert!(close_workflow(&root, "feature/close", false)
+            .unwrap_err()
+            .contains("locked"));
+        assert!(develop.exists() && review.exists());
+        assert!(records.join("review-test.log").exists());
+        run_git(
+            &root,
+            &["worktree", "unlock", review.to_str().unwrap()],
+            false,
+        )
+        .unwrap();
         let review_commit = command_text("git", &["rev-parse", "HEAD"], &review).unwrap();
         run_git(
             &review,
@@ -5687,6 +5803,12 @@ mod tests {
         )
         .unwrap();
         let reflog_only_commit = command_text("git", &["rev-parse", "HEAD"], &review).unwrap();
+        run_git(
+            &review,
+            &["update-ref", "refs/worktree/only", &reflog_only_commit],
+            false,
+        )
+        .unwrap();
         let other = parent.join("other-detached");
         run_git(
             &root,
@@ -5707,6 +5829,7 @@ mod tests {
         assert!(close_workflow(&root, "feature/close", false)
             .unwrap_err()
             .contains("reflog contains a commit"));
+        run_git(&review, &["update-ref", "-d", "refs/worktree/only"], false).unwrap();
         run_git(
             &root,
             &["branch", "preserve-review-commit", &reflog_only_commit],
@@ -6145,6 +6268,28 @@ sandbox_mode = "danger-full-access"
         options.launch = false;
         start(&root, &options).unwrap();
         let workflow = workflow_from_state(&root, "feature/test").unwrap();
+        let linked = parent.join("linked-source");
+        run_git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "linked-base",
+                linked.to_str().unwrap(),
+                "main",
+            ],
+            false,
+        )
+        .unwrap();
+        let mut linked_options = options.clone();
+        linked_options.branch = Some("feature/linked".to_string());
+        start(&linked, &linked_options).unwrap();
+        let linked_workflow = workflow_from_state(&linked, "feature/linked").unwrap();
+        assert_eq!(
+            guided_source_project(Path::new(&linked_workflow.review)),
+            Some(normalize_windows_path(&linked.canonicalize().unwrap()))
+        );
         let nested = Path::new(&workflow.develop).join("v183");
         fs::create_dir_all(&nested).unwrap();
         run_git(&nested, &["init", "-q", "-b", "v183"], false).unwrap();
@@ -6517,6 +6662,17 @@ sandbox_mode = "danger-full-access"
             .unwrap_err()
             .contains("cancelled"));
         options.feedback_launch_id = None;
+        use std::os::unix::fs::PermissionsExt;
+        let api_codex = parent.join("api-codex");
+        let invoked = parent.join("generation-invoked");
+        let script = format!("#!/bin/sh\nif [ \"$1\" = app-server ]; then\n  read a; read b; read c; read d\n  printf '%s\\n' '{{\"id\":1,\"result\":{{}}}}' '{{\"id\":2,\"result\":{{\"account\":{{\"type\":\"apiKey\"}}}}}}' '{{\"id\":3,\"result\":{{\"data\":[]}}}}'\nelse\n  touch '{}'\nfi\n", invoked.display());
+        fs::write(&api_codex, script).unwrap();
+        fs::set_permissions(&api_codex, fs::Permissions::from_mode(0o700)).unwrap();
+        options.codex = Some(api_codex.to_string_lossy().to_string());
+        assert!(capture_feedback(&root, &options)
+            .unwrap_err()
+            .contains("usage-based"));
+        assert!(!invoked.exists());
         options.codex = Some(parent.join("missing-codex").to_string_lossy().to_string());
         assert!(capture_feedback(&root, &options).is_err());
         let artifacts = feedback_artifacts(&workflow, &feedback).unwrap();
@@ -7118,6 +7274,11 @@ sandbox_mode = "danger-full-access"
         preview.branch = Some(workflow.branch.clone());
         let locks = root.join(".codex/fpasoterm-agent-workflow/locks");
         fs::remove_dir_all(&locks).unwrap();
+        assert!(resume_review(&root, &preview)
+            .unwrap_err()
+            .contains("Guided 3 or 9"));
+        assert_eq!(read_json_value(&artifacts.status).unwrap(), expired);
+        fs::write(&artifacts.report, "interrupted review").unwrap();
         resume_review(&root, &preview).unwrap();
         assert!(!locks.exists(), "dry-run must not create a lock file");
         review_remote_target(&root, "feature/test", &preview).unwrap();

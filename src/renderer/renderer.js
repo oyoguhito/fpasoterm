@@ -8270,11 +8270,11 @@ terminalCopyLastOsc52Button?.addEventListener('click', () => {
     // A user can then either repeat the operation or close the menu themselves.
     setTimeout(() => {
       terminalCopyLastOsc52Button.textContent = originalLabel;
-      terminalCopyLastOsc52Button.disabled = false;
+      terminalCopyLastOsc52Button.disabled = !lastOsc52ClipboardText || oscSecurityConfig().osc52 !== 'trusted' || new TextEncoder().encode(lastOsc52ClipboardText).length > osc52MaximumBytes();
     }, 1800);
   }).catch((error) => {
     terminalCopyLastOsc52Button.textContent = 'Copy failed';
-    terminalCopyLastOsc52Button.disabled = false;
+    terminalCopyLastOsc52Button.disabled = !lastOsc52ClipboardText || oscSecurityConfig().osc52 !== 'trusted' || new TextEncoder().encode(lastOsc52ClipboardText).length > osc52MaximumBytes();
     showDiagnostic(`host OSC 52 copy failed: ${error}`);
     setTimeout(() => {
       terminalCopyLastOsc52Button.textContent = originalLabel;
