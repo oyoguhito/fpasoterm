@@ -3518,7 +3518,15 @@ function processRuntimeOsc(data) {
   // OSC 52 payloads are base64 and may span many PTY chunks. Keep the
   // incomplete sequence up to the configured decoded-byte limit rather than
   // applying the much smaller limit used for ordinary runtime commands.
-  const osc52Start = pendingOscData.lastIndexOf('\x1b]52;');
+  let osc52Start = pendingOscData.lastIndexOf('\x1b]52;');
+  if (osc52Start !== -1) {
+    const nextOsc = pendingOscData.indexOf('\x1b]', osc52Start + 2);
+    if (nextOsc !== -1) {
+      clearLastOsc52ClipboardText();
+      pendingOscData = pendingOscData.slice(nextOsc);
+      osc52Start = pendingOscData.lastIndexOf('\x1b]52;');
+    }
+  }
   if (osc52Start !== -1) {
     pendingOscData = pendingOscData.slice(osc52Start);
     const maxOsc52Characters = Math.ceil(osc52MaximumBytes() / 3) * 4 + 64;

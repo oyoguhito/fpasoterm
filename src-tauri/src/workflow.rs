@@ -1692,6 +1692,94 @@ fn start_locked(root: &Path, options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+// Remote checkouts may contain executable MCP settings. Only retire a local
+// generated config when neither HEAD nor the index tracks it and a saved
+// creation hash proves its contents; all ambiguous cases fail closed.
+fn guard_remote_codex_config(
+    root: &Path,
+    workflow: &Workflow,
+    target: &Path,
+) -> Result<(), String> {
+    if workflow.remote_source.is_none() && !workflow.branch.starts_with("review/remote/") {
+        return Ok(());
+    }
+    let codex = target.join(".codex");
+    match fs::symlink_metadata(&codex) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => {
+            return Err(format!(
+                "Unsafe remote Codex directory: {}",
+                codex.display()
+            ))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("Cannot inspect {}: {error}", codex.display())),
+    }
+    let config = codex.join("config.toml");
+    match fs::symlink_metadata(&config) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => {
+            return Err(format!(
+                "Unsafe remote Codex configuration: {}",
+                config.display()
+            ))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("Cannot inspect {}: {error}", config.display())),
+    }
+    let tracked = command_text(
+        "git",
+        &["ls-files", "--stage", "--", ".codex/config.toml"],
+        target,
+    )?;
+    let committed = command_text(
+        "git",
+        &["ls-tree", "HEAD", "--", ".codex/config.toml"],
+        target,
+    )?;
+    let content = fs::read_to_string(&config).map_err(|e| e.to_string())?;
+    let saved_hash = if target == Path::new(&workflow.develop) {
+        workflow.develop_config_sha256.as_deref()
+    } else {
+        workflow.review_config_sha256.as_deref()
+    };
+    let state = read_state(root)?;
+    let managed_hash = state
+        .config
+        .as_ref()
+        .map(|config| config.managed_content_sha256.as_str())
+        .filter(|hash| !hash.is_empty());
+    let digest = sha256(&content);
+    if !tracked.is_empty()
+        || !committed.is_empty()
+        || ![saved_hash, managed_hash]
+            .into_iter()
+            .flatten()
+            .any(|hash| hash == digest)
+    {
+        return Err(format!("Remote Review contains project Codex configuration {}; refusing to launch because it could start untrusted MCP servers. / リモート側の Codex 設定を安全に分離できないため起動を停止しました。", config.display()));
+    }
+    let mut dest = codex;
+    for component in ["fpasoterm-agent-workflow", "migrated-configs"] {
+        dest.push(component);
+        match fs::symlink_metadata(&dest) {
+            Ok(metadata) if metadata.file_type().is_dir() => {}
+            Ok(_) => return Err(format!("Unsafe migration directory: {}", dest.display())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&dest).map_err(|e| e.to_string())?
+            }
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", dest.display())),
+        }
+    }
+    dest.push(format!("config-{}.toml", now_id()));
+    fs::rename(&config, &dest).map_err(|e| format!("Cannot preserve legacy Codex config: {e}"))?;
+    println!(
+        "Preserved locally generated remote config: {}",
+        dest.display()
+    );
+    Ok(())
+}
+
 fn sync_review(root: &Path, options: &Options) -> Result<(), String> {
     let branch = require_branch(options)?;
     let _lock = if options.dry_run {
@@ -1770,6 +1858,11 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
         .remote_source
         .as_deref()
         .unwrap_or(&workflow.branch);
+    // Preserve a proven legacy generated config before checkout can replace
+    // an ignored file with a tracked file from the requested revision.
+    if options.launch && !options.dry_run {
+        guard_remote_codex_config(root, &workflow, &review)?;
+    }
     run_git(
         &review,
         &["checkout", "--detach", review_ref],
@@ -1777,6 +1870,9 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
     )?;
     let artifacts = review_artifacts(&workflow);
     if !options.dry_run {
+        if options.launch {
+            guard_remote_codex_config(root, &workflow, &review)?;
+        }
         validate_review_artifacts(&artifacts)?;
     }
     // The workflow lock is still held. A delayed child cannot claim its old
@@ -2564,6 +2660,14 @@ fn open_windows(
     action: WindowAction,
     supplied: Option<ReviewArtifacts>,
 ) -> Result<(), String> {
+    if !options.dry_run
+        && matches!(
+            action,
+            WindowAction::Start | WindowAction::Resume | WindowAction::ResumeFeedback
+        )
+    {
+        guard_remote_codex_config(root, workflow, Path::new(&workflow.develop))?;
+    }
     if !options.dry_run && matches!(action, WindowAction::Start | WindowAction::Resume) {
         let codex = options
             .codex
@@ -3123,13 +3227,23 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
     let workflow = workflow_from_state(root, &branch)?;
     let review = PathBuf::from(&workflow.review);
     verify_worktree(&review, root, "Review worktree")?;
-    if workflow.remote_source.is_some() || workflow.branch.starts_with("review/remote/") {
-        let config = review.join(".codex/config.toml");
-        match fs::symlink_metadata(&config) {
-            Ok(_) => return Err(format!("Remote Review contains project Codex configuration {}; refusing to launch because it could start untrusted MCP servers. / リモート側の Codex 設定を安全に分離できないため Review を停止しました。", config.display())),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {},
-            Err(error) => return Err(format!("Cannot inspect {}: {error}", config.display())),
+    if let Err(error) = guard_remote_codex_config(root, &workflow, &review) {
+        if let (Some(id), Ok(artifacts)) = (
+            options.review_launch_id.as_deref(),
+            review_artifacts_from_options(&workflow, options),
+        ) {
+            if let Ok(mut status) = read_json_value(&artifacts.status) {
+                if status.get("launchId").and_then(Value::as_str) == Some(id)
+                    && status.get("launching").and_then(Value::as_bool) == Some(true)
+                {
+                    status["launching"] = json!(false);
+                    status["succeeded"] = json!(false);
+                    status["error"] = json!(error);
+                    write_json(&artifacts.status, &status, false)?;
+                }
+            }
         }
+        return Err(error);
     }
     let artifacts = review_artifacts_from_options(&workflow, options)?;
     let resume = options.resume_review;
@@ -3610,6 +3724,26 @@ impl Drop for StagedWorkflowRecords {
     }
 }
 
+fn validate_worktree_codex_parent(path: &Path) -> Result<(), String> {
+    let codex = path.join(".codex");
+    match fs::symlink_metadata(&codex) {
+        Ok(metadata) if metadata.file_type().is_dir() => {
+            let root = path.canonicalize().map_err(|e| e.to_string())?;
+            let actual = codex.canonicalize().map_err(|e| e.to_string())?;
+            if !actual.starts_with(root) {
+                return Err(format!(
+                    "Unsafe Codex directory outside worktree: {}",
+                    codex.display()
+                ));
+            }
+        }
+        Ok(_) => return Err(format!("Unsafe Codex directory: {}", codex.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Cannot inspect {}: {error}", codex.display())),
+    }
+    Ok(())
+}
+
 fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String> {
     for path in [
         root.join(".codex"),
@@ -3635,6 +3769,11 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
         return Err(
             "Saved worktree paths do not match this workflow; refusing removal.".to_string(),
         );
+    }
+    for path in [&workflow.develop, &workflow.review] {
+        if Path::new(path).exists() {
+            validate_worktree_codex_parent(Path::new(path))?;
+        }
     }
     check_close_tasks(&workflow, false)?;
     let roles = [
@@ -3699,6 +3838,9 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
     // update them, even after the worktree path has been removed.
     let mut staged = StagedWorkflowRecords(Vec::new());
     for (role, path, _) in &roles {
+        if path.exists() {
+            validate_worktree_codex_parent(path)?;
+        }
         let records = path.join(".codex/fpasoterm-agent-workflow");
         match fs::symlink_metadata(&records) {
             Ok(metadata) if metadata.file_type().is_dir() => {
@@ -3777,6 +3919,9 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
         Some(lock_workflow_review(root, &workflow.branch)?)
     };
     let metadata = read_json_value(&artifacts.status)?;
+    if options.launch && !options.dry_run {
+        guard_remote_codex_config(root, &workflow, Path::new(&workflow.review))?;
+    }
     if !artifacts.report.is_file() {
         return Err("The Review never started and has no transcript. Start a new Review with Guided 3 or 9. / Review の記録がないため、Guided 3 または 9 から再実行してください。".to_string());
     }
@@ -3932,6 +4077,7 @@ fn capture_feedback_locked(root: &Path, options: &Options, lock: File) -> Result
     let workflow = workflow_from_state(root, &require_branch(options)?)?;
     let develop = PathBuf::from(&workflow.develop);
     verify_worktree(&develop, root, "Develop worktree")?;
+    guard_remote_codex_config(root, &workflow, &develop)?;
     let feedback = options
         .feedback_file
         .as_ref()
@@ -4195,7 +4341,13 @@ fn resume_feedback(root: &Path, options: &Options) -> Result<(), String> {
 }
 
 fn resume(root: &Path, options: &Options) -> Result<(), String> {
-    let workflow = workflow_from_state(root, &require_branch(options)?)?;
+    let branch = require_branch(options)?;
+    let _lock = if options.launch && !options.dry_run {
+        Some(lock_workflow_review(root, &branch)?)
+    } else {
+        None
+    };
+    let workflow = workflow_from_state(root, &branch)?;
     verify_worktree(Path::new(&workflow.develop), root, "Develop worktree")?;
     if options.launch {
         open_windows(root, &workflow, options, WindowAction::Resume, None)
@@ -6065,6 +6217,24 @@ mod tests {
         let workflow = workflow_from_state(&root, "feature/close").unwrap();
         let develop = PathBuf::from(&workflow.develop);
         let review = PathBuf::from(&workflow.review);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let codex = review.join(".codex");
+            let backup = parent.join("review-codex-backup");
+            let external = parent.join("external-records");
+            fs::rename(&codex, &backup).unwrap();
+            fs::create_dir_all(external.join("fpasoterm-agent-workflow")).unwrap();
+            fs::write(external.join("fpasoterm-agent-workflow/keep.log"), "keep").unwrap();
+            symlink(&external, &codex).unwrap();
+            assert!(close_workflow(&root, "feature/close", false)
+                .unwrap_err()
+                .contains("Unsafe Codex directory"));
+            assert!(external.join("fpasoterm-agent-workflow/keep.log").exists());
+            assert!(develop.exists() && review.exists());
+            fs::remove_file(&codex).unwrap();
+            fs::rename(&backup, &codex).unwrap();
+        }
         let records = review.join(".codex").join(REVIEW_DIRECTORY);
         fs::create_dir_all(&records).unwrap();
         fs::write(records.join("review-test.log"), "review contents").unwrap();
@@ -7373,6 +7543,54 @@ sandbox_mode = "danger-full-access"
     }
 
     #[test]
+    fn migrates_only_proven_untracked_legacy_remote_config() {
+        let parent = env::temp_dir().join(format!(
+            "fpasoterm-legacy-remote-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let root = parent.join("project");
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        fs::write(root.join("file"), "data").unwrap();
+        run_git(&root, &["add", "file"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "initial"], false).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("legacy-review".to_string());
+        options.launch = false;
+        start(&root, &options).unwrap();
+        let mut workflow = workflow_from_state(&root, "legacy-review").unwrap();
+        workflow.remote_source = Some("refs/heads/main".to_string());
+        let target = PathBuf::from(&workflow.review);
+        let config = target.join(".codex/config.toml");
+        let contents = fs::read(&config).unwrap();
+        guard_remote_codex_config(&root, &workflow, &target).unwrap();
+        assert!(!config.exists());
+        let archived = target.join(".codex/fpasoterm-agent-workflow/migrated-configs");
+        let file = fs::read_dir(archived)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read(file).unwrap(), contents);
+        fs::write(&config, &contents).unwrap();
+        run_git(&target, &["add", "-f", ".codex/config.toml"], false).unwrap();
+        assert!(guard_remote_codex_config(&root, &workflow, &target)
+            .unwrap_err()
+            .contains("untrusted MCP"));
+        assert_eq!(fs::read(config).unwrap(), contents);
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
     fn shared_git_exclude_updates_are_serialized() {
         let root = env::temp_dir().join(format!(
             "fpasoterm-exclude-lock-{}-{}",
@@ -7644,6 +7862,32 @@ sandbox_mode = "danger-full-access"
             fs::read_to_string(Path::new(&workflow.review).join(".codex/config.toml")).unwrap(),
             "sandbox_mode = \"read-only\"\n"
         );
+        let mut resume_denied = denied.clone();
+        resume_denied.launch = true;
+        resume_denied.codex = Some(parent.join("should-not-run").to_string_lossy().to_string());
+        assert!(resume(&root, &resume_denied)
+            .unwrap_err()
+            .contains("untrusted MCP"));
+        let refused = review_artifacts(&workflow);
+        write_json(
+            &refused.status,
+            &json!({"launching":true,"launchId":"refused","succeeded":false}),
+            false,
+        )
+        .unwrap();
+        denied.review_report = Some(refused.report.clone());
+        denied.review_status = Some(refused.status.clone());
+        denied.review_launch_id = Some("refused".to_string());
+        assert!(capture_review(&root, &denied)
+            .unwrap_err()
+            .contains("untrusted MCP"));
+        let refused_status = read_json_value(&refused.status).unwrap();
+        assert_eq!(refused_status["launching"], false);
+        assert_eq!(refused_status["succeeded"], false);
+        assert!(refused_status["error"]
+            .as_str()
+            .unwrap()
+            .contains("untrusted MCP"));
         let artifacts = review_artifacts(&workflow);
         for checkout in [
             &root,
