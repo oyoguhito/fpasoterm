@@ -3071,6 +3071,7 @@ function clearLastOsc52ClipboardText() {
 
 // Applies terminal OSC 52 clipboard write requests from tools such as multiplexers.
 function applyOsc52Clipboard(selection, encodedText) {
+  if (encodedText === '?') return;
   clearLastOsc52ClipboardText();
   if (!encodedText) {
     return;

@@ -984,6 +984,21 @@ fn config_matches_hash(path: &Path, expected: &str) -> bool {
 // A worktree's HEAD reflog is deleted with it. Protect commits that would
 // otherwise have no remaining named ref, even when its current HEAD is safe.
 fn check_worktree_reflog(path: &Path) -> Result<(), String> {
+    let storage = Command::new("git")
+        .args(["config", "--get", "extensions.refStorage"])
+        .current_dir(path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if storage.status.success() {
+        let storage = String::from_utf8_lossy(&storage.stdout)
+            .trim()
+            .to_ascii_lowercase();
+        if storage != "files" {
+            return Err(format!("Cannot safely inspect {storage} reflog storage; preserve the worktree before closing. / この Git 参照形式の reflog は検証できないため削除しません。"));
+        }
+    } else if storage.status.code() != Some(1) {
+        return Err("Cannot determine Git reflog storage".to_string());
+    }
     let log = command_text("git", &["rev-parse", "--git-path", "logs/HEAD"], path)?;
     let log = absolute_from(path, Path::new(&log));
     let mut commits = Vec::new();
@@ -1587,6 +1602,16 @@ fn start_locked(root: &Path, options: &Options) -> Result<(), String> {
     }
     if !options.dry_run {
         if workflow.remote_source.is_none() {
+            let source_config = root.join(".codex/config.toml");
+            let develop_config = develop.join(".codex/config.toml");
+            if develop_config.exists() {
+                match fs::read(&source_config) {
+                    Ok(source) if fs::read(&develop_config).map_err(|e| e.to_string())? != source => return Err(format!("Develop config differs from the source project; reconcile it before starting: {}", develop_config.display())),
+                    Ok(_) => {},
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+                    Err(error) => return Err(format!("Cannot read {}: {error}", source_config.display())),
+                }
+            }
             let develop_created = ensure_generated_worktree_config(
                 root,
                 &develop,
@@ -3196,7 +3221,22 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
         review_model,
         review_effort,
     );
-    let exit_code = match run_codex_to_log(&codex, &arguments, &review, &artifacts.report, resume) {
+    let execution = (|| -> Result<i32, String> {
+        let catalog = codex_model_catalog(&codex, &review);
+        ensure_subscription_account(catalog.as_ref())?;
+        if let (Some(model), Some(effort)) = (review_model, review_effort) {
+            if catalog_supports(catalog.as_ref(), model, effort) == Some(false) {
+                return Err(format!(
+                    "Review model {model} / {effort} is unavailable in the Review environment."
+                ));
+            }
+        }
+        if catalog.is_none() {
+            eprintln!("Codex authentication and billing could not be verified in the Review worktree. / Review の課金設定を確認できませんでした。");
+        }
+        run_codex_to_log(&codex, &arguments, &review, &artifacts.report, resume)
+    })();
+    let exit_code = match execution {
         Ok(code) => code,
         Err(error) => {
             let failed = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": base_name, "baseCommit": base_commit, "reviewCommit": review_commit, "reviewModel": review_model, "reviewEffort": review_effort, "launchId": options.review_launch_id, "attempt": attempt, "handoff": options.handoff, "inProgress": false, "succeeded": false, "error": error});
@@ -3449,6 +3489,70 @@ fn ensure_worktrees_unlocked(root: &Path, paths: &[&Path]) -> Result<(), String>
     Ok(())
 }
 
+fn copy_workflow_records(source: &Path, target: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(source)
+        .map_err(|e| format!("Cannot inspect {}: {e}", source.display()))?;
+    if !metadata.file_type().is_dir() {
+        return Err(format!("Unsafe records directory: {}", source.display()));
+    }
+    fs::create_dir(target).map_err(|e| format!("Cannot create {}: {e}", target.display()))?;
+    fs::set_permissions(target, metadata.permissions()).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let from = entry.path();
+        let to = target.join(entry.file_name());
+        let metadata = fs::symlink_metadata(&from).map_err(|e| e.to_string())?;
+        if metadata.file_type().is_dir() {
+            copy_workflow_records(&from, &to)?;
+        } else if metadata.file_type().is_file() {
+            let mut input = File::open(&from).map_err(|e| e.to_string())?;
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&to)
+                .map_err(|e| e.to_string())?;
+            output
+                .set_permissions(metadata.permissions())
+                .map_err(|e| e.to_string())?;
+            io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
+            output.sync_all().map_err(|e| e.to_string())?;
+            let mut input = File::open(&from).map_err(|e| e.to_string())?;
+            let mut output = File::open(&to).map_err(|e| e.to_string())?;
+            let mut left = [0u8; 8192];
+            let mut right = [0u8; 8192];
+            loop {
+                let n = input.read(&mut left).map_err(|e| e.to_string())?;
+                let mut got = 0;
+                while got < n {
+                    let m = output.read(&mut right[got..n]).map_err(|e| e.to_string())?;
+                    if m == 0 {
+                        break;
+                    }
+                    got += m;
+                }
+                if n != got || left[..n] != right[..got] {
+                    return Err(format!(
+                        "Records changed or copy verification failed: {}",
+                        from.display()
+                    ));
+                }
+                if n == 0 {
+                    if output.read(&mut right[..1]).map_err(|e| e.to_string())? != 0 {
+                        return Err(format!("Records copy length differs: {}", from.display()));
+                    }
+                    break;
+                }
+            }
+        } else {
+            return Err(format!(
+                "Cannot safely copy special file or symlink: {}",
+                from.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String> {
     for path in [
         root.join(".codex"),
@@ -3533,6 +3637,16 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
     archive.push(format!("{}-{}", workflow.key, now_id()));
     fs::create_dir(&archive).map_err(|e| format!("Cannot create {}: {e}", archive.display()))?;
     check_close_tasks(&workflow, true)?;
+    // Copy and verify every role before removing either worktree. This also
+    // works when the archive and worktrees are on different file systems.
+    for (role, path, _) in &roles {
+        let records = path.join(".codex/fpasoterm-agent-workflow");
+        match fs::symlink_metadata(&records) {
+            Ok(_) => copy_workflow_records(&records, &archive.join(role))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", records.display())),
+        }
+    }
     for (role, path, config_hash) in &roles {
         if !close_worktree_exists(root, path)? {
             continue;
@@ -3552,15 +3666,13 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
         let saved = archive.join(role);
         let moved = records.exists();
         if moved {
-            if !fs::symlink_metadata(&records)
-                .map_err(|e| e.to_string())?
-                .file_type()
-                .is_dir()
-            {
-                return Err(format!("Unsafe records directory: {}", records.display()));
-            }
-            fs::rename(&records, &saved)
-                .map_err(|e| format!("Cannot preserve {}: {e}", records.display()))?;
+            fs::remove_dir_all(&records).map_err(|e| {
+                format!(
+                    "Cannot remove preserved records {}; copy remains at {}: {e}",
+                    records.display(),
+                    saved.display()
+                )
+            })?;
         }
         let result = run_git(
             root,
@@ -3569,7 +3681,7 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
         );
         if let Err(error) = result {
             if moved {
-                if let Err(restore) = fs::rename(&saved, &records) {
+                if let Err(restore) = copy_workflow_records(&saved, &records) {
                     return Err(format!(
                         "{error}\nRecords remain at {} (restore failed: {restore})",
                         saved.display()
@@ -5222,6 +5334,11 @@ fn guided(options: Options) -> Result<(), String> {
         .project
         .clone()
         .unwrap_or(env::current_dir().map_err(|error| error.to_string())?);
+    if options.project.is_none() {
+        if let Ok(current) = project_root(Some(&project)) {
+            project = guided_source_project(&current).unwrap_or(current);
+        }
+    }
     let mut selected_locale = None;
     loop {
         match guided_session(&options, &mut project, &mut selected_locale) {
@@ -5296,16 +5413,7 @@ fn guided_session(
     // language visible in the very next redraw; those overrides still apply
     // when a new workflow command is started.
     loop {
-        let root = match project_root(Some(project)) {
-            Ok(current) => {
-                if options.project.is_none() {
-                    guided_source_project(&current).unwrap_or(current)
-                } else {
-                    current
-                }
-            }
-            Err(_) => project.clone(),
-        };
+        let root = project_root(Some(project)).unwrap_or_else(|_| project.clone());
         let locale = selected_locale
             .clone()
             .unwrap_or_else(|| effective_locale(&root, options.locale.as_ref()));
@@ -5667,6 +5775,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn refuses_reftable_worktree_removal() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-reftable-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let status = Command::new("git")
+            .args(["init", "-q", "--ref-format=reftable"])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        if status.success() {
+            assert!(check_worktree_reflog(&root)
+                .unwrap_err()
+                .contains("reftable"));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn workflow_record_copy_preserves_contents_and_rejects_special_entries() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-copy-records-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let source = root.join("source");
+        let copy = root.join("archive");
+        fs::create_dir_all(source.join("nested")).unwrap();
+        fs::write(
+            source.join("nested/report.log"),
+            b"Review transcript\0bytes",
+        )
+        .unwrap();
+        copy_workflow_records(&source, &copy).unwrap();
+        assert_eq!(
+            fs::read(copy.join("nested/report.log")).unwrap(),
+            b"Review transcript\0bytes"
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(source.join("nested/report.log"), source.join("link"))
+                .unwrap();
+            assert!(copy_workflow_records(&source, &root.join("unsafe-copy")).is_err());
+            assert!(source.join("nested/report.log").exists());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn workflow_key_is_stable_and_branch_safe() {
         assert_eq!(workflow_key("feat/menu"), workflow_key("feat/menu"));
         assert!(require_branch(&Options {
@@ -5868,6 +6027,15 @@ mod tests {
             .contains("locked"));
         assert!(develop.exists() && review.exists());
         assert!(records.join("review-test.log").exists());
+        let source_config = root.join(".codex/config.toml");
+        let saved_config = fs::read(&source_config).unwrap();
+        fs::write(
+            &source_config,
+            "sandbox_mode = 'read-only'\napproval_policy = 'never'\napprovals_reviewer = 'user'\n",
+        )
+        .unwrap();
+        assert!(start(&root, &options).unwrap_err().contains("config"));
+        fs::write(&source_config, saved_config).unwrap();
         run_git(
             &root,
             &["worktree", "unlock", review.to_str().unwrap()],
@@ -7081,6 +7249,23 @@ sandbox_mode = "danger-full-access"
         let args = fs::read_to_string(&arguments_file).unwrap();
         assert!(args.lines().any(|arg| arg == "resume"));
         assert!(!args.lines().any(|arg| arg == "--base"));
+        let invoked = parent.join("charged-generation");
+        let api_codex = parent.join("review-api-codex");
+        let script = format!("#!/bin/sh\nif [ \"$1\" = app-server ]; then\n  read a; read b; read c; read d\n  printf '%s\\n' '{{\"id\":1,\"result\":{{}}}}' '{{\"id\":2,\"result\":{{\"account\":{{\"type\":\"apiKey\"}}}}}}' '{{\"id\":3,\"result\":{{\"data\":[]}}}}'\nelse\n  touch '{}'\nfi\n", invoked.display());
+        fs::write(&api_codex, script).unwrap();
+        fs::set_permissions(&api_codex, fs::Permissions::from_mode(0o700)).unwrap();
+        let denied = review_artifacts(&workflow);
+        write_json(&denied.status, &json!({"report":denied.report,"base":"main","baseCommit":old_base,"reviewCommit":review_commit,"launching":true,"launchingAt":1,"launchId":"api"}), false).unwrap();
+        options.review_report = Some(denied.report.clone());
+        options.review_status = Some(denied.status.clone());
+        options.review_launch_id = Some("api".to_string());
+        options.resume_review = false;
+        options.codex = Some(api_codex.to_string_lossy().to_string());
+        assert!(capture_review(&root, &options)
+            .unwrap_err()
+            .contains("usage-based"));
+        assert!(!invoked.exists());
+        assert_eq!(read_json_value(&denied.status).unwrap()["succeeded"], false);
         fs::remove_dir_all(parent).unwrap();
     }
 

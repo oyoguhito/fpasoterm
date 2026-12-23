@@ -19,6 +19,8 @@ vm.createContext(context);
 vm.runInContext(`let lastOsc52ClipboardText = ''; ${section}`, context);
 context.applyOsc52Clipboard('c', Buffer.from('fresh').toString('base64'));
 assert.equal(context.terminalCopyLastOsc52Button.disabled, false);
+context.applyOsc52Clipboard('c', '?');
+assert.equal(context.terminalCopyLastOsc52Button.disabled, false);
 context.security.osc52 = 'disabled';
 context.applyOsc52Clipboard('c', Buffer.from('rejected').toString('base64'));
 assert.equal(context.terminalCopyLastOsc52Button.disabled, true);
