@@ -3180,7 +3180,7 @@ osc7501Status.clearOsc7501ProgramStatus('build');
 assert.equal(osc7501Status.osc7501TerminalActivityStatus(), null);
 assert.match(rendererSource, /replyToOsc7501Query/);
 const runtimeOscSource = rendererSource.slice(rendererSource.indexOf('function processRuntimeOsc(data)'), rendererSource.indexOf('function flushFpasotermGraphicsOsc()'));
-const runtimeOsc = vm.runInNewContext(`let pendingOscData = ''; let events = []; function clearOsc7501ProgramStatus() { events.push('reset'); } function renderOsc7501OrProcessActivity() {} function applyOsc7501ProgramStatus(value) { events.push(value); } function osc52MaximumBytes() { return 65536; } function applyOsc52Clipboard(selection, value) { events.push([selection, value]); } ${runtimeOscSource}; ({ processRuntimeOsc, events })`);
+const runtimeOsc = vm.runInNewContext(`let pendingOscData = ''; let events = []; function clearOsc7501ProgramStatus() { events.push('reset'); } function renderOsc7501OrProcessActivity() {} function applyOsc7501ProgramStatus(value) { events.push(value); } function osc52MaximumBytes() { return 65536; } function clearLastOsc52ClipboardText() {} function applyOsc52Clipboard(selection, value) { events.push([selection, value]); } ${runtimeOscSource}; ({ processRuntimeOsc, events })`);
 runtimeOsc.processRuntimeOsc('\x1b]7501;state=working\x07\x1b');
 runtimeOsc.processRuntimeOsc('c\x1b]7501;state=done\x07');
 assert.deepEqual(Array.from(runtimeOsc.events), ['state=working', 'reset', 'state=done']);

@@ -3056,15 +3056,22 @@ async function writeOsc52ClipboardText(text) {
 // route without changing the terminal or multiplexer copy operation.
 async function copyLastOsc52ToHostClipboard() {
   const value = lastOsc52ClipboardText;
-  if (!value) {
+  if (!value || oscSecurityConfig().osc52 !== 'trusted' || new TextEncoder().encode(value).length > osc52MaximumBytes()) {
+    clearLastOsc52ClipboardText();
     throw new Error('no trusted OSC 52 clipboard text is available');
   }
   await writeBrowserClipboardText(value);
   showDiagnostic(`latest OSC 52 text copied to host clipboard bytes=${value.length}`);
 }
 
+function clearLastOsc52ClipboardText() {
+  lastOsc52ClipboardText = '';
+  if (terminalCopyLastOsc52Button) terminalCopyLastOsc52Button.disabled = true;
+}
+
 // Applies terminal OSC 52 clipboard write requests from tools such as multiplexers.
 function applyOsc52Clipboard(selection, encodedText) {
+  clearLastOsc52ClipboardText();
   if (!encodedText) {
     return;
   }
@@ -3512,7 +3519,10 @@ function processRuntimeOsc(data) {
   if (osc52Start !== -1) {
     pendingOscData = pendingOscData.slice(osc52Start);
     const maxOsc52Characters = Math.ceil(osc52MaximumBytes() / 3) * 4 + 64;
-    if (pendingOscData.length > maxOsc52Characters) pendingOscData = pendingOscData.slice(-64);
+    if (pendingOscData.length > maxOsc52Characters) {
+      clearLastOsc52ClipboardText();
+      pendingOscData = pendingOscData.slice(-64);
+    }
   } else if (pendingOscData.length > 8192 || !/\x1b\](777|52|7|133|7501|9|99);/.test(pendingOscData)) {
     pendingOscData = pendingOscData.slice(-64);
   }
