@@ -1473,7 +1473,8 @@ fn start_locked(root: &Path, options: &Options) -> Result<(), String> {
             .or_else(|| env::var("CODEX_BIN").ok())
             .unwrap_or_else(|| "codex".to_string());
         let catalog = codex_model_catalog(&codex, root);
-        ensure_subscription_account(catalog.as_ref())?;
+        ensure_subscription_account(catalog.as_ref())
+            .map_err(|error| codex_login_guidance(&error))?;
         if catalog.is_none() {
             eprintln!(
                 "Codex authentication and billing could not be verified before starting Develop."
@@ -1853,7 +1854,8 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
             .or_else(|| env::var("CODEX_BIN").ok())
             .unwrap_or_else(|| "codex".to_string());
         let catalog = codex_model_catalog(&codex, root);
-        ensure_subscription_account(catalog.as_ref())?;
+        ensure_subscription_account(catalog.as_ref())
+            .map_err(|error| codex_login_guidance(&error))?;
         if catalog.is_none() {
             eprintln!(
                 "Codex authentication and billing could not be verified before starting Review."
@@ -2729,11 +2731,8 @@ fn open_windows(
             .clone()
             .or_else(|| env::var("CODEX_BIN").ok())
             .unwrap_or_else(|| "codex".to_string());
-        let catalog = codex_model_catalog(&codex, Path::new(&workflow.develop));
-        ensure_subscription_account(catalog.as_ref())?;
-        if catalog.is_none() {
-            eprintln!("Codex authentication and billing could not be verified before Develop launch. / Codex の課金設定を確認できませんでした。");
-        }
+        println!("Checking Codex account before starting Develop... / Develop の起動前に Codex アカウントを確認しています...");
+        verified_codex_account(&codex, Path::new(&workflow.develop))?;
     }
     open_windows_with(root, workflow, options, action, supplied, launch_terminal)
 }
@@ -3232,9 +3231,27 @@ fn run_codex_to_log(
         .ok_or_else(|| "could not capture Codex stderr".to_string())?;
     let out_thread = stream_to_file(stdout, Arc::clone(&file), false, Arc::clone(&console_lock));
     let err_thread = stream_to_file(stderr, file, true, console_lock);
+    #[cfg(not(windows))]
     let status = child
         .wait()
         .map_err(|error| format!("could not wait for Codex: {error}"))?;
+    #[cfg(windows)]
+    let status = {
+        let mut last_notice = std::time::Instant::now();
+        loop {
+            if let Some(status) = child
+                .try_wait()
+                .map_err(|error| format!("could not wait for Codex: {error}"))?
+            {
+                break status;
+            }
+            if last_notice.elapsed() >= Duration::from_secs(30) {
+                super::print_cli_text("Codex process is still running; output is being saved to the log. / Codex プロセスは実行中です。出力はログに保存されています。\n");
+                last_notice = std::time::Instant::now();
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+    };
     out_thread
         .join()
         .map_err(|_| "Codex stdout reader panicked".to_string())?
@@ -3413,8 +3430,8 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
         "{}\n",
         text(
             &locale,
-            "Codex Review is running. Its conclusion or a readable error will appear here when it finishes.",
-            "Codex Review を実行中です。終了後に結果または読めるエラーをここへ表示します。",
+            "Checking the Codex account before Review (up to 15 seconds)...",
+            "Review の起動前に Codex アカウントを確認しています（最大 15 秒）...",
         )
     ));
     let codex = options
@@ -3432,18 +3449,24 @@ fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
         review_effort,
     );
     let execution = (|| -> Result<i32, String> {
-        let catalog = codex_model_catalog(&codex, &review);
-        ensure_subscription_account(catalog.as_ref())?;
+        let catalog = verified_codex_account(&codex, &review).map_err(|error| {
+            let retry = if resume {
+                "ログイン後は Guided 5 から中断した Review を再開してください。"
+            } else {
+                "ログイン後は Guided 3 または 9 から Review を開始し直してください。"
+            };
+            format!("{error}\n{retry}")
+        })?;
         if let (Some(model), Some(effort)) = (review_model, review_effort) {
-            if catalog_supports(catalog.as_ref(), model, effort) == Some(false) {
+            if catalog_supports(Some(&catalog), model, effort) == Some(false) {
                 return Err(format!(
                     "Review model {model} / {effort} is unavailable in the Review environment."
                 ));
             }
         }
-        if catalog.is_none() {
-            eprintln!("Codex authentication and billing could not be verified in the Review worktree. / Review の課金設定を確認できませんでした。");
-        }
+        super::print_cli_text(&format!("{}\n", text(&locale,
+            "Codex Review started. Its output is saved to the transcript; the result or error will appear when it finishes.",
+            "Codex Review を開始しました。出力はログに保存され、終了後に結果またはエラーを表示します。")));
         run_codex_to_log(&codex, &arguments, &review, &artifacts.report, resume)
     })();
     let exit_code = match execution {
@@ -4000,7 +4023,8 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
             .or_else(|| env::var("CODEX_BIN").ok())
             .unwrap_or_else(|| "codex".to_string());
         let catalog = codex_model_catalog(&codex, root);
-        ensure_subscription_account(catalog.as_ref())?;
+        ensure_subscription_account(catalog.as_ref())
+            .map_err(|error| codex_login_guidance(&error))?;
         if let (Some(model), Some(effort)) = (
             metadata.get("reviewModel").and_then(Value::as_str),
             metadata.get("reviewEffort").and_then(Value::as_str),
@@ -4211,11 +4235,9 @@ fn capture_feedback_locked(root: &Path, options: &Options, lock: File) -> Result
         artifacts.log.display()
     );
     let execution = (|| -> Result<i32, String> {
-        let catalog = codex_model_catalog(&codex, &develop);
-        ensure_subscription_account(catalog.as_ref())?;
-        if catalog.is_none() {
-            eprintln!("Codex authentication and billing could not be verified before feedback. / 課金設定を確認できませんでした。");
-        }
+        verified_codex_account(&codex, &develop).map_err(|error| {
+            format!("{error}\nログイン後は Guided 6 から feedback を再試行してください。")
+        })?;
         if append {
             let mut log = OpenOptions::new()
                 .append(true)
@@ -4599,6 +4621,9 @@ fn restore(root: &Path, options: &Options) -> Result<(), String> {
         // still match that known generated content.
         if !config.managed_content_sha256.is_empty() {
             for workflow in state.workflows.values_mut() {
+                workflow.worktree_root = normalized_path_string(Path::new(&workflow.worktree_root));
+                workflow.develop = normalized_path_string(Path::new(&workflow.develop));
+                workflow.review = normalized_path_string(Path::new(&workflow.review));
                 if !expected_workflow_location(root, workflow) {
                     continue;
                 }
@@ -5006,27 +5031,48 @@ fn cached_review_models(home: &Path) -> Vec<String> {
 // Ask the installed Codex for its current picker and login state. This does
 // not start a model turn; it can still use a stale server-side catalog and
 // cannot guarantee quota or access when the eventual review starts.
+fn read_codex_rpc_lines<R: Read>(output: R, sender: std::sync::mpsc::Sender<Value>) {
+    let mut reader = BufReader::new(output.take(4 * 1024 * 1024));
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                // PowerShell profiles may print CP932 text before the JSONL
+                // stream. Skip non-JSON lines without ending the reader.
+                if let Ok(value) = serde_json::from_slice::<Value>(&line) {
+                    if sender.send(value).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn codex_model_catalog(codex: &str, root: &Path) -> Option<Value> {
-    let mut command = codex_process(codex, &["app-server".to_string()], root).ok()?;
+    codex_model_catalog_checked(codex, root).ok()
+}
+
+fn codex_model_catalog_checked(codex: &str, root: &Path) -> Result<Value, String> {
+    let mut command = codex_process(codex, &["app-server".to_string()], root)?;
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
-    let mut input = child.stdin.take()?;
-    let output = child.stdout.take()?;
+        .map_err(|error| format!("Could not start Codex authentication check: {error}"))?;
+    let mut input = child
+        .stdin
+        .take()
+        .ok_or("Codex authentication input is unavailable")?;
+    let output = child
+        .stdout
+        .take()
+        .ok_or("Codex authentication output is unavailable")?;
     let (sender, receiver) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let reader = BufReader::new(output.take(4 * 1024 * 1024));
-        for line in reader.lines().map_while(Result::ok) {
-            if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                if sender.send(value).is_err() {
-                    break;
-                }
-            }
-        }
-    });
+    thread::spawn(move || read_codex_rpc_lines(output, sender));
     let requests = [
         json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"fpasoterm","version":env!("CARGO_PKG_VERSION")}}}),
         json!({"method":"initialized"}),
@@ -5036,15 +5082,21 @@ fn codex_model_catalog(codex: &str, root: &Path) -> Option<Value> {
     let written = requests
         .iter()
         .try_for_each(|request| writeln!(input, "{request}"));
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let mut account_type = None;
     let mut account_plan = None;
     let mut account_received = false;
     let mut catalog = None;
+    let mut timed_out = false;
     if written.is_ok() {
         while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
-            let Ok(message) = receiver.recv_timeout(remaining) else {
-                break;
+            let message = match receiver.recv_timeout(remaining) {
+                Ok(message) => message,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    timed_out = true;
+                    break;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             };
             if message.get("id").and_then(Value::as_i64) == Some(2) {
                 account_received = true;
@@ -5067,17 +5119,42 @@ fn codex_model_catalog(codex: &str, root: &Path) -> Option<Value> {
     drop(input);
     let _ = child.kill();
     let _ = child.wait();
-    match account_type {
-        Some(account_type) => {
-            let mut catalog = catalog
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({}));
-            catalog["fpasotermAccountType"] = json!(account_type);
-            catalog["fpasotermAccountPlan"] = json!(account_plan);
-            Some(catalog)
+    let account_type = account_type.ok_or_else(|| {
+        {
+            if written.is_err() {
+                "Could not send the Codex authentication request"
+            } else if timed_out {
+                "Codex authentication check timed out after 15 seconds"
+            } else if account_received {
+                "Codex did not report a signed-in account"
+            } else {
+                "Codex authentication service ended without an account response"
+            }
         }
-        None => None,
+        .to_string()
+    })?;
+    let mut catalog = catalog
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    catalog["fpasotermAccountType"] = json!(account_type);
+    catalog["fpasotermAccountPlan"] = json!(account_plan);
+    Ok(catalog)
+}
+
+fn codex_login_guidance(reason: &str) -> String {
+    format!("{reason}\nCodex was not started because the intended ChatGPT account could not be confirmed. / ChatGPT アカウントを確認できないため Codex の作業を開始しませんでした。\n\n同じコンピューター・ユーザーのターミナルで次を実行してください:\n  1. codex login status\n  2. 必要なら codex login を実行し、ブラウザーで ChatGPT にログイン\n  3. codex login status でログインを再確認し、この操作を再試行\nAPI キーは入力しないでください。ログイン状態やプランだけでは、組織の従量課金設定を保証できません。")
+}
+
+fn verified_codex_account(codex: &str, cwd: &Path) -> Result<Value, String> {
+    let catalog =
+        codex_model_catalog_checked(codex, cwd).map_err(|error| codex_login_guidance(&error))?;
+    ensure_subscription_account(Some(&catalog)).map_err(|error| codex_login_guidance(&error))?;
+    if catalog.get("fpasotermAccountType").and_then(Value::as_str) != Some("chatgpt") {
+        return Err(codex_login_guidance(
+            "Codex did not report ChatGPT sign-in.",
+        ));
     }
+    Ok(catalog)
 }
 
 fn ensure_subscription_account(catalog: Option<&Value>) -> Result<(), String> {
@@ -5183,6 +5260,17 @@ fn prompt_develop_model(
     }
 }
 
+fn review_catalog_if_launching<F>(options: &Options, query: F) -> Option<Value>
+where
+    F: FnOnce() -> Option<Value>,
+{
+    if options.dry_run || !options.launch {
+        None
+    } else {
+        query()
+    }
+}
+
 fn prompt_review_model(
     root: &Path,
     options: &Options,
@@ -5194,9 +5282,7 @@ fn prompt_review_model(
         .clone()
         .or_else(|| env::var("CODEX_BIN").ok())
         .unwrap_or_else(|| "codex".to_string());
-    let catalog = if options.dry_run {
-        None
-    } else {
+    let catalog = review_catalog_if_launching(options, || {
         println!(
             "{}",
             text(
@@ -5206,8 +5292,8 @@ fn prompt_review_model(
             )
         );
         codex_model_catalog(&codex, root)
-    };
-    ensure_subscription_account(catalog.as_ref())?;
+    });
+    ensure_subscription_account(catalog.as_ref()).map_err(|error| codex_login_guidance(&error))?;
     println!("{}", text(locale,
         "Review presets (availability and quota are ultimately checked by Codex):\n  1) gpt-6.2-sol / medium — recommended balance with Develop gpt-6.1-terra / high\n  2) gpt-6.2-sol / high — deeper review\n  3) gpt-6.3-astra / medium — advanced alternative\n  4) Codex default",
         "Review の選択肢（利用権限や上限は最終的に Codex が確認します）:\n  1) gpt-6.2-sol / medium — 推奨: Develop gpt-6.1-terra / high との組み合わせと使用量のバランス\n  2) gpt-6.2-sol / high — より深い Review\n  3) gpt-6.3-astra / medium — 高度な Review の別候補\n  4) Codex の既定値"));
@@ -6602,6 +6688,21 @@ mod tests {
             let workflow = workflow_from_state(&root, "feature/restore").unwrap();
             let generated =
                 fs::read_to_string(Path::new(&workflow.review).join(".codex/config.toml")).unwrap();
+            #[cfg(windows)]
+            {
+                let mut state = read_state(&root).unwrap();
+                let saved = state.workflows.get_mut(&workflow.key).unwrap();
+                for path in [
+                    &mut saved.worktree_root,
+                    &mut saved.develop,
+                    &mut saved.review,
+                ] {
+                    *path = format!(r"\\?\{}", path);
+                }
+                saved.develop_config_sha256 = None;
+                saved.review_config_sha256 = None;
+                write_state(&root, &state, false).unwrap();
+            }
             options.yes = true;
             restore(&root, &options).unwrap();
             if preexisting {
@@ -7136,6 +7237,51 @@ sandbox_mode = "danger-full-access"
     }
 
     #[test]
+    fn codex_rpc_reader_skips_non_utf8_profile_output() {
+        let mut input = vec![0x82, 0xa0, b'\n'];
+        input.extend_from_slice(br#"{"id":2,"result":{"account":{"type":"chatgpt"}}}"#);
+        input.push(b'\n');
+        let (sender, receiver) = std::sync::mpsc::channel();
+        read_codex_rpc_lines(std::io::Cursor::new(input), sender);
+        let message = receiver.recv().unwrap();
+        assert_eq!(
+            message
+                .pointer("/result/account/type")
+                .and_then(Value::as_str),
+            Some("chatgpt")
+        );
+    }
+
+    #[test]
+    fn review_model_catalog_is_not_queried_without_launch() {
+        let mut options = Options::defaults();
+        options.launch = false;
+        let queried = std::cell::Cell::new(false);
+        let result = review_catalog_if_launching(&options, || {
+            queried.set(true);
+            Some(json!({"fpasotermAccountType":"apiKey"}))
+        });
+        assert!(result.is_none());
+        assert!(!queried.get());
+        assert!(ensure_subscription_account(result.as_ref()).is_ok());
+        options.launch = true;
+        options.dry_run = true;
+        assert!(review_catalog_if_launching(&options, || {
+            queried.set(true);
+            None
+        })
+        .is_none());
+        assert!(!queried.get());
+        options.dry_run = false;
+        assert!(review_catalog_if_launching(&options, || {
+            queried.set(true);
+            Some(json!({}))
+        })
+        .is_some());
+        assert!(queried.get());
+    }
+
+    #[test]
     fn model_catalog_checks_effort_and_auth_without_treating_cache_as_access() {
         let catalog = json!({"data":[{"model":"gpt-6.2-sol","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}],"nextCursor":null,"fpasotermAccountType":"chatgpt"});
         assert_eq!(
@@ -7308,7 +7454,10 @@ sandbox_mode = "danger-full-access"
             .contains("usage-based"));
         assert!(!invoked.exists());
         options.codex = Some(parent.join("missing-codex").to_string_lossy().to_string());
-        assert!(capture_feedback(&root, &options).is_err());
+        let error = capture_feedback(&root, &options).unwrap_err();
+        assert!(error.contains("Codex was not started"));
+        assert!(error.contains("codex login status") && error.contains("codex login"));
+        assert!(error.contains("Guided 6"));
         let artifacts = feedback_artifacts(&workflow, &feedback).unwrap();
         let status = read_json_value(&artifacts.status).unwrap();
         assert_eq!(status["inProgress"], false);
@@ -7560,7 +7709,7 @@ sandbox_mode = "danger-full-access"
         fs::write(
             &fake,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n",
+                "#!/bin/sh\nif [ \"$1\" = app-server ]; then\n  read a; read b; read c; read d\n  printf '%s\\n' '{{\"id\":2,\"result\":{{\"account\":{{\"type\":\"chatgpt\"}}}}}}' '{{\"id\":3,\"result\":{{\"data\":[],\"nextCursor\":\"more\"}}}}'\nelse\n  printf '%s\\n' \"$@\" > {}\nfi\n",
                 shell_quote(&arguments_file.to_string_lossy())
             ),
         )
@@ -7615,6 +7764,24 @@ sandbox_mode = "danger-full-access"
             .contains("usage-based"));
         assert!(!invoked.exists());
         assert_eq!(read_json_value(&denied.status).unwrap()["succeeded"], false);
+        let unknown_codex = parent.join("unknown-account-codex");
+        let script = format!("#!/bin/sh\nif [ \"$1\" = app-server ]; then\n  read a; read b; read c; read d\n  printf '%s\\n' '{{\"id\":2,\"result\":{{\"account\":null}}}}' '{{\"id\":3,\"result\":{{\"data\":[]}}}}'\nelse\n  touch '{}'\nfi\n", invoked.display());
+        fs::write(&unknown_codex, script).unwrap();
+        fs::set_permissions(&unknown_codex, fs::Permissions::from_mode(0o700)).unwrap();
+        let unknown = review_artifacts(&workflow);
+        write_json(&unknown.status, &json!({"report":unknown.report,"base":"main","baseCommit":old_base,"reviewCommit":review_commit,"launching":true,"launchingAt":1,"launchId":"unknown"}), false).unwrap();
+        options.review_report = Some(unknown.report.clone());
+        options.review_status = Some(unknown.status.clone());
+        options.review_launch_id = Some("unknown".to_string());
+        options.codex = Some(unknown_codex.to_string_lossy().to_string());
+        let error = capture_review(&root, &options).unwrap_err();
+        assert!(error.contains("Codex was not started"));
+        assert!(error.contains("codex login status") && error.contains("Guided 3 または 9"));
+        assert!(!invoked.exists());
+        assert_eq!(
+            read_json_value(&unknown.status).unwrap()["succeeded"],
+            false
+        );
         fs::remove_dir_all(parent).unwrap();
     }
 

@@ -3180,7 +3180,7 @@ osc7501Status.clearOsc7501ProgramStatus('build');
 assert.equal(osc7501Status.osc7501TerminalActivityStatus(), null);
 assert.match(rendererSource, /replyToOsc7501Query/);
 const runtimeOscSource = rendererSource.slice(rendererSource.indexOf('function processRuntimeOsc(data)'), rendererSource.indexOf('function flushFpasotermGraphicsOsc()'));
-const runtimeOsc = vm.runInNewContext(`let pendingOscData = ''; let events = []; function clearOsc7501ProgramStatus() { events.push('reset'); } function renderOsc7501OrProcessActivity() {} function applyOsc7501ProgramStatus(value) { events.push(value); } function applyOsc7WorkingDirectory(value) { events.push(["cwd", value]); } function osc52MaximumBytes() { return 65536; } function clearLastOsc52ClipboardText() {} function applyOsc52Clipboard(selection, value) { events.push([selection, value]); } ${runtimeOscSource}; ({ processRuntimeOsc, events })`);
+const runtimeOsc = vm.runInNewContext(`let pendingOscData = ''; let pendingOsc52 = null; let events = []; function clearOsc7501ProgramStatus() { events.push('reset'); } function renderOsc7501OrProcessActivity() {} function applyOsc7501ProgramStatus(value) { events.push(value); } function applyOsc7WorkingDirectory(value) { events.push(["cwd", value]); } function osc52MaximumBytes() { return 65536; } function clearLastOsc52ClipboardText() {} function applyOsc52Clipboard(selection, value) { events.push([selection, value]); } ${runtimeOscSource}; ({ processRuntimeOsc, events })`);
 runtimeOsc.processRuntimeOsc('\x1b]7501;state=working\x07\x1b');
 runtimeOsc.processRuntimeOsc('c\x1b]7501;state=done\x07');
 assert.deepEqual(Array.from(runtimeOsc.events), ['state=working', 'reset', 'state=done']);
@@ -3205,8 +3205,16 @@ runtimeOsc.processRuntimeOsc(nearLimit + '\x1b');
 runtimeOsc.processRuntimeOsc(']7;' + longCwd.slice(0, -4));
 runtimeOsc.processRuntimeOsc(longCwd.slice(-4) + '\x07');
 assert.deepEqual(Array.from(runtimeOsc.events[7]), ['cwd', longCwd]);
+const osc52Streaming = vm.runInNewContext(`let pendingOscData = ''; let pendingOsc52 = null; let received = ''; function osc52MaximumBytes() { return 1048576; } function clearLastOsc52ClipboardText() {} function applyOsc52Clipboard(_, value) { received = value; } ${runtimeOscSource}; ({ processRuntimeOsc, bufferLength: () => pendingOscData.length, parts: () => pendingOsc52?.parts.length || 0, received: () => received })`);
+const oneMiBPayload = Buffer.alloc(1048576, 97).toString('base64');
+const oneMiBSequence = `\x1b]52;c;${oneMiBPayload}\x07`;
+for (let i = 0; i < oneMiBSequence.length; i += 4096) {
+  osc52Streaming.processRuntimeOsc(oneMiBSequence.slice(i, i + 4096));
+  if (i + 4096 < oneMiBSequence.length) assert.equal(osc52Streaming.bufferLength(), 0);
+}
+assert.equal(osc52Streaming.received(), oneMiBPayload);
 for (const split of [false, true]) {
-  const parser = vm.runInNewContext(`let pendingOscData = ''; let values = ['old']; function clearLastOsc52ClipboardText() { values.length = 0; } function applyOsc7WorkingDirectory(v) { values.push(v); } function osc52MaximumBytes() { return 65536; } ${runtimeOscSource}; ({ processRuntimeOsc, values })`);
+  const parser = vm.runInNewContext(`let pendingOscData = ''; let pendingOsc52 = null; let values = ['old']; function clearLastOsc52ClipboardText() { values.length = 0; } function applyOsc7WorkingDirectory(v) { values.push(v); } function osc52MaximumBytes() { return 65536; } ${runtimeOscSource}; ({ processRuntimeOsc, values })`);
   parser.processRuntimeOsc('\x1b]52;c;interrupted');
   if (split) { parser.processRuntimeOsc('\x1b]7;file:///new'); parser.processRuntimeOsc('\x07'); }
   else parser.processRuntimeOsc('\x1b]7;file:///new\x07');

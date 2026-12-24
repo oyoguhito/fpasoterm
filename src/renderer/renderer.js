@@ -410,6 +410,7 @@ let processTerminalActivityStatus = { active: false, kind: 'idle' };
 let terminalActivityStatusAvailable = true;
 let xtermOverlayObserver = null;
 let pendingOscData = '';
+let pendingOsc52 = null;
 let pendingTerminalUrl = '';
 let lastOscNotificationAt = 0;
 // Program Status records are terminal-local, untrusted metadata. They never
@@ -3479,6 +3480,64 @@ function applyFpasotermOsc(command) {
 
 // Watches PTY output for runtime OSC commands before xterm draws it.
 function processRuntimeOsc(data) {
+  // Incomplete OSC 52 payloads can be large. Keep their chunks and scan
+  // only incoming text; join once when a terminator arrives.
+  if (pendingOsc52) {
+    let chunk = String(data);
+    if (!chunk) return;
+    const append = (part) => {
+      if (part) { pendingOsc52.parts.push(part); pendingOsc52.length += part.length; }
+    };
+    const finish = (suffix, rest) => {
+      const sequence = pendingOsc52.parts.join('') + suffix;
+      pendingOsc52 = null;
+      processRuntimeOsc(sequence + rest);
+    };
+    const interrupt = (rest) => {
+      pendingOsc52 = null;
+      clearLastOsc52ClipboardText();
+      processRuntimeOsc(rest);
+    };
+    if (pendingOsc52.escaped) {
+      pendingOsc52.escaped = false;
+      if (chunk[0] === '\\') { finish('\x1b\\', chunk.slice(1)); return; }
+      if (chunk[0] === ']' || chunk[0] === 'c') { interrupt('\x1b' + chunk); return; }
+      append('\x1b');
+    }
+    let cursor = 0;
+    for (;;) {
+      const bell = chunk.indexOf('\x07', cursor);
+      const escape = chunk.indexOf('\x1b', cursor);
+      if (bell !== -1 && (escape === -1 || bell < escape)) {
+        append(chunk.slice(0, bell));
+        finish('\x07', chunk.slice(bell + 1));
+        return;
+      }
+      if (escape === -1) { append(chunk); break; }
+      if (escape + 1 === chunk.length) {
+        append(chunk.slice(0, escape));
+        pendingOsc52.escaped = true;
+        break;
+      }
+      if (chunk[escape + 1] === '\\') {
+        append(chunk.slice(0, escape));
+        finish('\x1b\\', chunk.slice(escape + 2));
+        return;
+      }
+      if (chunk[escape + 1] === ']' || chunk[escape + 1] === 'c') {
+        interrupt(chunk.slice(escape));
+        return;
+      }
+      cursor = escape + 1;
+    }
+    if (pendingOsc52.length > Math.ceil(osc52MaximumBytes() / 3) * 4 + 64) {
+      const trailingEscape = pendingOsc52.escaped;
+      pendingOsc52 = null;
+      clearLastOsc52ClipboardText();
+      pendingOscData = trailingEscape ? '\x1b' : '';
+    }
+    return;
+  }
   pendingOscData = `${pendingOscData}${data}`;
   // An interrupted OSC must not consume a later OSC's terminator.
   // ESC ] cannot occur in an OSC 52 base64 payload.
@@ -3538,6 +3597,11 @@ function processRuntimeOsc(data) {
     if (pendingOscData.length > maxOsc52Characters) {
       clearLastOsc52ClipboardText();
       pendingOscData = pendingOscData.slice(-64);
+    } else {
+      const escaped = pendingOscData.endsWith('\x1b');
+      const initial = escaped ? pendingOscData.slice(0, -1) : pendingOscData;
+      pendingOsc52 = { parts: [initial], length: initial.length, escaped };
+      pendingOscData = '';
     }
   } else if (pendingOscData.length > 8192 || !/\x1b\](777|52|7|133|7501|9|99);/.test(pendingOscData)) {
     pendingOscData = pendingOscData.slice(-64);
