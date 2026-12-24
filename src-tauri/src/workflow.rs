@@ -1037,6 +1037,23 @@ fn check_worktree_reflog(path: &Path) -> Result<(), String> {
         &["rev-parse", "--verify", "HEAD^{commit}"],
         path,
     )?);
+    let orig_path = command_text("git", &["rev-parse", "--git-path", "ORIG_HEAD"], path)?;
+    let orig_path = absolute_from(path, Path::new(&orig_path));
+    match fs::symlink_metadata(&orig_path) {
+        Ok(metadata) if metadata.file_type().is_file() => commits.push(command_text(
+            "git",
+            &["rev-parse", "--verify", "ORIG_HEAD^{commit}"],
+            path,
+        )?),
+        Ok(_) => {
+            return Err(format!(
+                "Cannot safely inspect ORIG_HEAD: {}",
+                orig_path.display()
+            ))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Cannot inspect {}: {error}", orig_path.display())),
+    }
     let reflog = commits.join("\n");
     // `rev-list --all` also considers detached HEADs in other worktrees.
     // Only named refs are durable enough to protect this worktree's reflog.
@@ -1900,6 +1917,99 @@ fn preserve_generated_agents_for_checkout(
     Ok(Some(saved))
 }
 
+fn preserve_generated_config_for_checkout(
+    workflow: &Workflow,
+    review: &Path,
+    revision: &str,
+    dry_run: bool,
+) -> Result<Option<PathBuf>, String> {
+    if workflow.remote_source.is_some() {
+        return Ok(None);
+    }
+    let Some(expected) = workflow.review_config_sha256.as_deref() else {
+        return Ok(None);
+    };
+    let config = review.join(".codex/config.toml");
+    if !config_matches_hash(&config, expected) {
+        return Ok(None);
+    }
+    if !command_text(
+        "git",
+        &["ls-files", "--stage", "--", ".codex/config.toml"],
+        review,
+    )?
+    .is_empty()
+    {
+        return Ok(None);
+    }
+    if command_text(
+        "git",
+        &[
+            "ls-tree",
+            "--name-only",
+            revision,
+            "--",
+            ".codex/config.toml",
+        ],
+        review,
+    )?
+    .is_empty()
+    {
+        return Ok(None);
+    }
+    if dry_run {
+        println!(
+            "would preserve generated {} before checkout",
+            config.display()
+        );
+        return Ok(None);
+    }
+    validate_worktree_codex_parent(review)?;
+    let mut directory = review.join(".codex");
+    for component in ["fpasoterm-agent-workflow", "migrated-configs"] {
+        directory.push(component);
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "Unsafe preservation directory: {}",
+                    directory.display()
+                ))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&directory).map_err(|e| e.to_string())?
+            }
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", directory.display())),
+        }
+    }
+    let saved = directory.join(format!("config-{}.toml", now_id()));
+    fs::rename(&config, &saved)
+        .map_err(|e| format!("Cannot preserve {}: {e}", config.display()))?;
+    println!("Preserved generated configuration: {}", saved.display());
+    Ok(Some(saved))
+}
+
+fn restore_preserved_checkout_files(files: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+    for (original, saved) in files.iter().rev() {
+        match fs::symlink_metadata(original) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(saved, original)
+                .map_err(|e| format!("Preserved file remains at {}: {e}", saved.display()))?,
+            Ok(_) => eprintln!(
+                "Original path is occupied; preserved file remains at {}",
+                saved.display()
+            ),
+            Err(error) => {
+                return Err(format!(
+                    "Cannot inspect {}; preserved file remains at {}: {error}",
+                    original.display(),
+                    saved.display()
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
 fn sync_review(root: &Path, options: &Options) -> Result<(), String> {
     let branch = require_branch(options)?;
     let _lock = if options.dry_run {
@@ -1984,24 +2094,28 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
     if options.launch && !options.dry_run {
         preserve_remote_config_before_checkout(root, &workflow, &review)?;
     }
-    let saved_agents =
-        preserve_generated_agents_for_checkout(&review, review_ref, options.dry_run)?;
+    let mut preserved = Vec::new();
+    if let Some(saved) =
+        preserve_generated_config_for_checkout(&workflow, &review, review_ref, options.dry_run)?
+    {
+        preserved.push((review.join(".codex/config.toml"), saved));
+    }
+    match preserve_generated_agents_for_checkout(&review, review_ref, options.dry_run) {
+        Ok(Some(saved)) => preserved.push((review.join("AGENTS.md"), saved)),
+        Ok(None) => {}
+        Err(error) => {
+            restore_preserved_checkout_files(&preserved)
+                .map_err(|restore| format!("{error}\n{restore}"))?;
+            return Err(error);
+        }
+    }
     if let Err(error) = run_git(
         &review,
         &["checkout", "--no-overwrite-ignore", "--detach", review_ref],
         options.dry_run,
     ) {
-        if let Some(saved) = saved_agents {
-            let original = review.join("AGENTS.md");
-            if fs::symlink_metadata(&original).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
-                if let Err(restore) = fs::rename(&saved, &original) {
-                    return Err(format!(
-                        "{error}\nGenerated instructions remain at {}: {restore}",
-                        saved.display()
-                    ));
-                }
-            }
-        }
+        restore_preserved_checkout_files(&preserved)
+            .map_err(|restore| format!("{error}\n{restore}"))?;
         return Err(error);
     }
     let artifacts = review_artifacts(&workflow);
@@ -2010,6 +2124,7 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
             guard_remote_codex_config(root, &workflow, &review)?;
         }
         validate_review_artifacts(&artifacts)?;
+        ensure_untracked_review_artifacts(&workflow, &artifacts)?;
     }
     // The workflow lock is still held. A delayed child cannot claim its old
     // reservation between the checkout and this invalidation.
@@ -2303,6 +2418,7 @@ fn review_artifacts_from_options(
         status,
     };
     validate_review_artifacts(&artifacts)?;
+    ensure_untracked_review_artifacts(workflow, &artifacts)?;
     Ok(artifacts)
 }
 
@@ -2314,6 +2430,26 @@ fn validate_review_artifacts(artifacts: &ReviewArtifacts) -> Result<(), String> 
         return Err(
             "Review artifacts must remain inside the generated Review worktree.".to_string(),
         );
+    }
+    Ok(())
+}
+
+fn ensure_untracked_review_artifacts(
+    workflow: &Workflow,
+    artifacts: &ReviewArtifacts,
+) -> Result<(), String> {
+    let review = Path::new(&workflow.review);
+    for path in [
+        &artifacts.status,
+        &artifacts.report,
+        &review_summary_path(artifacts),
+    ] {
+        if git_tracks_worktree_path(review, path)? {
+            return Err(format!(
+                "Refusing to use a Git-tracked file as a Review artifact: {}",
+                path.display()
+            ));
+        }
     }
     Ok(())
 }
@@ -2392,7 +2528,11 @@ fn path_within(parent: &Path, child: &Path) -> bool {
     true
 }
 
-fn latest_file(directory: &Path, suffix: &str) -> Result<Option<PathBuf>, String> {
+fn latest_file(
+    directory: &Path,
+    suffix: &str,
+    exclude_tracked_in: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
     if !directory.exists() {
         return Ok(None);
     }
@@ -2418,14 +2558,22 @@ fn latest_file(directory: &Path, suffix: &str) -> Result<Option<PathBuf>, String
         })
         .collect::<Vec<_>>();
     entries.sort_by(|left, right| right.0.cmp(&left.0));
-    Ok(entries.into_iter().next().map(|(_, path)| path))
+    for (_, path) in entries {
+        if let Some(worktree) = exclude_tracked_in {
+            if git_tracks_worktree_path(worktree, &path)? {
+                continue;
+            }
+        }
+        return Ok(Some(path));
+    }
+    Ok(None)
 }
 
 fn latest_review(workflow: &Workflow) -> Result<Option<(ReviewArtifacts, Value)>, String> {
     let directory = PathBuf::from(&workflow.review)
         .join(".codex")
         .join(REVIEW_DIRECTORY);
-    let Some(status) = latest_file(&directory, ".json")? else {
+    let Some(status) = latest_file(&directory, ".json", Some(Path::new(&workflow.review)))? else {
         return Ok(None);
     };
     let metadata: Value =
@@ -2446,9 +2594,8 @@ fn latest_review(workflow: &Workflow) -> Result<Option<(ReviewArtifacts, Value)>
         report,
         status,
     };
-    if !path_within(&artifacts.directory, &review_summary_path(&artifacts)) {
-        return Err("Review summary must remain inside the generated Review worktree.".to_string());
-    }
+    validate_review_artifacts(&artifacts)?;
+    ensure_untracked_review_artifacts(workflow, &artifacts)?;
     Ok(Some((artifacts, metadata)))
 }
 
@@ -2750,8 +2897,14 @@ fn read_review_copy_content(
 fn review_not_ready_message(status: &Value, report: &Path, locale: &str) -> String {
     let message = if feedback_still_running(status) {
         text(locale, "Review is still running. Wait for 'Review completed' in the Review window, then choose 10 again.", "Review は実行中です。Review ウィンドウに完了が表示されてから、もう一度 10 を選んでください。")
-    } else {
+    } else if report.is_file() {
         text(locale, "The latest Review was interrupted or failed. Check the Review window or transcript; to continue an interrupted Review, choose 5.", "最新の Review は中断または失敗しました。Review ウィンドウまたは transcript を確認してください。中断した Review は 5 から再開できます。")
+    } else {
+        text(
+            locale,
+            "The latest Review has no transcript. Start a new Review with Guided 3 or 9.",
+            "最新の Review の記録がありません。Guided 3 または 9 から新規に開始してください。",
+        )
     };
     format!("{message}\nTranscript: {}", report.display())
 }
@@ -2760,7 +2913,7 @@ fn latest_feedback(workflow: &Workflow) -> Result<Option<FeedbackArtifacts>, Str
     let directory = PathBuf::from(&workflow.develop)
         .join(".codex")
         .join(FEEDBACK_DIRECTORY);
-    latest_file(&directory, "-feedback.md")?
+    latest_file(&directory, "-feedback.md", None)?
         .map(|path| feedback_artifacts(workflow, &path))
         .transpose()
 }
@@ -3634,6 +3787,22 @@ fn lock_workflow_review(root: &Path, branch: &str) -> Result<File, String> {
     Ok(file)
 }
 
+fn git_tracks_worktree_path(worktree: &Path, path: &Path) -> Result<bool, String> {
+    let relative = path
+        .strip_prefix(worktree)
+        .map_err(|_| "Git path escaped worktree")?;
+    let output = Command::new("git")
+        .args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"])
+        .arg(relative)
+        .current_dir(worktree)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!("Cannot inspect tracked status: {}", path.display()));
+    }
+    Ok(!output.stdout.is_empty())
+}
+
 fn guard_other_reviews(workflow: &Workflow, except: &Path, invalidate: bool) -> Result<(), String> {
     let directory = PathBuf::from(&workflow.review)
         .join(".codex")
@@ -3652,6 +3821,9 @@ fn guard_other_reviews(workflow: &Workflow, except: &Path, invalidate: bool) -> 
         }
         if !path_within(&directory, &path) {
             return Err("Invalid Review status path.".to_string());
+        }
+        if git_tracks_worktree_path(Path::new(&workflow.review), &path)? {
+            continue;
         }
         let mut status = read_json_value(&path)?;
         if feedback_still_running(&status) {
@@ -3672,13 +3844,19 @@ fn guard_review_refresh(workflow: &Workflow, invalidate: bool) -> Result<(), Str
 }
 
 fn check_close_tasks(workflow: &Workflow, cancel_expired: bool) -> Result<(), String> {
-    for directory in [
-        PathBuf::from(&workflow.review)
-            .join(".codex")
-            .join(REVIEW_DIRECTORY),
-        PathBuf::from(&workflow.develop)
-            .join(".codex")
-            .join(FEEDBACK_DIRECTORY),
+    for (worktree, directory) in [
+        (
+            PathBuf::from(&workflow.review),
+            PathBuf::from(&workflow.review)
+                .join(".codex")
+                .join(REVIEW_DIRECTORY),
+        ),
+        (
+            PathBuf::from(&workflow.develop),
+            PathBuf::from(&workflow.develop)
+                .join(".codex")
+                .join(FEEDBACK_DIRECTORY),
+        ),
     ] {
         if !directory.exists() {
             continue;
@@ -3690,6 +3868,9 @@ fn check_close_tasks(workflow: &Workflow, cancel_expired: bool) -> Result<(), St
             }
             if !path_within(&directory, &path) {
                 return Err(format!("Unsafe status path: {}", path.display()));
+            }
+            if git_tracks_worktree_path(&worktree, &path)? {
+                continue;
             }
             let mut status = read_json_value(&path)?;
             if status.get("launching").and_then(Value::as_bool) == Some(true)
@@ -3819,7 +4000,6 @@ fn copy_workflow_records(source: &Path, target: &Path) -> Result<(), String> {
         return Err(format!("Unsafe records directory: {}", source.display()));
     }
     fs::create_dir(target).map_err(|e| format!("Cannot create {}: {e}", target.display()))?;
-    fs::set_permissions(target, metadata.permissions()).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let from = entry.path();
@@ -3873,6 +4053,7 @@ fn copy_workflow_records(source: &Path, target: &Path) -> Result<(), String> {
             ));
         }
     }
+    fs::set_permissions(target, metadata.permissions()).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -4557,6 +4738,22 @@ fn review_status_label(status: &Value, locale: &str) -> &'static str {
     text(locale, "interrupted or failed", "中断または失敗")
 }
 
+fn review_recovery_guidance<'a>(report: &Path, locale: &'a str) -> &'a str {
+    if report.is_file() {
+        text(
+            locale,
+            "Use Guided 5 to resume an interrupted Review.",
+            "中断した Review は Guided 5 から再開できます。",
+        )
+    } else {
+        text(
+            locale,
+            "No Review transcript exists; start a new Review with Guided 3 or 9.",
+            "Review のログがないため、Guided 3 または 9 から新規開始してください。",
+        )
+    }
+}
+
 fn status(root: &Path, options: &Options) -> Result<(), String> {
     let locale = effective_locale(root, options.locale.as_ref());
     let config = root.join(".codex/config.toml");
@@ -4650,11 +4847,7 @@ fn status(root: &Path, options: &Options) -> Result<(), String> {
             {
                 println!(
                     "    {}",
-                    text(
-                        &locale,
-                        "Use Guided 5 to resume an interrupted Review.",
-                        "中断した Review は Guided 5 から再開できます。"
-                    )
+                    review_recovery_guidance(&artifacts.report, &locale)
                 );
             }
         } else {
@@ -5176,6 +5369,7 @@ fn codex_model_catalog_checked(codex: &str, root: &Path) -> Result<Value, String
     let mut account_type = None;
     let mut account_plan = None;
     let mut account_received = false;
+    let mut catalog_received = false;
     let mut catalog = None;
     let mut timed_out = false;
     if written.is_ok() {
@@ -5199,9 +5393,10 @@ fn codex_model_catalog_checked(codex: &str, root: &Path) -> Result<Value, String
                     .and_then(Value::as_str)
                     .map(str::to_string);
             } else if message.get("id").and_then(Value::as_i64) == Some(3) {
+                catalog_received = true;
                 catalog = message.get("result").cloned();
             }
-            if account_received && catalog.is_some() {
+            if account_received && catalog_received {
                 break;
             }
         }
@@ -6271,6 +6466,12 @@ mod tests {
             b"Review transcript\0bytes",
         )
         .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(source.join("nested"), fs::Permissions::from_mode(0o555)).unwrap();
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o555)).unwrap();
+        }
         copy_workflow_records(&source, &copy).unwrap();
         assert_eq!(
             fs::read(copy.join("nested/report.log")).unwrap(),
@@ -6278,6 +6479,15 @@ mod tests {
         );
         #[cfg(unix)]
         {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
+                0o555
+            );
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(source.join("nested"), fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(copy.join("nested"), fs::Permissions::from_mode(0o755)).unwrap();
             std::os::unix::fs::symlink(source.join("nested/report.log"), source.join("link"))
                 .unwrap();
             assert!(copy_workflow_records(&source, &root.join("unsafe-copy")).is_err());
@@ -6372,7 +6582,27 @@ mod tests {
         let review = PathBuf::from(&workflow.review);
         fs::write(develop.join("AGENTS.md"), "# Repository instructions\n").unwrap();
         fs::write(develop.join("conflict.txt"), "tracked on branch").unwrap();
-        run_git(&develop, &["add", "-f", "AGENTS.md", "conflict.txt"], false).unwrap();
+        let config = fs::read(review.join(".codex/config.toml")).unwrap();
+        let tracked_records = develop.join(".codex/fpasoterm-agent-workflow/reviews");
+        fs::create_dir_all(&tracked_records).unwrap();
+        fs::write(
+            tracked_records.join("review-tracked.json"),
+            r#"{"inProgress":true}"#,
+        )
+        .unwrap();
+        run_git(
+            &develop,
+            &[
+                "add",
+                "-f",
+                "AGENTS.md",
+                "conflict.txt",
+                ".codex/config.toml",
+                ".codex/fpasoterm-agent-workflow/reviews/review-tracked.json",
+            ],
+            false,
+        )
+        .unwrap();
         run_git(
             &develop,
             &["commit", "-qm", "add project instructions"],
@@ -6391,8 +6621,10 @@ mod tests {
             fs::read_to_string(review.join("AGENTS.md")).unwrap(),
             "user edited instructions"
         );
+        assert_eq!(fs::read(review.join(".codex/config.toml")).unwrap(), config);
         fs::write(review.join("AGENTS.md"), GENERATED_AGENTS).unwrap();
         assert!(sync_review(&root, &options).is_err());
+        assert_eq!(fs::read(review.join(".codex/config.toml")).unwrap(), config);
         assert_eq!(
             fs::read_to_string(review.join("AGENTS.md")).unwrap(),
             GENERATED_AGENTS
@@ -6407,6 +6639,16 @@ mod tests {
             fs::read_to_string(review.join("AGENTS.md")).unwrap(),
             "# Repository instructions\n"
         );
+        assert_eq!(fs::read(review.join(".codex/config.toml")).unwrap(), config);
+        assert_eq!(
+            fs::read_to_string(
+                review.join(".codex/fpasoterm-agent-workflow/reviews/review-tracked.json")
+            )
+            .unwrap(),
+            r#"{"inProgress":true}"#
+        );
+        assert!(latest_review(&workflow).unwrap().is_none());
+        check_close_tasks(&workflow, false).unwrap();
         let archive = review.join(".codex/fpasoterm-agent-workflow/migrated-agents");
         let saved = fs::read_dir(archive)
             .unwrap()
@@ -7505,6 +7747,61 @@ sandbox_mode = "danger-full-access"
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn model_catalog_stops_waiting_on_json_rpc_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = env::temp_dir().join(format!("fpasoterm-catalog-error-{}", now_id()));
+        fs::create_dir_all(&root).unwrap();
+        let script = root.join("codex");
+        fs::write(&script, "#!/bin/sh\nread a; read b; read c; read d\nprintf '%s\\n' '{\"id\":2,\"result\":{\"account\":{\"type\":\"chatgpt\"}}}' '{\"id\":3,\"error\":{\"code\":-1}}'\nread remaining\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let start = std::time::Instant::now();
+        let result = codex_model_catalog(script.to_str().unwrap(), &root);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(result.unwrap()["fpasotermAccountType"], "chatgpt");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn close_preserves_orig_head_without_reflog() {
+        let parent = env::temp_dir().join(format!("fpasoterm-orig-head-{}", now_id()));
+        let root = parent.join("project");
+        let review = parent.join("review");
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        run_git(&root, &["commit", "--allow-empty", "-qm", "base"], false).unwrap();
+        run_git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                review.to_str().unwrap(),
+                "HEAD",
+            ],
+            false,
+        )
+        .unwrap();
+        run_git(&review, &["commit", "--allow-empty", "-qm", "lost"], false).unwrap();
+        let lost = command_text("git", &["rev-parse", "HEAD"], &review).unwrap();
+        run_git(&review, &["reset", "--hard", "HEAD^"], false).unwrap();
+        let reflog =
+            command_text("git", &["rev-parse", "--git-path", "logs/HEAD"], &review).unwrap();
+        fs::remove_file(absolute_from(&review, Path::new(&reflog))).unwrap();
+        assert!(check_worktree_reflog(&review).is_err());
+        run_git(&root, &["branch", "preserve", &lost], false).unwrap();
+        check_worktree_reflog(&review).unwrap();
+        fs::remove_dir_all(parent).unwrap();
+    }
+
     #[test]
     fn project_state_updates_are_serialized_across_workflows() {
         let root = env::temp_dir().join(format!(
@@ -7664,8 +7961,12 @@ sandbox_mode = "danger-full-access"
             report,
             "ja",
         );
-        assert!(interrupted.contains("中断または失敗"));
+        assert!(interrupted.contains("3 または 9"));
+        let report = env::temp_dir().join(format!("fpasoterm-report-{}", now_id()));
+        fs::write(&report, "partial").unwrap();
+        let interrupted = review_not_ready_message(&json!({"succeeded": false}), &report, "ja");
         assert!(interrupted.contains('5'));
+        fs::remove_file(report).unwrap();
     }
 
     #[test]
