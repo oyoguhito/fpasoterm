@@ -3205,6 +3205,13 @@ runtimeOsc.processRuntimeOsc(nearLimit + '\x1b');
 runtimeOsc.processRuntimeOsc(']7;' + longCwd.slice(0, -4));
 runtimeOsc.processRuntimeOsc(longCwd.slice(-4) + '\x07');
 assert.deepEqual(Array.from(runtimeOsc.events[7]), ['cwd', longCwd]);
+for (const split of [false, true]) {
+  const parser = vm.runInNewContext(`let pendingOscData = ''; let values = ['old']; function clearLastOsc52ClipboardText() { values.length = 0; } function applyOsc7WorkingDirectory(v) { values.push(v); } function osc52MaximumBytes() { return 65536; } ${runtimeOscSource}; ({ processRuntimeOsc, values })`);
+  parser.processRuntimeOsc('\x1b]52;c;interrupted');
+  if (split) { parser.processRuntimeOsc('\x1b]7;file:///new'); parser.processRuntimeOsc('\x07'); }
+  else parser.processRuntimeOsc('\x1b]7;file:///new\x07');
+  assert.deepEqual(Array.from(parser.values), ['file:///new']);
+}
 assert.match(rendererSource, /states=idle,working,done,blocked,error/);
 assert.match(rendererSource, /clearVolatileOsc7501ProgramStatus/);
 assert.match(rendererSource, /acknowledgeOsc7501Completion/);

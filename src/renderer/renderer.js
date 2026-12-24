@@ -3486,6 +3486,11 @@ function processRuntimeOsc(data) {
   let match;
   let lastMatchEnd = 0;
   while ((match = oscPattern.exec(pendingOscData)) !== null) {
+    // A later complete OSC may already be matched while the interrupted
+    // OSC 52 is still in the skipped prefix. Clear before slicing it away.
+    if (pendingOscData.slice(lastMatchEnd, match.index).includes('\x1b]52;')) {
+      clearLastOsc52ClipboardText();
+    }
     if (match[0] === '\x1bc') {
       clearOsc7501ProgramStatus();
       renderOsc7501OrProcessActivity();

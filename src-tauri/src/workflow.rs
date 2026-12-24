@@ -1127,8 +1127,12 @@ fn check_worktree_for_close(
     path: &Path,
     config_sha256: Option<&str>,
     legacy_config_sha256: Option<&str>,
+    records_staged: bool,
 ) -> Result<(), String> {
     verify_worktree(path, root, "Workflow worktree")?;
+    if records_staged {
+        ensure_no_recreated_records(path)?;
+    }
     for marker in [
         "rebase-merge",
         "rebase-apply",
@@ -1240,7 +1244,7 @@ fn check_worktree_for_close(
     {
         // Older workflows may not yet exclude their own records. They are
         // moved to the archive, including any unknown files beneath them.
-        if item.starts_with(b"?? .codex/fpasoterm-agent-workflow/") {
+        if !records_staged && item.starts_with(b"?? .codex/fpasoterm-agent-workflow/") {
             continue;
         }
         return Err(format!(
@@ -1274,7 +1278,7 @@ fn check_worktree_for_close(
     {
         let name = std::str::from_utf8(raw)
             .map_err(|_| "Cannot safely inspect a non-UTF-8 ignored path".to_string())?;
-        if name.starts_with(".codex/fpasoterm-agent-workflow/") {
+        if !records_staged && name.starts_with(".codex/fpasoterm-agent-workflow/") {
             continue; // preserved separately before removal
         }
         let candidate = path.join(name);
@@ -1508,9 +1512,39 @@ fn start_locked(root: &Path, options: &Options) -> Result<(), String> {
         .workflows
         .get(&workflow_key(&branch))
         .cloned();
-    let mut workflow = saved
-        .clone()
-        .unwrap_or_else(|| workflow_paths(root, &branch));
+    let mut workflow = if let Some(existing) = saved.clone() {
+        existing
+    } else {
+        let legacy = workflow_paths_with_layout(root, &branch, true);
+        let legacy_develop = Path::new(&legacy.develop);
+        let legacy_review = Path::new(&legacy.review);
+        if legacy_develop.exists() {
+            verify_worktree(legacy_develop, root, "Legacy Develop worktree")?;
+            let actual = command_text(
+                "git",
+                &["rev-parse", "--abbrev-ref", "HEAD"],
+                legacy_develop,
+            )?;
+            let expected = if options.source_ref.is_some() {
+                "HEAD"
+            } else {
+                branch.as_str()
+            };
+            if actual != expected {
+                return Err(format!(
+                    "Legacy Develop worktree is on {actual}, expected {expected}; refusing reuse."
+                ));
+            }
+            if legacy_review.exists() {
+                verify_worktree(legacy_review, root, "Legacy Review worktree")?;
+            }
+            legacy
+        } else if legacy_review.exists() {
+            return Err(format!("Legacy Review worktree exists without Develop; inspect it before creating a new workflow: {}", legacy_review.display()));
+        } else {
+            workflow_paths(root, &branch)
+        }
+    };
     workflow.worktree_root = normalized_path_string(Path::new(&workflow.worktree_root));
     workflow.develop = normalized_path_string(Path::new(&workflow.develop));
     workflow.review = normalized_path_string(Path::new(&workflow.review));
@@ -1780,6 +1814,27 @@ fn guard_remote_codex_config(
     Ok(())
 }
 
+fn preserve_remote_config_before_checkout(
+    root: &Path,
+    workflow: &Workflow,
+    review: &Path,
+) -> Result<(), String> {
+    let tracked = command_text(
+        "git",
+        &["ls-files", "--stage", "--", ".codex/config.toml"],
+        review,
+    )?;
+    let committed = command_text(
+        "git",
+        &["ls-tree", "HEAD", "--", ".codex/config.toml"],
+        review,
+    )?;
+    if tracked.is_empty() && committed.is_empty() {
+        guard_remote_codex_config(root, workflow, review)?;
+    }
+    Ok(())
+}
+
 fn sync_review(root: &Path, options: &Options) -> Result<(), String> {
     let branch = require_branch(options)?;
     let _lock = if options.dry_run {
@@ -1861,11 +1916,11 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
     // Preserve a proven legacy generated config before checkout can replace
     // an ignored file with a tracked file from the requested revision.
     if options.launch && !options.dry_run {
-        guard_remote_codex_config(root, &workflow, &review)?;
+        preserve_remote_config_before_checkout(root, &workflow, &review)?;
     }
     run_git(
         &review,
-        &["checkout", "--detach", review_ref],
+        &["checkout", "--no-overwrite-ignore", "--detach", review_ref],
         options.dry_run,
     )?;
     let artifacts = review_artifacts(&workflow);
@@ -3724,6 +3779,18 @@ impl Drop for StagedWorkflowRecords {
     }
 }
 
+fn ensure_no_recreated_records(path: &Path) -> Result<(), String> {
+    let records = path.join(".codex/fpasoterm-agent-workflow");
+    match fs::symlink_metadata(&records) {
+        Ok(_) => Err(format!(
+            "Workflow records were recreated after preservation; refusing removal: {}",
+            records.display()
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Cannot inspect {}: {error}", records.display())),
+    }
+}
+
 fn validate_worktree_codex_parent(path: &Path) -> Result<(), String> {
     let codex = path.join(".codex");
     match fs::symlink_metadata(&codex) {
@@ -3800,7 +3867,7 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
     });
     for (_, path, config_hash) in &roles {
         if close_worktree_exists(root, path)? {
-            check_worktree_for_close(root, path, *config_hash, legacy_hash.as_deref())?;
+            check_worktree_for_close(root, path, *config_hash, legacy_hash.as_deref(), false)?;
         }
     }
     if dry_run {
@@ -3879,7 +3946,8 @@ fn close_workflow(root: &Path, branch: &str, dry_run: bool) -> Result<(), String
         if !close_worktree_exists(root, path)? {
             continue;
         }
-        check_worktree_for_close(root, path, *config_hash, legacy_hash.as_deref())?;
+        check_worktree_for_close(root, path, *config_hash, legacy_hash.as_deref(), true)?;
+        ensure_no_recreated_records(path)?;
         run_git(
             root,
             &["worktree", "remove", &normalized_path_string(path)],
@@ -4772,7 +4840,11 @@ fn update_detached_remote_review(
     // The caller holds the workflow lock until Review is checked out. Keep a
     // delayed Review reservation usable if this Develop checkout fails.
     guard_review_refresh(&workflow, false)?;
-    run_git(&develop, &["checkout", "--detach", source_ref], false)?;
+    run_git(
+        &develop,
+        &["checkout", "--no-overwrite-ignore", "--detach", source_ref],
+        false,
+    )?;
     let head = command_text("git", &["rev-parse", "HEAD"], &develop)?;
     let fetched = command_text("git", &["rev-parse", source_ref], &develop)?;
     if head != fetched {
@@ -6151,6 +6223,11 @@ mod tests {
         assert_eq!(reused.develop, legacy.develop);
         assert_eq!(reused.review, legacy.review);
         assert!(!Path::new(&created.develop).exists());
+        fs::remove_file(root.join(".codex").join(STATE_FILE)).unwrap();
+        start(&root, &options).unwrap();
+        let recovered = workflow_from_state(&root, branch).unwrap();
+        assert_eq!(recovered.develop, legacy.develop);
+        assert_eq!(recovered.review, legacy.review);
         let original_source_config = fs::read_to_string(root.join(".codex/config.toml")).unwrap();
         let mut state = read_state(&root).unwrap();
         let saved = state.workflows.get_mut(&created.key).unwrap();
@@ -6235,6 +6312,23 @@ mod tests {
             fs::remove_file(&codex).unwrap();
             fs::rename(&backup, &codex).unwrap();
         }
+        let recreated = develop.join(".codex/fpasoterm-agent-workflow");
+        fs::create_dir_all(&recreated).unwrap();
+        fs::write(recreated.join("late.log"), "new data").unwrap();
+        assert!(check_worktree_for_close(
+            &root,
+            &develop,
+            workflow.develop_config_sha256.as_deref(),
+            None,
+            true
+        )
+        .unwrap_err()
+        .contains("recreated"));
+        assert_eq!(
+            fs::read_to_string(recreated.join("late.log")).unwrap(),
+            "new data"
+        );
+        fs::remove_dir_all(&recreated).unwrap();
         let records = review.join(".codex").join(REVIEW_DIRECTORY);
         fs::create_dir_all(&records).unwrap();
         fs::write(records.join("review-test.log"), "review contents").unwrap();
@@ -7760,6 +7854,83 @@ sandbox_mode = "danger-full-access"
             assert_eq!(primary_calls, 1);
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remote_checkout_preserves_ignored_config_and_can_remove_tracked_config() {
+        let parent = env::temp_dir().join(format!(
+            "fpasoterm-checkout-config-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let root = parent.join("project");
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        run_git(&root, &["config", "commit.gpgsign", "false"], false).unwrap();
+        fs::write(root.join("file"), "base").unwrap();
+        run_git(&root, &["add", "file"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "base"], false).unwrap();
+        run_git(&root, &["branch", "remote-base"], false).unwrap();
+        run_git(&root, &["checkout", "-qb", "incoming"], false).unwrap();
+        fs::create_dir_all(root.join(".codex")).unwrap();
+        fs::write(root.join(".codex/config.toml"), "remote config").unwrap();
+        run_git(&root, &["add", "-f", ".codex/config.toml"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "add config"], false).unwrap();
+        let with_config = command_text("git", &["rev-parse", "HEAD"], &root).unwrap();
+        run_git(&root, &["rm", "-q", ".codex/config.toml"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "remove config"], false).unwrap();
+        let without_config = command_text("git", &["rev-parse", "HEAD"], &root).unwrap();
+        run_git(&root, &["checkout", "-q", "main"], false).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("review/remote/branch/test".to_string());
+        options.source_ref = Some("refs/heads/remote-base".to_string());
+        options.launch = false;
+        start(&root, &options).unwrap();
+        let workflow = workflow_from_state(&root, options.branch.as_deref().unwrap()).unwrap();
+        let develop = PathBuf::from(&workflow.develop);
+        fs::create_dir_all(develop.join(".codex")).unwrap();
+        fs::write(develop.join(".codex/config.toml"), "local edited config").unwrap();
+        let exclude = root.join(".git/info/exclude");
+        let mut out = OpenOptions::new().append(true).open(exclude).unwrap();
+        writeln!(out, "/.codex/config.toml").unwrap();
+        run_git(
+            &root,
+            &["update-ref", "refs/heads/remote-base", &with_config],
+            false,
+        )
+        .unwrap();
+        assert!(
+            update_detached_remote_review(&root, &workflow.branch, "refs/heads/remote-base")
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(develop.join(".codex/config.toml")).unwrap(),
+            "local edited config"
+        );
+        let review = PathBuf::from(&workflow.review);
+        run_git(&review, &["checkout", "--detach", &with_config], false).unwrap();
+        preserve_remote_config_before_checkout(&root, &workflow, &review).unwrap();
+        run_git(
+            &review,
+            &[
+                "checkout",
+                "--no-overwrite-ignore",
+                "--detach",
+                &without_config,
+            ],
+            false,
+        )
+        .unwrap();
+        guard_remote_codex_config(&root, &workflow, &review).unwrap();
+        assert!(!review.join(".codex/config.toml").exists());
+        fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
