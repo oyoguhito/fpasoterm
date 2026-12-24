@@ -934,7 +934,8 @@ assert.match(nativeWorkflow, /1\) プロジェクトを設定/);
 assert.match(nativeWorkflow, /番号を選択/);
 assert.match(nativeWorkflow, /windows_workflow_powershell/);
 assert.match(nativeWorkflow, /PowerShell single-quoted literal/);
-assert.match(nativeWorkflow, /format!\("& \{command_line\}"\)/);
+assert.match(nativeWorkflow, /format!\("\$env:CODEX_API_KEY=\$null; & \{command_line\}"\)/);
+assert.match(nativeWorkflow, /command\.env_remove\("CODEX_API_KEY"\)/);
 assert.match(read('src-tauri/src/main.rs'), /attach_parent_console_for_cli/);
 assert.match(read('src-tauri/src/main.rs'), /CONIN\$/);
 assert.match(read('src-tauri/src/main.rs'), /SetStdHandle\(STD_INPUT_HANDLE/);
@@ -1449,7 +1450,7 @@ assert.match(rustMain, /clipboard_write/);
 assert.match(rustMain, /clipboard_write_osc52/);
 assert.match(rustMain, /clipboard_read_output/);
 assert.match(rustMain, /timeout/);
-assert.match(rustMain, /remain alive as the clipboard owner/);
+assert.match(rustMain, /fn wait_for_clipboard_owner/);
 assert.match(rustMain, /program == "wl-copy"/);
 assert.match(rustMain, /wl-paste/);
 assert.match(rustMain, /--type", "text\/plain/);
@@ -3180,10 +3181,53 @@ osc7501Status.clearOsc7501ProgramStatus('build');
 assert.equal(osc7501Status.osc7501TerminalActivityStatus(), null);
 assert.match(rendererSource, /replyToOsc7501Query/);
 const runtimeOscSource = rendererSource.slice(rendererSource.indexOf('function processRuntimeOsc(data)'), rendererSource.indexOf('function flushFpasotermGraphicsOsc()'));
-const runtimeOsc = vm.runInNewContext(`let pendingOscData = ''; let events = []; function clearOsc7501ProgramStatus() { events.push('reset'); } function renderOsc7501OrProcessActivity() {} function applyOsc7501ProgramStatus(value) { events.push(value); } ${runtimeOscSource}; ({ processRuntimeOsc, events })`);
+const runtimeOsc = vm.runInNewContext(`let pendingOscData = ''; let pendingOsc52 = null; let events = []; function clearOsc7501ProgramStatus() { events.push('reset'); } function renderOsc7501OrProcessActivity() {} function applyOsc7501ProgramStatus(value) { events.push(value); } function applyOsc7WorkingDirectory(value) { events.push(["cwd", value]); } function osc52MaximumBytes() { return 65536; } function clearLastOsc52ClipboardText() {} function applyOsc52Clipboard(selection, value) { events.push([selection, value]); } ${runtimeOscSource}; ({ processRuntimeOsc, events })`);
 runtimeOsc.processRuntimeOsc('\x1b]7501;state=working\x07\x1b');
 runtimeOsc.processRuntimeOsc('c\x1b]7501;state=done\x07');
 assert.deepEqual(Array.from(runtimeOsc.events), ['state=working', 'reset', 'state=done']);
+const largeOsc52 = Buffer.from('a'.repeat(16384)).toString('base64');
+const splitOsc52 = `\x1b]52;c;${largeOsc52}\x07`;
+for (let i = 0; i < splitOsc52.length; i += 4096) runtimeOsc.processRuntimeOsc(splitOsc52.slice(i, i + 4096));
+assert.deepEqual(Array.from(runtimeOsc.events[3]), ['c', largeOsc52]);
+runtimeOsc.processRuntimeOsc(`\x1b]52;c;${largeOsc52}\x1b`);
+runtimeOsc.processRuntimeOsc('\\');
+assert.deepEqual(Array.from(runtimeOsc.events[4]), ['c', largeOsc52]);
+const oversizeOsc52 = `\x1b]52;c;${'A'.repeat(90000)}`;
+for (let i = 0; i < oversizeOsc52.length; i += 4096) runtimeOsc.processRuntimeOsc(oversizeOsc52.slice(i, i + 4096));
+runtimeOsc.processRuntimeOsc('\x07');
+runtimeOsc.processRuntimeOsc('\x1b]52;c;YQ==\x07');
+assert.deepEqual(Array.from(runtimeOsc.events[5]), ['c', 'YQ==']);
+runtimeOsc.processRuntimeOsc('\x1b]52;c;' + 'A'.repeat(9000));
+runtimeOsc.processRuntimeOsc('\x1b]7;file:///new\x07');
+assert.deepEqual(Array.from(runtimeOsc.events[6]), ['cwd', 'file:///new']);
+const nearLimit = '\x1b]52;c;' + 'A'.repeat(87420);
+const longCwd = 'file:///' + 'x'.repeat(120) + '/end';
+runtimeOsc.processRuntimeOsc(nearLimit + '\x1b');
+runtimeOsc.processRuntimeOsc(']7;' + longCwd.slice(0, -4));
+runtimeOsc.processRuntimeOsc(longCwd.slice(-4) + '\x07');
+assert.deepEqual(Array.from(runtimeOsc.events[7]), ['cwd', longCwd]);
+for (const split of [false, true]) {
+  const parser = vm.runInNewContext(`let pendingOscData = ''; let pendingOsc52 = null; let values = ['old']; function clearLastOsc52ClipboardText() { values.length = 0; } function applyOsc52Clipboard(_, value) { if (value !== '?') values.push(value); } function osc52MaximumBytes() { return 65536; } ${runtimeOscSource}; ({ processRuntimeOsc, values })`);
+  if (split) { parser.processRuntimeOsc('\x1b]52;c;YWJj'); parser.processRuntimeOsc('\x1b]52;c;?'); }
+  else parser.processRuntimeOsc('\x1b]52;c;YWJj\x1b]52;c;?');
+  parser.processRuntimeOsc('\x07');
+  assert.deepEqual(Array.from(parser.values), []);
+}
+const osc52Streaming = vm.runInNewContext(`let pendingOscData = ''; let pendingOsc52 = null; let received = ''; function osc52MaximumBytes() { return 1048576; } function clearLastOsc52ClipboardText() {} function applyOsc52Clipboard(_, value) { received = value; } ${runtimeOscSource}; ({ processRuntimeOsc, bufferLength: () => pendingOscData.length, parts: () => pendingOsc52?.parts.length || 0, received: () => received })`);
+const oneMiBPayload = Buffer.alloc(1048576, 97).toString('base64');
+const oneMiBSequence = `\x1b]52;c;${oneMiBPayload}\x07`;
+for (let i = 0; i < oneMiBSequence.length; i += 4096) {
+  osc52Streaming.processRuntimeOsc(oneMiBSequence.slice(i, i + 4096));
+  if (i + 4096 < oneMiBSequence.length) assert.equal(osc52Streaming.bufferLength(), 0);
+}
+assert.equal(osc52Streaming.received(), oneMiBPayload);
+for (const split of [false, true]) {
+  const parser = vm.runInNewContext(`let pendingOscData = ''; let pendingOsc52 = null; let values = ['old']; function clearLastOsc52ClipboardText() { values.length = 0; } function applyOsc7WorkingDirectory(v) { values.push(v); } function osc52MaximumBytes() { return 65536; } ${runtimeOscSource}; ({ processRuntimeOsc, values })`);
+  parser.processRuntimeOsc('\x1b]52;c;interrupted');
+  if (split) { parser.processRuntimeOsc('\x1b]7;file:///new'); parser.processRuntimeOsc('\x07'); }
+  else parser.processRuntimeOsc('\x1b]7;file:///new\x07');
+  assert.deepEqual(Array.from(parser.values), ['file:///new']);
+}
 assert.match(rendererSource, /states=idle,working,done,blocked,error/);
 assert.match(rendererSource, /clearVolatileOsc7501ProgramStatus/);
 assert.match(rendererSource, /acknowledgeOsc7501Completion/);

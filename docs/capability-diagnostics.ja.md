@@ -38,8 +38,9 @@ printf '\033[38;2;255;80;80mred \033[38;2;80;220;140mgreen \033[38;2;90;150;255m
   `Ctrl+Shift+o`または**Window > New CWD**で、OSC 7が通知したexisting local absolute directoryから別windowを開けます。
   remote hostのreportまたは存在しないpathは拒否します。報告されたpathをopen、参照、syncしません。
   fpasotermはBash promptごとにOSC 7を通知するよう設定します。ほかのshellでは、そのshell側のOSC 7 integrationが必要です。
-- **OSC 133 shell integration:** promptとcommand lifecycle markerはdiagnostics metadataとしてだけ
-  保持します。commandを実行したりshell、multiplexer、TUIのworkflowを置き換えたりしません。
+- **OSC 133 shell integration:** promptとcommand lifecycle markerをdiagnostics metadataとして保持し、
+  prompt markerでは一時的なOSC 7501のactivityも消去します。commandは実行しません。
+  組み込みBash prompt hookはprompt markerを送りますが、shellの起動設定が`PROMPT_COMMAND`を上書きすると動作しません。ほかのshellでは独自のintegrationが必要です。
 - **OSC 7501 Program Status:** `security.osc7501 = true`が既定です。capability queryへ応答し、
   reportされた`working`、`blocked`、`done`、`error`をtitlebarのactivity markerへ表示します。
   reportされた状態はprocess検出より優先し、OSC 7501を送らないtoolでは従来のprocess-based markerを維持します。

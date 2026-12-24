@@ -410,6 +410,7 @@ let processTerminalActivityStatus = { active: false, kind: 'idle' };
 let terminalActivityStatusAvailable = true;
 let xtermOverlayObserver = null;
 let pendingOscData = '';
+let pendingOsc52 = null;
 let pendingTerminalUrl = '';
 let lastOscNotificationAt = 0;
 // Program Status records are terminal-local, untrusted metadata. They never
@@ -1716,6 +1717,29 @@ function showScreenMediaPreview({ kind, mimeType, dataBase64 }) {
   updateScreenMediaPreviewZoom();
   requestAnimationFrame(() => screenMediaPreviewElement.focus({ preventScroll: true }));
 }
+
+screenScreenshotPreviewElement?.addEventListener('load', () => {
+  if (!screenScreenshotPreviewElement.hidden && diagnosticsPanelMode === 'screen-video') {
+    setScreenVideoFeedback('Video preview ready');
+  } else if (!screenScreenshotPreviewElement.hidden && diagnosticsPanelMode === 'screen-screenshot') {
+    setScreenScreenshotFeedback('Screenshot preview ready');
+  }
+});
+
+screenScreenshotPreviewElement?.addEventListener('error', () => {
+  if (screenScreenshotPreviewElement.hidden || !screenScreenshotPreviewElement.getAttribute('src')) return;
+  if (diagnosticsPanelMode === 'screen-video') {
+    const path = screenVideoSelectElement?.value || '(none)';
+    renderScreenVideoViewer();
+    diagnosticsElement.value = `Cannot decode this recording in fpasoterm.\n\nChoose Open in Default Player to play this file outside fpasoterm.\n\npath: ${path}`;
+    setScreenVideoFeedback('Preview unavailable');
+  } else if (diagnosticsPanelMode === 'screen-screenshot') {
+    const path = screenScreenshotSelectElement?.value || '(none)';
+    renderScreenScreenshotViewer();
+    diagnosticsElement.value = `Cannot decode this screenshot in fpasoterm.\n\npath: ${path}`;
+    setScreenScreenshotFeedback('Preview unavailable');
+  }
+});
 
 screenVideoPreviewElement?.addEventListener('loadedmetadata', () => {
   updateScreenMediaPreviewZoom();
@@ -3033,15 +3057,23 @@ async function writeOsc52ClipboardText(text) {
 // route without changing the terminal or multiplexer copy operation.
 async function copyLastOsc52ToHostClipboard() {
   const value = lastOsc52ClipboardText;
-  if (!value) {
+  if (!value || oscSecurityConfig().osc52 !== 'trusted' || new TextEncoder().encode(value).length > osc52MaximumBytes()) {
+    clearLastOsc52ClipboardText();
     throw new Error('no trusted OSC 52 clipboard text is available');
   }
   await writeBrowserClipboardText(value);
   showDiagnostic(`latest OSC 52 text copied to host clipboard bytes=${value.length}`);
 }
 
+function clearLastOsc52ClipboardText() {
+  lastOsc52ClipboardText = '';
+  if (terminalCopyLastOsc52Button) terminalCopyLastOsc52Button.disabled = true;
+}
+
 // Applies terminal OSC 52 clipboard write requests from tools such as multiplexers.
 function applyOsc52Clipboard(selection, encodedText) {
+  if (encodedText === '?') return;
+  clearLastOsc52ClipboardText();
   if (!encodedText) {
     return;
   }
@@ -3448,11 +3480,76 @@ function applyFpasotermOsc(command) {
 
 // Watches PTY output for runtime OSC commands before xterm draws it.
 function processRuntimeOsc(data) {
+  // Incomplete OSC 52 payloads can be large. Keep their chunks and scan
+  // only incoming text; join once when a terminator arrives.
+  if (pendingOsc52) {
+    let chunk = String(data);
+    if (!chunk) return;
+    const append = (part) => {
+      if (part) { pendingOsc52.parts.push(part); pendingOsc52.length += part.length; }
+    };
+    const finish = (suffix, rest) => {
+      const sequence = pendingOsc52.parts.join('') + suffix;
+      pendingOsc52 = null;
+      processRuntimeOsc(sequence + rest);
+    };
+    const interrupt = (rest) => {
+      pendingOsc52 = null;
+      clearLastOsc52ClipboardText();
+      processRuntimeOsc(rest);
+    };
+    if (pendingOsc52.escaped) {
+      pendingOsc52.escaped = false;
+      if (chunk[0] === '\\') { finish('\x1b\\', chunk.slice(1)); return; }
+      if (chunk[0] === ']' || chunk[0] === 'c') { interrupt('\x1b' + chunk); return; }
+      append('\x1b');
+    }
+    let cursor = 0;
+    for (;;) {
+      const bell = chunk.indexOf('\x07', cursor);
+      const escape = chunk.indexOf('\x1b', cursor);
+      if (bell !== -1 && (escape === -1 || bell < escape)) {
+        append(chunk.slice(0, bell));
+        finish('\x07', chunk.slice(bell + 1));
+        return;
+      }
+      if (escape === -1) { append(chunk); break; }
+      if (escape + 1 === chunk.length) {
+        append(chunk.slice(0, escape));
+        pendingOsc52.escaped = true;
+        break;
+      }
+      if (chunk[escape + 1] === '\\') {
+        append(chunk.slice(0, escape));
+        finish('\x1b\\', chunk.slice(escape + 2));
+        return;
+      }
+      if (chunk[escape + 1] === ']' || chunk[escape + 1] === 'c') {
+        interrupt(chunk.slice(escape));
+        return;
+      }
+      cursor = escape + 1;
+    }
+    if (pendingOsc52.length > Math.ceil(osc52MaximumBytes() / 3) * 4 + 64) {
+      const trailingEscape = pendingOsc52.escaped;
+      pendingOsc52 = null;
+      clearLastOsc52ClipboardText();
+      pendingOscData = trailingEscape ? '\x1b' : '';
+    }
+    return;
+  }
   pendingOscData = `${pendingOscData}${data}`;
-  const oscPattern = /\x1bc|\x1b\](\d+);([\s\S]*?)(?:\x07|\x1b\\)/g;
+  // An interrupted OSC must not consume a later OSC's terminator.
+  // ESC ] cannot occur in an OSC 52 base64 payload.
+  const oscPattern = /\x1bc|\x1b\](\d+);((?:(?!\x1b\])[\s\S])*?)(?:\x07|\x1b\\)/g;
   let match;
   let lastMatchEnd = 0;
   while ((match = oscPattern.exec(pendingOscData)) !== null) {
+    // A later complete OSC may already be matched while the interrupted
+    // OSC 52 is still in the skipped prefix. Clear before slicing it away.
+    if (pendingOscData.slice(lastMatchEnd, match.index).includes('\x1b]52;')) {
+      clearLastOsc52ClipboardText();
+    }
     if (match[0] === '\x1bc') {
       clearOsc7501ProgramStatus();
       renderOsc7501OrProcessActivity();
@@ -3482,7 +3579,35 @@ function processRuntimeOsc(data) {
   if (lastMatchEnd > 0) {
     pendingOscData = pendingOscData.slice(lastMatchEnd);
   }
-  if (pendingOscData.length > 8192 || !/\x1b\](777|52|7|133|7501|9|99);/.test(pendingOscData)) {
+  // OSC 52 payloads are base64 and may span many PTY chunks. Keep the
+  // incomplete sequence up to the configured decoded-byte limit rather than
+  // applying the much smaller limit used for ordinary runtime commands.
+  let osc52Start = pendingOscData.lastIndexOf('\x1b]52;');
+  const firstOsc52Start = pendingOscData.indexOf('\x1b]52;');
+  if (firstOsc52Start !== -1 && firstOsc52Start < osc52Start) {
+    clearLastOsc52ClipboardText();
+  }
+  if (osc52Start !== -1) {
+    const nextOsc = pendingOscData.indexOf('\x1b]', osc52Start + 2);
+    if (nextOsc !== -1) {
+      clearLastOsc52ClipboardText();
+      pendingOscData = pendingOscData.slice(nextOsc);
+      osc52Start = pendingOscData.lastIndexOf('\x1b]52;');
+    }
+  }
+  if (osc52Start !== -1) {
+    pendingOscData = pendingOscData.slice(osc52Start);
+    const maxOsc52Characters = Math.ceil(osc52MaximumBytes() / 3) * 4 + 64;
+    if (pendingOscData.length > maxOsc52Characters) {
+      clearLastOsc52ClipboardText();
+      pendingOscData = pendingOscData.slice(-64);
+    } else {
+      const escaped = pendingOscData.endsWith('\x1b');
+      const initial = escaped ? pendingOscData.slice(0, -1) : pendingOscData;
+      pendingOsc52 = { parts: [initial], length: initial.length, escaped };
+      pendingOscData = '';
+    }
+  } else if (pendingOscData.length > 8192 || !/\x1b\](777|52|7|133|7501|9|99);/.test(pendingOscData)) {
     pendingOscData = pendingOscData.slice(-64);
   }
 }
@@ -7454,7 +7579,7 @@ async function openSelectedScreenVideoRecording() {
   if (diagnosticsTitleElement) {
     diagnosticsTitleElement.textContent = 'Video Preview';
   }
-  setScreenVideoFeedback(kind === 'video' ? 'Loading video preview' : 'Video preview ready');
+  setScreenVideoFeedback('Loading video preview');
   diagnosticsPathElement.textContent = preview.path;
   showDiagnostic(`screen video recording previewed path=${preview.path} bytes=${preview.bytesWritten}`);
   return preview;
@@ -8229,11 +8354,11 @@ terminalCopyLastOsc52Button?.addEventListener('click', () => {
     // A user can then either repeat the operation or close the menu themselves.
     setTimeout(() => {
       terminalCopyLastOsc52Button.textContent = originalLabel;
-      terminalCopyLastOsc52Button.disabled = false;
+      terminalCopyLastOsc52Button.disabled = !lastOsc52ClipboardText || oscSecurityConfig().osc52 !== 'trusted' || new TextEncoder().encode(lastOsc52ClipboardText).length > osc52MaximumBytes();
     }, 1800);
   }).catch((error) => {
     terminalCopyLastOsc52Button.textContent = 'Copy failed';
-    terminalCopyLastOsc52Button.disabled = false;
+    terminalCopyLastOsc52Button.disabled = !lastOsc52ClipboardText || oscSecurityConfig().osc52 !== 'trusted' || new TextEncoder().encode(lastOsc52ClipboardText).length > osc52MaximumBytes();
     showDiagnostic(`host OSC 52 copy failed: ${error}`);
     setTimeout(() => {
       terminalCopyLastOsc52Button.textContent = originalLabel;

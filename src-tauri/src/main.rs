@@ -8782,8 +8782,8 @@ fn terminal_start(
     Ok(())
 }
 
-// Adds a Bash prompt hook so the renderer can learn the local directory through
-// OSC 7. Other shells may provide their own OSC 7 shell integration unchanged.
+// Adds Bash prompt hooks for the local directory and prompt lifecycle. Other
+// shells may provide their own OSC 7/133 integrations unchanged.
 fn configure_osc7_shell_integration(command: &mut CommandBuilder, shell: &str) {
     let is_bash = Path::new(shell)
         .file_name()
@@ -8797,13 +8797,17 @@ fn configure_osc7_shell_integration(command: &mut CommandBuilder, shell: &str) {
     // This hook is injected only into a locally-started Bash. Use the stable
     // localhost spelling instead of $HOSTNAME because ChromeOS containers can
     // expose different host names to the shell and Tauri process.
-    let report = r#"printf '\033]7;file://localhost%s\007' "$PWD""#;
-    let prompt_command = env::var("PROMPT_COMMAND")
-        .ok()
+    let existing = env::var("PROMPT_COMMAND").ok();
+    let prompt_command = bash_prompt_command(existing.as_deref());
+    command.env("PROMPT_COMMAND", prompt_command);
+}
+
+fn bash_prompt_command(existing: Option<&str>) -> String {
+    let report = r#"printf '\033]7;file://localhost%s\007\033]133;A\007' "$PWD""#;
+    existing
         .filter(|value| !value.trim().is_empty())
         .map(|value| format!("{value}; {report}"))
-        .unwrap_or_else(|| report.to_string());
-    command.env("PROMPT_COMMAND", prompt_command);
+        .unwrap_or_else(|| report.to_string())
 }
 
 #[tauri::command]
@@ -11808,6 +11812,33 @@ fn write_windows_clipboard_with_powershell(text: &str) -> Result<(), String> {
     Err(errors.join("; "))
 }
 
+// Wayland clipboard helpers can remain alive as the selection owner. Check
+// immediate failures without waiting indefinitely for an owner to exit.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn wait_for_clipboard_owner(
+    mut child: std::process::Child,
+    program: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("{program} exited with {status}")),
+            Err(error) => return Err(format!("{program}: {error}")),
+            Ok(None) if Instant::now() >= deadline => {
+                // Reap it when the clipboard owner eventually exits, without
+                // holding up the workflow menu or the GUI thread.
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
 // Attempts each command until one can write text to the OS clipboard.
 #[cfg(not(target_os = "windows"))]
 fn write_clipboard_with_commands(commands: &[(&str, &[&str])], text: &str) -> Result<(), String> {
@@ -11817,7 +11848,13 @@ fn write_clipboard_with_commands(commands: &[(&str, &[&str])], text: &str) -> Re
             .args(*args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(
+                if cfg!(all(unix, not(target_os = "macos"))) && *program == "wl-copy" {
+                    Stdio::null()
+                } else {
+                    Stdio::piped()
+                },
+            )
             .spawn()
         {
             Ok(mut child) => {
@@ -11831,24 +11868,13 @@ fn write_clipboard_with_commands(commands: &[(&str, &[&str])], text: &str) -> Re
 
                 #[cfg(all(unix, not(target_os = "macos")))]
                 {
-                    if *program == "wl-copy" {
-                        match child.wait_with_output() {
-                            Ok(output) if output.status.success() => return Ok(()),
-                            Ok(output) => errors.push(format!(
-                                "{} exited with {}: {}",
-                                program,
-                                output.status,
-                                String::from_utf8_lossy(&output.stderr)
-                            )),
-                            Err(error) => errors.push(format!("{program}: {error}")),
+                    {
+                        match wait_for_clipboard_owner(child, program, Duration::from_millis(500)) {
+                            Ok(()) => return Ok(()),
+                            Err(error) => errors.push(error),
                         }
                         continue;
                     }
-
-                    // xclip/xsel commonly remain alive as the clipboard owner. Waiting for
-                    // them blocks the Tauri command and freezes the UI, so success is spawn
-                    // plus stdin delivery on Unix desktops.
-                    return Ok(());
                 }
 
                 #[cfg(any(not(unix), target_os = "macos"))]
@@ -13771,6 +13797,66 @@ fn window_set_bounds(app: AppHandle, bounds: WindowBoundsRequest) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_prompt_reports_osc7_and_osc133_and_preserves_existing_hook() {
+        let hook = bash_prompt_command(Some("printf 'existing-hook;'"));
+        let mut child = Command::new("bash")
+            .args(["--noprofile", "--norc", "-i"])
+            .env("PROMPT_COMMAND", hook)
+            .env("PS1", "")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start interactive Bash");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"printf '\\033]7501;state=working\\007'\nexit\n")
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("existing-hook;"), "{text:?}");
+        assert!(text.contains("\x1b]7;file://localhost"), "{text:?}");
+        assert!(text.contains("\x1b]133;A\x07"), "{text:?}");
+        let report = text
+            .find("\x1b]7501;state=working\x07")
+            .expect("working report");
+        assert!(text[report..].contains("\x1b]133;A\x07"), "{text:?}");
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn wayland_clipboard_owner_does_not_block_and_quick_failures_are_reported() {
+        let owner = Command::new("sh")
+            .args(["-c", "sleep 1"])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        assert!(wait_for_clipboard_owner(owner, "test", Duration::from_millis(60)).is_ok());
+        assert!(started.elapsed() < Duration::from_millis(700));
+        let failed = Command::new("sh")
+            .args(["-c", "exit 7"])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(
+            wait_for_clipboard_owner(failed, "test", Duration::from_secs(1))
+                .unwrap_err()
+                .contains("7")
+        );
+        let success = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(wait_for_clipboard_owner(success, "test", Duration::from_secs(1)).is_ok());
+    }
 
     #[test]
     fn ui_locale_normalizes_regional_language_tags() {
