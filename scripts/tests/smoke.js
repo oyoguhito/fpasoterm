@@ -934,7 +934,8 @@ assert.match(nativeWorkflow, /1\) プロジェクトを設定/);
 assert.match(nativeWorkflow, /番号を選択/);
 assert.match(nativeWorkflow, /windows_workflow_powershell/);
 assert.match(nativeWorkflow, /PowerShell single-quoted literal/);
-assert.match(nativeWorkflow, /format!\("& \{command_line\}"\)/);
+assert.match(nativeWorkflow, /format!\("\$env:CODEX_API_KEY=\$null; & \{command_line\}"\)/);
+assert.match(nativeWorkflow, /command\.env_remove\("CODEX_API_KEY"\)/);
 assert.match(read('src-tauri/src/main.rs'), /attach_parent_console_for_cli/);
 assert.match(read('src-tauri/src/main.rs'), /CONIN\$/);
 assert.match(read('src-tauri/src/main.rs'), /SetStdHandle\(STD_INPUT_HANDLE/);
@@ -3205,6 +3206,13 @@ runtimeOsc.processRuntimeOsc(nearLimit + '\x1b');
 runtimeOsc.processRuntimeOsc(']7;' + longCwd.slice(0, -4));
 runtimeOsc.processRuntimeOsc(longCwd.slice(-4) + '\x07');
 assert.deepEqual(Array.from(runtimeOsc.events[7]), ['cwd', longCwd]);
+for (const split of [false, true]) {
+  const parser = vm.runInNewContext(`let pendingOscData = ''; let pendingOsc52 = null; let values = ['old']; function clearLastOsc52ClipboardText() { values.length = 0; } function applyOsc52Clipboard(_, value) { if (value !== '?') values.push(value); } function osc52MaximumBytes() { return 65536; } ${runtimeOscSource}; ({ processRuntimeOsc, values })`);
+  if (split) { parser.processRuntimeOsc('\x1b]52;c;YWJj'); parser.processRuntimeOsc('\x1b]52;c;?'); }
+  else parser.processRuntimeOsc('\x1b]52;c;YWJj\x1b]52;c;?');
+  parser.processRuntimeOsc('\x07');
+  assert.deepEqual(Array.from(parser.values), []);
+}
 const osc52Streaming = vm.runInNewContext(`let pendingOscData = ''; let pendingOsc52 = null; let received = ''; function osc52MaximumBytes() { return 1048576; } function clearLastOsc52ClipboardText() {} function applyOsc52Clipboard(_, value) { received = value; } ${runtimeOscSource}; ({ processRuntimeOsc, bufferLength: () => pendingOscData.length, parts: () => pendingOsc52?.parts.length || 0, received: () => received })`);
 const oneMiBPayload = Buffer.alloc(1048576, 97).toString('base64');
 const oneMiBSequence = `\x1b]52;c;${oneMiBPayload}\x07`;

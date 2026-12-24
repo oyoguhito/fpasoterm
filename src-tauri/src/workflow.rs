@@ -1836,6 +1836,70 @@ fn preserve_remote_config_before_checkout(
     Ok(())
 }
 
+// Only move an exact, untracked generated instruction file when the next
+// revision introduces a tracked AGENTS.md. Never replace user edits.
+fn preserve_generated_agents_for_checkout(
+    review: &Path,
+    revision: &str,
+    dry_run: bool,
+) -> Result<Option<PathBuf>, String> {
+    let agents = review.join("AGENTS.md");
+    match fs::symlink_metadata(&agents) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Cannot inspect {}: {error}", agents.display())),
+    }
+    if fs::read(&agents).map_err(|e| e.to_string())? != GENERATED_AGENTS.as_bytes() {
+        return Ok(None);
+    }
+    if !command_text("git", &["ls-files", "--stage", "--", "AGENTS.md"], review)?.is_empty() {
+        return Ok(None);
+    }
+    if command_text(
+        "git",
+        &["ls-tree", "--name-only", revision, "--", "AGENTS.md"],
+        review,
+    )?
+    .is_empty()
+    {
+        return Ok(None);
+    }
+    if dry_run {
+        println!(
+            "would preserve generated {} before checkout",
+            agents.display()
+        );
+        return Ok(None);
+    }
+    validate_worktree_codex_parent(review)?;
+    let mut directory = review.join(".codex");
+    if !directory.exists() {
+        fs::create_dir(&directory).map_err(|e| e.to_string())?;
+    }
+    for component in ["fpasoterm-agent-workflow", "migrated-agents"] {
+        directory.push(component);
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "Unsafe preservation directory: {}",
+                    directory.display()
+                ))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&directory).map_err(|e| e.to_string())?
+            }
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", directory.display())),
+        }
+    }
+    let saved = directory.join(format!("AGENTS-{}.md", now_id()));
+    fs::rename(&agents, &saved)
+        .map_err(|e| format!("Cannot preserve {}: {e}", agents.display()))?;
+    println!("Preserved generated instructions: {}", saved.display());
+    Ok(Some(saved))
+}
+
 fn sync_review(root: &Path, options: &Options) -> Result<(), String> {
     let branch = require_branch(options)?;
     let _lock = if options.dry_run {
@@ -1920,11 +1984,26 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
     if options.launch && !options.dry_run {
         preserve_remote_config_before_checkout(root, &workflow, &review)?;
     }
-    run_git(
+    let saved_agents =
+        preserve_generated_agents_for_checkout(&review, review_ref, options.dry_run)?;
+    if let Err(error) = run_git(
         &review,
         &["checkout", "--no-overwrite-ignore", "--detach", review_ref],
         options.dry_run,
-    )?;
+    ) {
+        if let Some(saved) = saved_agents {
+            let original = review.join("AGENTS.md");
+            if fs::symlink_metadata(&original).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+                if let Err(restore) = fs::rename(&saved, &original) {
+                    return Err(format!(
+                        "{error}\nGenerated instructions remain at {}: {restore}",
+                        saved.display()
+                    ));
+                }
+            }
+        }
+        return Err(error);
+    }
     let artifacts = review_artifacts(&workflow);
     if !options.dry_run {
         if options.launch {
@@ -2037,7 +2116,10 @@ fn codex_command(
 ) -> String {
     let mut parts = Vec::new();
     if cfg!(windows) {
+        parts.push("$env:CODEX_API_KEY=$null;".to_string());
         parts.push("&".to_string());
+    } else {
+        parts.push("env -u CODEX_API_KEY".to_string());
     }
     parts.push(shell_quote(codex));
     parts.push("--cd".to_string());
@@ -2920,13 +3002,21 @@ fn codex_process(codex: &str, arguments: &[String], cwd: &Path) -> Result<Comman
             .collect::<Vec<_>>()
             .join(" ");
         let mut command = Command::new(windows_workflow_powershell());
-        command.args(["-NoLogo", "-Command", &format!("& {command_line}")]);
+        // Profiles may set this after process creation. Remove it again in
+        // PowerShell immediately before invoking Codex.
+        command.args([
+            "-NoLogo",
+            "-Command",
+            &format!("$env:CODEX_API_KEY=$null; & {command_line}"),
+        ]);
+        command.env_remove("CODEX_API_KEY");
         command.current_dir(cwd);
         Ok(command)
     }
     #[cfg(not(windows))]
     {
         let mut command = Command::new(codex);
+        command.env_remove("CODEX_API_KEY");
         command.args(arguments).current_dir(cwd);
         Ok(command)
     }
@@ -6251,6 +6341,95 @@ mod tests {
             "tracked instructions must not be hidden"
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn review_sync_preserves_only_unedited_generated_agents() {
+        let parent = env::temp_dir().join(format!(
+            "fpasoterm-agents-checkout-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let root = parent.join("project");
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        fs::write(root.join("file"), "base").unwrap();
+        run_git(&root, &["add", "file"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "base"], false).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("feature/agents".to_string());
+        options.launch = false;
+        start(&root, &options).unwrap();
+        let workflow = workflow_from_state(&root, "feature/agents").unwrap();
+        let develop = PathBuf::from(&workflow.develop);
+        let review = PathBuf::from(&workflow.review);
+        fs::write(develop.join("AGENTS.md"), "# Repository instructions\n").unwrap();
+        fs::write(develop.join("conflict.txt"), "tracked on branch").unwrap();
+        run_git(&develop, &["add", "-f", "AGENTS.md", "conflict.txt"], false).unwrap();
+        run_git(
+            &develop,
+            &["commit", "-qm", "add project instructions"],
+            false,
+        )
+        .unwrap();
+        let mut exclude = OpenOptions::new()
+            .append(true)
+            .open(root.join(".git/info/exclude"))
+            .unwrap();
+        writeln!(exclude, "/conflict.txt").unwrap();
+        fs::write(review.join("conflict.txt"), "user ignored data").unwrap();
+        fs::write(review.join("AGENTS.md"), "user edited instructions").unwrap();
+        assert!(sync_review(&root, &options).is_err());
+        assert_eq!(
+            fs::read_to_string(review.join("AGENTS.md")).unwrap(),
+            "user edited instructions"
+        );
+        fs::write(review.join("AGENTS.md"), GENERATED_AGENTS).unwrap();
+        assert!(sync_review(&root, &options).is_err());
+        assert_eq!(
+            fs::read_to_string(review.join("AGENTS.md")).unwrap(),
+            GENERATED_AGENTS
+        );
+        assert_eq!(
+            fs::read_to_string(review.join("conflict.txt")).unwrap(),
+            "user ignored data"
+        );
+        fs::remove_file(review.join("conflict.txt")).unwrap();
+        sync_review(&root, &options).unwrap();
+        assert_eq!(
+            fs::read_to_string(review.join("AGENTS.md")).unwrap(),
+            "# Repository instructions\n"
+        );
+        let archive = review.join(".codex/fpasoterm-agent-workflow/migrated-agents");
+        let saved = fs::read_dir(archive)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read_to_string(saved).unwrap(), GENERATED_AGENTS);
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn codex_launch_commands_remove_api_key_environment() {
+        let command = codex_process("codex", &["exec".to_string()], Path::new(".")).unwrap();
+        assert!(command
+            .get_envs()
+            .any(|(name, value)| name == "CODEX_API_KEY" && value.is_none()));
+        let generated = codex_command("codex", Path::new("."), "resume", None, "en", None);
+        assert!(generated.contains("CODEX_API_KEY"));
+        #[cfg(windows)]
+        assert!(command
+            .get_args()
+            .any(|arg| arg.to_string_lossy().contains("$env:CODEX_API_KEY=$null")));
     }
 
     #[test]

@@ -3583,6 +3583,10 @@ function processRuntimeOsc(data) {
   // incomplete sequence up to the configured decoded-byte limit rather than
   // applying the much smaller limit used for ordinary runtime commands.
   let osc52Start = pendingOscData.lastIndexOf('\x1b]52;');
+  const firstOsc52Start = pendingOscData.indexOf('\x1b]52;');
+  if (firstOsc52Start !== -1 && firstOsc52Start < osc52Start) {
+    clearLastOsc52ClipboardText();
+  }
   if (osc52Start !== -1) {
     const nextOsc = pendingOscData.indexOf('\x1b]', osc52Start + 2);
     if (nextOsc !== -1) {
