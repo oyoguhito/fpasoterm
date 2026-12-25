@@ -257,7 +257,7 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
                         });
                     }
                     "--external-model" => {
-                        if !valid_model_name(value) {
+                        if !valid_external_model_name(value) {
                             return Err("Invalid external Review model".to_string());
                         }
                         options
@@ -2304,13 +2304,12 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
     }
     verify_worktree(&develop, root, "Develop worktree")?;
     verify_worktree(&review, root, "Review worktree")?;
-    if (options.external_review.is_some() || options.snapshot_worktree)
-        && !command_text(
-            "git",
-            &["status", "--porcelain", "--untracked-files=all"],
-            &review,
-        )?
-        .is_empty()
+    if !command_text(
+        "git",
+        &["status", "--porcelain", "--untracked-files=all"],
+        &review,
+    )?
+    .is_empty()
     {
         return Err("Review worktree has uncommitted or untracked changes. Preserve them before starting another Review. / Review worktree の未保存・未追跡ファイルを保存してから再実行してください。".to_string());
     }
@@ -2903,6 +2902,15 @@ fn valid_model_name(value: &str) -> bool {
         && value
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-' | b'/' | b':'))
+}
+
+fn valid_external_model_name(value: &str) -> bool {
+    value.chars().next().is_some_and(char::is_alphanumeric)
+        && value.len() <= 128
+        && value.trim() == value
+        && value.chars().all(|c| {
+            c.is_alphanumeric() || matches!(c, ' ' | '(' | ')' | '.' | '_' | '-' | '/' | ':')
+        })
 }
 
 fn review_session_models(home: &Path, report: &Path) -> Vec<String> {
@@ -3881,7 +3889,7 @@ fn external_review_command(agent: &ExternalReview, prompt: &str) -> Result<Strin
         _ => return Err("Invalid external Review agent".to_string()),
     };
     if let Some(model) = &agent.model {
-        if !valid_model_name(model) || agent.agent == "custom" {
+        if !valid_external_model_name(model) || agent.agent == "custom" {
             return Err("Invalid external Review model".to_string());
         }
         command.push_str(&format!(" --model {}", shell_quote(model)));
@@ -5183,7 +5191,7 @@ fn read_recent_develop() -> Result<RecentDevelop, String> {
     let path = recent_develop_path();
     let contents = fs::read_to_string(&path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
-            "No recent Develop location yet. Start or resume a workflow using menu 2 or 4 first. / 最近の Develop の記録がありません。まずメニュー 2 または 4 から起動してください。".to_string()
+            "No recent Develop location yet. Start or resume a workflow using menu 2, 4 or 13 first. / 最近の Develop の記録がありません。まずメニュー 2、4 または 13 から起動してください。".to_string()
         } else {
             format!("Cannot read recent Develop location {}: {error}", path.display())
         }
@@ -6107,7 +6115,7 @@ fn prompt_review_agent(locale: &str) -> Result<Option<ExternalReview>, String> {
             "Local model name [Enter: choose in tool]: ",
             "ローカルモデル名 [Enter: ツール内で選択]: ",
         ))?;
-        if !model.is_empty() && !valid_model_name(&model) {
+        if !model.is_empty() && !valid_external_model_name(&model) {
             return Err("Invalid model name / モデル名が不正です。".to_string());
         }
         ((!model.is_empty()).then_some(model), None, true)
@@ -6120,7 +6128,7 @@ fn prompt_review_agent(locale: &str) -> Result<Option<ExternalReview>, String> {
         if model.eq_ignore_ascii_case("s") {
             (None, None, true)
         } else {
-            if !model.is_empty() && !valid_model_name(&model) {
+            if !model.is_empty() && !valid_external_model_name(&model) {
                 return Err("Invalid model name / モデル名が不正です。".to_string());
             }
             ((!model.is_empty()).then_some(model), None, false)
@@ -7196,12 +7204,13 @@ fn guided_local_review(
     if dirty && !snapshot {
         return Ok(None);
     }
-    let count = command_text(
-        "git",
-        &["rev-list", "--count", &format!("{}..HEAD", workflow.base)],
-        develop,
-    )?;
-    if count == "0" && !snapshot {
+    if !snapshot
+        && command_text(
+            "git",
+            &["rev-list", "--count", &format!("{}..HEAD", workflow.base)],
+            develop,
+        )? == "0"
+    {
         println!("{}", text(locale,
             "There are no commits on Develop beyond the saved base. The committed Review may contain no changes.",
             "保存済みの比較先から Develop に追加された commit がありません。commit 済みの差分はない可能性があります。"));
@@ -7505,6 +7514,24 @@ mod tests {
             fs::read_to_string(review.join("file")).unwrap(),
             "unsaved external changes"
         );
+        options.external_review = None;
+        options.snapshot_worktree = false;
+        assert!(sync_review(&root, &options)
+            .unwrap_err()
+            .contains("Review worktree has uncommitted"));
+        assert_eq!(
+            fs::read_to_string(review.join("file")).unwrap(),
+            "unsaved external changes"
+        );
+        fs::remove_file(review.join("file")).unwrap();
+        fs::write(review.join("untracked.txt"), "keep me").unwrap();
+        assert!(sync_review(&root, &options)
+            .unwrap_err()
+            .contains("Review worktree has uncommitted"));
+        assert_eq!(
+            fs::read_to_string(review.join("untracked.txt")).unwrap(),
+            "keep me"
+        );
         fs::remove_dir_all(parent).unwrap();
     }
 
@@ -7538,6 +7565,11 @@ mod tests {
         assert!(!external_review_command(&agent, "review it")
             .unwrap()
             .contains(" -i "));
+        agent.agent = "agy".to_string();
+        agent.model = Some("Gemini 3.5 Flash (High)".to_string());
+        assert!(external_review_command(&agent, "review it")
+            .unwrap()
+            .contains("--model 'Gemini 3.5 Flash (High)'"));
         agent.model = Some("bad;command".to_string());
         assert!(external_review_command(&agent, "review it").is_err());
         let args = [
@@ -7545,14 +7577,14 @@ mod tests {
             "--external-agent",
             "agy",
             "--external-model",
-            "model-1",
+            "Gemini 3.5 Flash (High)",
             "--external-manual-prompt",
         ]
         .map(str::to_string);
         let (_, options) = parse_args(&args).unwrap();
         let parsed = options.external_review.unwrap();
         assert_eq!(parsed.agent, "agy");
-        assert_eq!(parsed.model.as_deref(), Some("model-1"));
+        assert_eq!(parsed.model.as_deref(), Some("Gemini 3.5 Flash (High)"));
         assert!(parsed.manual_prompt);
         let bad = ["capture-external-review", "--external-agent", "unexpected"].map(str::to_string);
         assert!(parse_args(&bad).is_err());

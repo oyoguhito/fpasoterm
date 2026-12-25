@@ -45,7 +45,9 @@ vm.runInContext(source.slice(start, end), context);
     copyVisibleTerminalText: async () => { copied = 'visible review'; },
     showDiagnostic: () => {},
     setWindowMenuOpen: (open) => { menuClosed = open === false; },
-    setTimeout: (fn) => { screenTimer = fn; },
+    terminalCopyVisibleFeedbackTimer: null,
+    clearTimeout: () => {},
+    setTimeout: (fn) => { screenTimer = fn; return 1; },
   };
   vm.createContext(screenContext);
   const screenStart = source.indexOf("terminalCopyVisibleButton?.addEventListener('click'");
@@ -79,7 +81,9 @@ vm.runInContext(source.slice(start, end), context);
     effectiveUiLocale: () => 'ja',
     writeClipboardText: async (value) => { if (copyFailure) throw new Error('clipboard unavailable'); copied = value; },
     showDiagnostic: () => {},
-    setTimeout: (fn) => { timer = fn; },
+    screenshotCopyPathFeedbackTimer: null,
+    clearTimeout: () => {},
+    setTimeout: (fn) => { timer = fn; return 1; },
   };
   vm.createContext(pathContext);
   const handlerStart = source.indexOf("screenScreenshotCopyPathButton?.addEventListener('click'");

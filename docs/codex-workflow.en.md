@@ -202,7 +202,7 @@ menu and its prompts, plus Codex review summaries/findings, are written in
 Japanese. Choosing Japanese from option **8) Language** redraws the same menu
 in Japanese immediately. Outside
 fpasoterm, option **8) Language** saves the equivalent local preference for
-the project. `auto` follows the OS locale; `en` and `ja` are explicit.
+the project. `auto` checks `LC_ALL`, `LC_MESSAGES`, `LC_CTYPE`, `LANG`, and `FPASOTERM_LOCALE` in order, then the OS locale; `en` and `ja` are explicit.
 
 ## First-time setup
 

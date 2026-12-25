@@ -454,6 +454,8 @@ let terminalLogConfirmReturnFocus = null;
 let screenScreenshotSaving = false;
 let screenScreenshotFeedback = '';
 let screenScreenshotFeedbackTimer = null;
+let screenshotCopyPathFeedbackTimer = null;
+let terminalCopyVisibleFeedbackTimer = null;
 // Screen video capture is intentionally separate from terminal text logging.
 // MediaRecorder payloads are serialized by recordingWriteChain so native file
 // writes remain ordered even when Blob conversion is asynchronous.
@@ -8197,7 +8199,11 @@ screenScreenshotCopyPathButton?.addEventListener('click', () => {
     showDiagnostic(`screenshot path copy failed: ${error}`);
   }).finally(() => {
     button.disabled = !screenScreenshotSelectElement?.value;
-    setTimeout(() => { button.textContent = menuText().copyScreenshotPath; }, 2000);
+    clearTimeout(screenshotCopyPathFeedbackTimer);
+    screenshotCopyPathFeedbackTimer = setTimeout(() => {
+      button.textContent = menuText().copyScreenshotPath;
+      screenshotCopyPathFeedbackTimer = null;
+    }, 2000);
   });
 });
 
@@ -8409,7 +8415,11 @@ terminalCopyVisibleButton?.addEventListener('click', () => {
     showDiagnostic(`visible terminal copy failed: ${error}`);
   }).finally(() => {
     button.disabled = false;
-    setTimeout(() => { button.textContent = menuText().copyVisible; }, 2000);
+    clearTimeout(terminalCopyVisibleFeedbackTimer);
+    terminalCopyVisibleFeedbackTimer = setTimeout(() => {
+      button.textContent = menuText().copyVisible;
+      terminalCopyVisibleFeedbackTimer = null;
+    }, 2000);
   });
 });
 

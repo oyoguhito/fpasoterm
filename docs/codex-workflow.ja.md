@@ -180,7 +180,7 @@ terminal が必要です。script や CI では以降に記載する command を
 `fpasoterm` 内から起動する場合はtitlebar menuの **Language** で選んだ`ui.locale`が
 `FPASOTERM_LOCALE`としてshellへ渡されます。`ja`ではguided menuと入力prompt、Codex reviewのsummary/findingを
 日本語で表示します。**8) 表示言語** で日本語を選ぶと、同じmenuを直ちに日本語で再表示します。terminal外から起動した場合も、menuの **8) 表示言語** でprojectごとのlocal設定を
-保存できます。保存した言語は端末から引き継いだ言語設定より優先され、`--locale` はその両方より優先されます。保存に失敗した場合も現在のメニューには選択を適用します。`auto`はOS localeを使い、`en`/`ja`は明示指定です。
+保存できます。保存した言語は端末から引き継いだ言語設定より優先され、`--locale` はその両方より優先されます。保存に失敗した場合も現在のメニューには選択を適用します。`auto` は `LC_ALL`、`LC_MESSAGES`、`LC_CTYPE`、`LANG`、`FPASOTERM_LOCALE` の順に対応する言語を調べ、次に OS locale を使います。`en`/`ja` は明示指定です。
 
 ## 初回設定
 
