@@ -2591,6 +2591,10 @@ fn tile_windows() -> Result<(), String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
+    let notice = String::from_utf8_lossy(&output.stdout);
+    if !notice.trim().is_empty() {
+        println!("{}", notice.trim());
+    }
     Ok(())
 }
 
@@ -3047,6 +3051,32 @@ fn review_models_text(models: &[String], locale: &str) -> String {
             ),
             models.join(", ")
         )
+    }
+}
+
+fn review_identity_text(report: &Path, status: &Value, locale: &str) -> String {
+    if let Some(agent) = status.get("externalAgent").and_then(Value::as_str) {
+        let model = status
+            .get("externalModel")
+            .and_then(Value::as_str)
+            .filter(|value| valid_external_model_name(value))
+            .unwrap_or(text(
+                locale,
+                "selected in tool or default",
+                "ツール内で選択または既定",
+            ));
+        let agent = if matches!(agent, "copilot" | "agy" | "ollama" | "custom") {
+            agent
+        } else {
+            "unknown"
+        };
+        format!(
+            "{}: {agent}\n    {}: {model}",
+            text(locale, "External Review agent", "外部 Review エージェント"),
+            text(locale, "Requested external model", "指定した外部モデル")
+        )
+    } else {
+        review_models_text(&recorded_review_models(report, status), locale)
     }
 }
 
@@ -5355,10 +5385,7 @@ fn status(root: &Path, options: &Options) -> Result<(), String> {
             );
             println!(
                 "    {}",
-                review_models_text(
-                    &recorded_review_models(&artifacts.report, &metadata),
-                    &locale
-                )
+                review_identity_text(&artifacts.report, &metadata, &locale)
             );
             if let Some(base) = metadata.get("base").and_then(Value::as_str) {
                 let commit = metadata
@@ -5370,7 +5397,11 @@ fn status(root: &Path, options: &Options) -> Result<(), String> {
                     text(&locale, "Review comparison base", "Review の比較先")
                 );
             }
-            if metadata.get("launching").and_then(Value::as_bool) != Some(true)
+            if metadata
+                .get("externalAgent")
+                .and_then(Value::as_str)
+                .is_none()
+                && metadata.get("launching").and_then(Value::as_bool) != Some(true)
                 && !feedback_still_running(&metadata)
                 && metadata.get("succeeded").and_then(Value::as_bool) != Some(true)
             {
@@ -6115,8 +6146,11 @@ fn prompt_review_agent(locale: &str) -> Result<Option<ExternalReview>, String> {
         "権限と料金は外部ツールの設定に従い、workflow は読み取り専用を強制できません。Ollama のローカル利用にはローカルモデルを選択してください。外部 Review の結果は自動保存・feedback されず、メニュー 10 ではコピーできません。ツールの画面からコピーしてください。"));
     let (model, command, manual_prompt) = if name == "custom" {
         let command = prompt(text(locale, "Shell command: ", "shell コマンド: "))?;
-        if command.trim().is_empty() || command.contains(['\r', '\n']) {
-            return Err("Invalid command / コマンドが不正です。".to_string());
+        if command.trim().is_empty()
+            || command.trim_start().starts_with('-')
+            || command.contains(['\r', '\n'])
+        {
+            return Err("Invalid command (must not start with -) / コマンドが不正です（先頭に - は使えません）。".to_string());
         }
         (None, Some(command), true)
     } else if name == "ollama" {
@@ -6670,6 +6704,9 @@ fn guided_session(
         let locale = selected_locale
             .clone()
             .unwrap_or_else(|| effective_locale(&root, options.locale.as_ref()));
+        let mut session_options = options.clone();
+        session_options.locale = Some(locale.clone());
+        let options = &session_options;
         println!(
             "\n{}\n{}",
             text(
@@ -7546,6 +7583,19 @@ mod tests {
             "keep me"
         );
         fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn external_review_status_shows_requested_model_without_codex_attribution() {
+        let report = Path::new("unused");
+        let status = json!({"externalAgent": "agy", "externalModel": "Gemini 3.5 Flash (High)"});
+        let text = review_identity_text(report, &status, "ja");
+        assert!(text.contains("agy"));
+        assert!(text.contains("Gemini 3.5 Flash (High)"));
+        assert!(text.contains("指定した外部モデル"));
+        assert!(!text.contains("Codex"));
+        let unset = review_identity_text(report, &json!({"externalAgent": "copilot"}), "ja");
+        assert!(unset.contains("ツール内で選択または既定"));
     }
 
     #[test]
