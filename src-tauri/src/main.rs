@@ -1550,6 +1550,7 @@ impl Default for AppState {
 
 impl Drop for InstanceMarker {
     fn drop(&mut self) {
+        let _ = fs::remove_file(self.path.with_extension("ready"));
         let _ = fs::remove_file(&self.path);
     }
 }
@@ -2547,6 +2548,7 @@ fn live_arrange_instances() -> Vec<ArrangeInstance> {
                 continue;
             };
             if !instance_marker_is_live(pid, &path) {
+                let _ = fs::remove_file(path.with_extension("ready"));
                 let _ = fs::remove_file(path);
                 continue;
             }
@@ -2617,12 +2619,14 @@ fn claim_instance_index(app: &AppHandle, title: &str) -> usize {
                     }
                 }
             } else {
+                let _ = fs::remove_file(path.with_extension("ready"));
                 let _ = fs::remove_file(&path);
             }
         }
     }
 
     let marker_path = dir.join(format!("{current_pid}.pid"));
+    let _ = fs::remove_file(marker_path.with_extension("ready"));
     let instance_number = highest_instance_number.saturating_add(1).max(1);
     let instance_index = instance_number - 1;
     let display_title = if instance_number == 1 {
@@ -2872,6 +2876,22 @@ fn close_request_path() -> PathBuf {
     cache_dir_path().join("close.json")
 }
 
+// A ready marker is tied to this particular instance, not just a reusable PID.
+fn arrange_listener_ready(marker_path: &Path) -> bool {
+    let instance_id = fs::read_to_string(marker_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| {
+            value
+                .get("instanceId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        });
+    instance_id.is_some_and(|id| {
+        fs::read_to_string(marker_path.with_extension("ready")).is_ok_and(|ready| ready == id)
+    })
+}
+
 // Listens for placement broadcasts while this process owns its instance marker.
 fn start_arrange_listener(app: AppHandle, marker_path: PathBuf, min_width: u32, min_height: u32) {
     std::thread::spawn(move || {
@@ -2888,6 +2908,20 @@ fn start_arrange_listener(app: AppHandle, marker_path: PathBuf, min_width: u32, 
             request_timestamp(&close_all_request_path()).unwrap_or_else(now_millis);
         let last_targeted_close_request =
             request_timestamp(&close_request_path()).unwrap_or_else(now_millis);
+        // Startup can take longer than the marker freshness limit. Refresh it
+        // before announcing readiness so another process does not discard it.
+        if let Ok(marker) = fs::read(&marker_path) {
+            if let Ok(mut file) = OpenOptions::new().write(true).open(&marker_path) {
+                let _ = file.write_all(&marker);
+            }
+        }
+        let instance_id = app.state::<AppState>().source_id.clone();
+        if let Err(error) = fs::write(marker_path.with_extension("ready"), instance_id) {
+            append_diagnostic(
+                &app,
+                &format!("failed to mark arrange listener ready: {error}"),
+            );
+        }
         loop {
             if !marker_path.exists() {
                 break;
@@ -14402,6 +14436,24 @@ maxSourceBytes = 8388608
             &manifest.replace("8388608", "1023")
         )
         .is_err());
+    }
+
+    #[test]
+    fn arrange_listener_readiness_matches_instance_identity() {
+        let dir = std::env::temp_dir().join(format!(
+            "fpasoterm-ready-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("123.pid");
+        fs::write(&marker, r#"{"instanceId":"current"}"#).unwrap();
+        assert!(!arrange_listener_ready(&marker));
+        fs::write(marker.with_extension("ready"), "old-instance").unwrap();
+        assert!(!arrange_listener_ready(&marker));
+        fs::write(marker.with_extension("ready"), "current").unwrap();
+        assert!(arrange_listener_ready(&marker));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

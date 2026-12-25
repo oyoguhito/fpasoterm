@@ -2604,12 +2604,16 @@ fn tile_after_launch(options: &Options, launched_pid: Option<u32>) {
         // WebView initialization can take considerably longer than 800 ms.
         for _ in 0..100 {
             if launched_pid.is_some_and(|pid| {
-                super::live_arrange_instances()
+                super::arrange_listener_ready(
+                    &super::cache_dir_path()
+                        .join("instances")
+                        .join(format!("{pid}.pid")),
+                ) && super::live_arrange_instances()
                     .iter()
                     .any(|instance| instance.pid == pid)
             }) {
-                // The marker is written before the arrange listener starts;
-                // allow it and the startup size restoration to initialize.
+                // Allow startup size restoration to finish after the listener
+                // has initialized, even on a slow machine.
                 thread::sleep(Duration::from_millis(800));
                 if let Err(error) = tile_windows() {
                     eprintln!("{error}");
@@ -2618,7 +2622,7 @@ fn tile_after_launch(options: &Options, launched_pid: Option<u32>) {
             }
             thread::sleep(Duration::from_millis(100));
         }
-        eprintln!("Could not Tile fpasoterm windows: the new window did not register within 10 seconds. Check whether the window opened; you can retry with fpasoterm --tile.");
+        eprintln!("Could not Tile fpasoterm windows: the new window or its arrange listener was not ready within 10 seconds. Check whether the window opened; you can retry with fpasoterm --tile.");
     }
 }
 
