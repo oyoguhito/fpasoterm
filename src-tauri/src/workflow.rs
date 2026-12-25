@@ -51,6 +51,8 @@ struct Options {
     review_report: Option<PathBuf>,
     review_status: Option<PathBuf>,
     feedback_file: Option<PathBuf>,
+    external_review: Option<ExternalReview>,
+    snapshot_worktree: bool,
     // Internal ref used by Guided after fetching a remote branch or pull
     // request. Users provide a branch name, PR number, or PR URL instead.
     source_ref: Option<String>,
@@ -69,6 +71,14 @@ impl Options {
             ..Self::default()
         }
     }
+}
+
+#[derive(Debug, Clone)]
+struct ExternalReview {
+    agent: String,
+    model: Option<String>,
+    command: Option<String>,
+    manual_prompt: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -166,6 +176,9 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         Some("restore") => restore(&project_root(options.project.as_deref())?, &options),
         // These commands are only generated for the Review/feedback windows.
+        Some("capture-external-review") => {
+            capture_external_review(&project_root(options.project.as_deref())?, &options)
+        }
         Some("capture-review") => {
             capture_review(&project_root(options.project.as_deref())?, &options)
         }
@@ -180,7 +193,7 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn usage() -> &'static str {
-    "Usage: fpasoterm workflow [guided] | <command> [options]\n\nCommands:\n  guided          Open the interactive workflow menu.\n  init            Add safe missing Codex defaults to .codex/config.toml.\n  status          Show saved workflow state.\n  start           Create Develop and Review worktrees and open Develop.\n  sync-review     Review the latest clean Develop commit.\n  resume-review   Continue an interrupted Review.\n  resume-feedback Deliver or retry saved Review feedback.\n  resume          Resume the Develop Codex session.\n  restore         Restore the workflow-managed Codex configuration (--yes).\n\nOptions:\n  --project <path>  Source Git checkout (default: current directory).\n  --branch <name>   Workflow branch (required except init/status).\n  --base <ref>      Comparison base (default: main).\n  --test <command>  Optional command in a separate Test window.\n  --codex <command> Codex command (default: CODEX_BIN or codex).\n  --review-model <model|default> Review model (default: gpt-6.2-sol).\n  --review-effort <level|default> Review effort (default: medium).\n  --develop-model <model|default> Develop model (default: gpt-6.1-terra).\n  --develop-effort <level|default> Develop effort (default: high).\n  --locale <auto|en|ja>\n  --handoff         Send saved Review feedback to Develop after success.\n  --no-launch       Create or synchronize worktrees without opening windows.\n  --no-tile         Do not tile Review/Test windows.\n  --dry-run         Print changes and commands without writing.\n  --yes             Confirm restore.\n\nThe workflow is built into fpasoterm; it does not require Node.js. Git and\nCodex CLI remain external prerequisites.\n"
+    "Usage: fpasoterm workflow [guided] | <command> [options]\n\nCommands:\n  guided          Open the interactive workflow menu.\n  init            Add safe missing Codex defaults to .codex/config.toml.\n  status          Show saved workflow state.\n  start           Create Develop and Review worktrees and open Develop.\n  sync-review     Review the latest clean Develop commit.\n  resume-review   Continue an interrupted Review.\n  resume-feedback Deliver or retry saved Review feedback.\n  resume          Resume the Develop Codex session.\n  restore         Restore the workflow-managed Codex configuration (--yes).\n\nOptions:\n  --project <path>  Source Git checkout (default: current directory).\n  --branch <name>   Workflow branch (required except init/status).\n  --base <ref>      Comparison base (default: main).\n  --test <command>  Optional command in a separate Test window.\n  --codex <command> Codex command (default: CODEX_BIN or codex).\n  --review-model <model|default> Review model (default: gpt-6.2-sol).\n  --review-effort <level|default> Review effort (default: medium).\n  --develop-model <model|default> Develop model (default: gpt-6.1-terra).\n  --develop-effort <level|default> Develop effort (default: high).\n  --locale <auto|en|ja>\n  --handoff         Send saved Review feedback to Develop after success.\n  --no-launch       Create or synchronize worktrees without opening windows.\n  --no-tile         Do not tile Review/Test windows.\n  --dry-run         Print changes and commands without writing.\n  --yes             Confirm restore.\n\nThe workflow is built into fpasoterm; it does not require Node.js. Git is required; Codex CLI or a selected external agent must be installed separately.\n"
 }
 
 fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
@@ -197,6 +210,13 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
             "--yes" => options.yes = true,
             "--handoff" => options.handoff = true,
             "--resume-review" => options.resume_review = true,
+            "--external-manual-prompt" => {
+                options
+                    .external_review
+                    .as_mut()
+                    .ok_or("--external-agent must precede --external-manual-prompt")?
+                    .manual_prompt = true;
+            }
             "--project"
             | "--branch"
             | "--base"
@@ -208,6 +228,9 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
             | "--feedback-file"
             | "--review-launch-id"
             | "--feedback-launch-id"
+            | "--external-agent"
+            | "--external-model"
+            | "--external-command"
             | "--review-model"
             | "--review-effort"
             | "--develop-model"
@@ -222,6 +245,37 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
                     "--base" => options.base = value.clone(),
                     "--test" => options.test = Some(value.clone()),
                     "--codex" => options.codex = Some(value.clone()),
+                    "--external-agent" => {
+                        if !matches!(value.as_str(), "copilot" | "agy" | "ollama" | "custom") {
+                            return Err("Invalid external Review agent".to_string());
+                        }
+                        options.external_review = Some(ExternalReview {
+                            agent: value.clone(),
+                            model: None,
+                            command: None,
+                            manual_prompt: false,
+                        });
+                    }
+                    "--external-model" => {
+                        if !valid_model_name(value) {
+                            return Err("Invalid external Review model".to_string());
+                        }
+                        options
+                            .external_review
+                            .as_mut()
+                            .ok_or("--external-agent must precede --external-model")?
+                            .model = Some(value.clone());
+                    }
+                    "--external-command" => {
+                        if value.trim().is_empty() || value.contains(['\r', '\n']) {
+                            return Err("Invalid external Review command".to_string());
+                        }
+                        options
+                            .external_review
+                            .as_mut()
+                            .ok_or("--external-agent must precede --external-command")?
+                            .command = Some(value.clone());
+                    }
                     "--review-model" => {
                         options.review_override = true;
                         if value != "default" && !valid_model_name(value) {
@@ -362,6 +416,14 @@ fn effective_locale(root: &Path, requested: Option<&String>) -> String {
             value.clone()
         };
     }
+    // A language explicitly selected in the workflow must survive the
+    // terminal's inherited FPASOTERM_LOCALE on the next invocation.
+    if let Some(value) = read_state(root).ok().and_then(|state| state.locale) {
+        if value != "auto" {
+            return value;
+        }
+        return detected_locale();
+    }
     if let Ok(value) = env::var("FPASOTERM_LOCALE") {
         if let Ok(value) = normalize_locale(&value) {
             if value != "auto" {
@@ -369,10 +431,7 @@ fn effective_locale(root: &Path, requested: Option<&String>) -> String {
             }
         }
     }
-    match read_state(root).ok().and_then(|state| state.locale) {
-        Some(value) if value != "auto" => value,
-        _ => detected_locale(),
-    }
+    detected_locale()
 }
 
 fn save_locale(root: &Path, locale: &str, dry_run: bool) -> Result<String, String> {
@@ -486,6 +545,8 @@ fn git_success(root: &Path, args: &[&str]) -> bool {
     Command::new("git")
         .args(args)
         .current_dir(root)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .status()
         .map(|status| status.success())
         .unwrap_or(false)
@@ -1740,6 +1801,7 @@ fn start_locked(root: &Path, options: &Options) -> Result<(), String> {
     );
     if options.launch && !options.dry_run {
         open_windows(root, &workflow, options, WindowAction::Start, None)?;
+        remember_develop(root, &workflow.branch, false);
     }
     Ok(())
 }
@@ -2010,6 +2072,169 @@ fn restore_preserved_checkout_files(files: &[(PathBuf, PathBuf)]) -> Result<(), 
     Ok(())
 }
 
+// An independent index captures the working tree without changing the user's
+// index or branch. The named ref keeps the synthetic commit reachable, even
+// after Review checks out another revision.
+struct SnapshotIndexDirectory(PathBuf);
+impl Drop for SnapshotIndexDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn snapshot_git(develop: &Path, index: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(develop)
+        .env("GIT_INDEX_FILE", index)
+        .output()
+        .map_err(|error| format!("Cannot run Git for Review snapshot: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Git could not prepare Review snapshot ({}): {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(output.stdout)
+}
+
+fn snapshot_worktree_for_review(root: &Path, workflow: &Workflow) -> Result<String, String> {
+    if workflow.remote_source.is_some() || !expected_workflow_location(root, workflow) {
+        return Err("A local snapshot requires the saved local Develop workflow.".to_string());
+    }
+    let develop = Path::new(&workflow.develop);
+    verify_worktree(develop, root, "Develop worktree")?;
+    let branch = command_text(
+        "git",
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        develop,
+    )?;
+    if branch != workflow.branch {
+        return Err("Develop is not on the saved workflow branch; refusing snapshot.".to_string());
+    }
+    let head = command_text("git", &["rev-parse", "--verify", "HEAD"], develop)?;
+    if !matches!(head.len(), 40 | 64) || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid Develop HEAD.".to_string());
+    }
+    let temp_base = env::temp_dir()
+        .canonicalize()
+        .map_err(|error| format!("Cannot resolve temporary directory: {error}"))?;
+    let develop_canonical = develop.canonicalize().map_err(|error| error.to_string())?;
+    if temp_base.starts_with(&develop_canonical) {
+        return Err("Temporary directory is inside Develop; choose a temporary directory outside the worktree. / 一時ディレクトリが Develop の中にあります。worktree の外を指定してください。".to_string());
+    }
+    let temporary = temp_base.join(format!(
+        "fpasoterm-review-index-{}-{}",
+        std::process::id(),
+        now_id()
+    ));
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&temporary)
+        .map_err(|error| format!("Cannot create temporary Review index: {error}"))?;
+    let _cleanup = SnapshotIndexDirectory(temporary.clone());
+    let index = normalize_windows_path(&temporary.join("index"));
+    let original = command_text("git", &["rev-parse", "--git-path", "index"], develop)?;
+    let original = absolute_from(develop, Path::new(&original));
+    match fs::copy(&original, &index) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            snapshot_git(develop, &index, &["read-tree", "HEAD"])?;
+        }
+        Err(error) => return Err(format!("Cannot copy Git index for Review: {error}")),
+    }
+    if !snapshot_git(develop, &index, &["ls-files", "--unmerged", "-z"])?.is_empty() {
+        return Err("Resolve Git conflicts before creating a Review snapshot. / 競合を解消してから Review を実行してください。".to_string());
+    }
+    let flags = snapshot_git(develop, &index, &["ls-files", "-v", "-z"])?;
+    if flags
+        .split(|b| *b == 0)
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| entry[0].is_ascii_lowercase() || entry[0] == b'S')
+    {
+        return Err("Review snapshot cannot safely include assume-unchanged or skip-worktree files. / assume-unchanged または skip-worktree を解除してください。".to_string());
+    }
+    // Check before and after add: an untracked nested repository is recorded as
+    // a gitlink, but its contents cannot be captured by this snapshot.
+    for stage in 0..2 {
+        if stage == 1 {
+            snapshot_git(develop, &index, &["add", "-A", "--", "."])?;
+        }
+        let entries = snapshot_git(develop, &index, &["ls-files", "--stage", "-z"])?;
+        if entries
+            .split(|b| *b == 0)
+            .any(|entry| entry.starts_with(b"160000 "))
+        {
+            return Err("Review snapshot does not support submodules or nested Git repositories. / submodule または入れ子の Git repository は snapshot に含められません。".to_string());
+        }
+    }
+    let clean = Command::new("git")
+        .args(["diff", "--no-ext-diff", "--quiet", "--"])
+        .current_dir(develop)
+        .env("GIT_INDEX_FILE", &index)
+        .status()
+        .map_err(|error| error.to_string())?;
+    if !clean.success()
+        || !snapshot_git(
+            develop,
+            &index,
+            &["ls-files", "--others", "--exclude-standard", "-z"],
+        )?
+        .is_empty()
+        || command_text("git", &["rev-parse", "--verify", "HEAD"], develop)? != head
+    {
+        return Err("Develop changed while the snapshot was being created. Stop editing and try again. / snapshot の作成中に Develop が変わりました。編集を止めて再実行してください。".to_string());
+    }
+    let tree = String::from_utf8(snapshot_git(develop, &index, &["write-tree"])?)
+        .map_err(|e| e.to_string())?
+        .trim()
+        .to_string();
+    let output = Command::new("git")
+        .args([
+            "commit-tree",
+            &tree,
+            "-p",
+            &head,
+            "-m",
+            "fpasoterm review snapshot",
+        ])
+        .current_dir(develop)
+        .env("GIT_INDEX_FILE", &index)
+        .env("GIT_AUTHOR_NAME", "fpasoterm workflow")
+        .env("GIT_AUTHOR_EMAIL", "workflow@localhost")
+        .env("GIT_COMMITTER_NAME", "fpasoterm workflow")
+        .env("GIT_COMMITTER_EMAIL", "workflow@localhost")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "Cannot create Review snapshot: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let commit = String::from_utf8(output.stdout)
+        .map_err(|e| e.to_string())?
+        .trim()
+        .to_string();
+    if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid Review snapshot commit.".to_string());
+    }
+    let reference = format!(
+        "refs/fpasoterm/review-snapshots/{}/{}",
+        workflow.key,
+        now_id()
+    );
+    command_text("git", &["update-ref", &reference, &commit, ""], develop)?;
+    println!("Review snapshot: {commit}\nSaved ref: {reference}");
+    Ok(commit)
+}
+
 fn sync_review(root: &Path, options: &Options) -> Result<(), String> {
     let branch = require_branch(options)?;
     let _lock = if options.dry_run {
@@ -2021,7 +2246,7 @@ fn sync_review(root: &Path, options: &Options) -> Result<(), String> {
 }
 
 fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
-    if options.launch && !options.dry_run {
+    if options.launch && !options.dry_run && options.external_review.is_none() {
         let codex = options
             .codex
             .clone()
@@ -2079,28 +2304,50 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
     }
     verify_worktree(&develop, root, "Develop worktree")?;
     verify_worktree(&review, root, "Review worktree")?;
-    if !command_text("git", &["status", "--porcelain"], &develop)?.is_empty() {
+    if (options.external_review.is_some() || options.snapshot_worktree)
+        && !command_text(
+            "git",
+            &["status", "--porcelain", "--untracked-files=all"],
+            &review,
+        )?
+        .is_empty()
+    {
+        return Err("Review worktree has uncommitted or untracked changes. Preserve them before starting another Review. / Review worktree の未保存・未追跡ファイルを保存してから再実行してください。".to_string());
+    }
+    if !options.snapshot_worktree
+        && !command_text("git", &["status", "--porcelain"], &develop)?.is_empty()
+    {
         return Err(
             "Develop worktree has uncommitted changes. Commit or stash them before sync-review."
                 .to_string(),
         );
     }
-    let review_ref = workflow
-        .remote_source
-        .as_deref()
-        .unwrap_or(&workflow.branch);
+    let review_ref = if options.snapshot_worktree {
+        if options.dry_run {
+            println!("would create a Review snapshot without changing the Develop branch or index");
+            workflow.branch.clone()
+        } else {
+            snapshot_worktree_for_review(root, &workflow)?
+        }
+    } else {
+        workflow
+            .remote_source
+            .as_deref()
+            .unwrap_or(&workflow.branch)
+            .to_string()
+    };
     // Preserve a proven legacy generated config before checkout can replace
     // an ignored file with a tracked file from the requested revision.
-    if options.launch && !options.dry_run {
+    if options.launch && !options.dry_run && options.external_review.is_none() {
         preserve_remote_config_before_checkout(root, &workflow, &review)?;
     }
     let mut preserved = Vec::new();
     if let Some(saved) =
-        preserve_generated_config_for_checkout(&workflow, &review, review_ref, options.dry_run)?
+        preserve_generated_config_for_checkout(&workflow, &review, &review_ref, options.dry_run)?
     {
         preserved.push((review.join(".codex/config.toml"), saved));
     }
-    match preserve_generated_agents_for_checkout(&review, review_ref, options.dry_run) {
+    match preserve_generated_agents_for_checkout(&review, &review_ref, options.dry_run) {
         Ok(Some(saved)) => preserved.push((review.join("AGENTS.md"), saved)),
         Ok(None) => {}
         Err(error) => {
@@ -2111,7 +2358,7 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
     }
     if let Err(error) = run_git(
         &review,
-        &["checkout", "--no-overwrite-ignore", "--detach", review_ref],
+        &["checkout", "--no-overwrite-ignore", "--detach", &review_ref],
         options.dry_run,
     ) {
         restore_preserved_checkout_files(&preserved)
@@ -2120,7 +2367,7 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
     }
     let artifacts = review_artifacts(&workflow);
     if !options.dry_run {
-        if options.launch {
+        if options.launch && options.external_review.is_none() {
             guard_remote_codex_config(root, &workflow, &review)?;
         }
         validate_review_artifacts(&artifacts)?;
@@ -2155,25 +2402,28 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
         let launch_id = now_id();
         let commit = command_text("git", &["rev-parse", "HEAD"], &review)?;
         let base_commit = resolve_review_base_commit(&review, &workflow.base)?;
-        println!(
-            "Review worktree: {}\nReview source: {}\nReview commit: {}\nComparison base: {} ({})",
-            review.display(),
-            review_ref,
-            commit,
-            workflow.base,
-            base_commit
-        );
-        let status = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "baseCommit": base_commit, "reviewCommit": commit, "reviewModel": options.review_model, "reviewEffort": options.review_effort, "attempt": 1, "handoff": options.handoff, "inProgress": false, "succeeded": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds()});
+        if options.external_review.is_none() {
+            println!(
+                "Review worktree: {}\nReview source: {}\nReview commit: {}\nComparison base: {} ({})",
+                review.display(), review_ref, commit, workflow.base, base_commit
+            );
+        }
+        let status = json!({"version": 2, "report": artifacts.report, "branch": workflow.branch, "base": workflow.base, "baseCommit": base_commit, "reviewCommit": commit, "reviewModel": options.review_model, "reviewEffort": options.review_effort, "externalAgent": options.external_review.as_ref().map(|agent| &agent.agent), "externalModel": options.external_review.as_ref().and_then(|agent| agent.model.as_deref()), "externalManualPrompt": options.external_review.as_ref().is_some_and(|agent| agent.manual_prompt), "snapshot": options.snapshot_worktree, "attempt": 1, "handoff": options.handoff, "inProgress": false, "succeeded": false, "launching": true, "launchId": launch_id, "launchingAt": unix_seconds()});
         write_json(&artifacts.status, &status, false)?;
         let mut launched = options.clone();
         launched.review_launch_id = Some(launch_id);
-        if let Err(error) = open_windows(
-            root,
-            &workflow,
-            &launched,
-            WindowAction::Review,
-            Some(artifacts.clone()),
-        ) {
+        let opened = if options.external_review.is_some() {
+            open_external_review(root, &workflow, &launched, &artifacts)
+        } else {
+            open_windows(
+                root,
+                &workflow,
+                &launched,
+                WindowAction::Review,
+                Some(artifacts.clone()),
+            )
+        };
+        if let Err(error) = opened {
             let mut failed = status;
             failed["launching"] = json!(false);
             failed["error"] = json!(error);
@@ -2292,14 +2542,14 @@ fn launch_terminal(
 ) -> Result<Option<u32>, String> {
     let executable = env::current_exe()
         .map_err(|error| format!("could not locate fpasoterm executable: {error}"))?;
-    println!(
-        "{} --cwd {} --title {} --command {}",
-        executable.display(),
-        shell_quote(&cwd.to_string_lossy()),
-        shell_quote(title),
-        shell_quote(command)
-    );
     if dry_run {
+        println!(
+            "{} --cwd {} --title {} --command {}",
+            executable.display(),
+            shell_quote(&cwd.to_string_lossy()),
+            shell_quote(title),
+            shell_quote(command)
+        );
         return Ok(None);
     }
     let mut process = Command::new(executable);
@@ -2341,10 +2591,6 @@ fn tile_windows() -> Result<(), String> {
             "Could not Tile fpasoterm windows. {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
-    }
-    let message = String::from_utf8_lossy(&output.stdout);
-    if !message.trim().is_empty() {
-        print!("{message}");
     }
     Ok(())
 }
@@ -3536,6 +3782,206 @@ fn codex_failure_hint(log: &Path) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
+// External reviews remain interactive so each tool can use its own model
+// picker, authentication and permissions. The native child claims the same
+// reservation as Codex before starting the tool.
+fn open_external_review(
+    root: &Path,
+    workflow: &Workflow,
+    options: &Options,
+    artifacts: &ReviewArtifacts,
+) -> Result<(), String> {
+    let agent = options
+        .external_review
+        .as_ref()
+        .ok_or("Missing external Review agent")?;
+    let mut args = vec![
+        "capture-external-review".to_string(),
+        "--project".to_string(),
+        root.to_string_lossy().to_string(),
+        "--branch".to_string(),
+        workflow.branch.clone(),
+        "--review-report".to_string(),
+        artifacts.report.to_string_lossy().to_string(),
+        "--review-status".to_string(),
+        artifacts.status.to_string_lossy().to_string(),
+        "--review-launch-id".to_string(),
+        options
+            .review_launch_id
+            .clone()
+            .ok_or("Missing Review launch reservation")?,
+        "--external-agent".to_string(),
+        agent.agent.clone(),
+        "--locale".to_string(),
+        effective_locale(root, options.locale.as_ref()),
+    ];
+    if let Some(model) = &agent.model {
+        args.extend(["--external-model".to_string(), model.clone()]);
+    }
+    if agent.manual_prompt {
+        args.push("--external-manual-prompt".to_string());
+    }
+    if let Some(command) = &agent.command {
+        args.extend(["--external-command".to_string(), command.clone()]);
+    }
+    let title = format!(
+        "{} {} - Review",
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project"),
+        workflow.branch
+    );
+    let pid = launch_terminal(
+        Path::new(&workflow.review),
+        &title,
+        &native_workflow_command(&args)?,
+        options.dry_run,
+    )?;
+    tile_after_launch(options, pid);
+    Ok(())
+}
+
+fn external_review_prompt(base: &str, commit: &str, locale: &str) -> String {
+    format!("{}\nBase: {base}\nReview commit: {commit}", text(locale,
+        "Review the committed changes between the base and review commit for actionable defects and regressions. Read files and Git history as needed. Do not modify files, commit, publish, or perform destructive commands. Report findings with severity and file/line references, then summarize remaining risks.",
+        "base と review commit の差分をレビューし、実際に修正が必要な不具合や退行を探してください。必要に応じてファイルと Git 履歴を読み取ってください。ファイル変更、commit、公開、破壊的コマンドは行わないでください。重要度とファイル・行番号を添えて指摘し、残るリスクをまとめてください。"))
+}
+
+fn external_review_autosends(agent: &ExternalReview) -> bool {
+    !agent.manual_prompt && matches!(agent.agent.as_str(), "copilot" | "agy")
+}
+
+fn external_review_next_steps(
+    agent: &ExternalReview,
+    base: &str,
+    commit: &str,
+    locale: &str,
+) -> String {
+    if external_review_autosends(agent) {
+        text(locale,
+            "Review window launch requested. The review instruction will be sent automatically when the agent starts. Check that it is signed in and begins responding.",
+            "Review ウィンドウの起動を要求しました。エージェント起動時にレビュー依頼を自動送信します。ログイン状態と、回答が始まることを確認してください。").to_string()
+    } else {
+        format!("{}\n\n{}", text(locale,
+            "Review window launch requested. The review has NOT started yet. Select the model in the new window, then copy the instruction below into its input and press Enter:",
+            "Review ウィンドウの起動を要求しました。レビューはまだ始まっていません。新しい画面でモデルを選び、次の依頼文を入力欄に貼り付けて Enter を押してください:"), external_review_prompt(base, commit, locale))
+    }
+}
+
+fn external_review_command(agent: &ExternalReview, prompt: &str) -> Result<String, String> {
+    let mut command = match agent.agent.as_str() {
+        "copilot" => "copilot".to_string(),
+        "agy" => "agy".to_string(),
+        "ollama" => "ollama launch opencode".to_string(),
+        "custom" => agent
+            .command
+            .clone()
+            .filter(|value| !value.trim().is_empty() && !value.contains(['\r', '\n']))
+            .ok_or("Missing external Review command")?,
+        _ => return Err("Invalid external Review agent".to_string()),
+    };
+    if let Some(model) = &agent.model {
+        if !valid_model_name(model) || agent.agent == "custom" {
+            return Err("Invalid external Review model".to_string());
+        }
+        command.push_str(&format!(" --model {}", shell_quote(model)));
+    }
+    if external_review_autosends(agent) {
+        command.push_str(&format!(" -i {}", shell_quote(prompt)));
+    }
+    Ok(command)
+}
+
+fn capture_external_review(root: &Path, options: &Options) -> Result<(), String> {
+    let branch = require_branch(options)?;
+    let mut agent = options
+        .external_review
+        .clone()
+        .ok_or("Missing external Review agent")?;
+    let lock = lock_workflow_review(root, &branch)?;
+    let workflow = workflow_from_state(root, &branch)?;
+    if workflow.branch != branch || !expected_workflow_location(root, &workflow) {
+        return Err("Invalid saved Review worktree location".to_string());
+    }
+    let review = PathBuf::from(&workflow.review);
+    verify_worktree(&review, root, "Review worktree")?;
+    let artifacts = review_artifacts_from_options(&workflow, options)?;
+    let mut status = read_json_value(&artifacts.status)?;
+    // Older launches without a saved mode intentionally waited for a model
+    // selection when no model was specified. Do not turn them into a request.
+    if status.get("externalManualPrompt").is_none() && agent.model.is_none() {
+        agent.manual_prompt = true;
+    }
+    if !review_launch_matches(&status, options.review_launch_id.as_deref())
+        || options.review_launch_id.is_none()
+        || status.get("externalAgent").and_then(Value::as_str) != Some(agent.agent.as_str())
+        || status.get("externalModel").and_then(Value::as_str) != agent.model.as_deref()
+        || status
+            .get("externalManualPrompt")
+            .and_then(Value::as_bool)
+            .unwrap_or(agent.manual_prompt)
+            != agent.manual_prompt
+    {
+        return Err("External Review reservation was replaced or does not match.".to_string());
+    }
+    guard_other_reviews(&workflow, &artifacts.status, false)?;
+    let commit = command_text("git", &["rev-parse", "HEAD"], &review)?;
+    if status.get("reviewCommit").and_then(Value::as_str) != Some(commit.as_str()) {
+        return Err("Review commit changed before the external agent started.".to_string());
+    }
+    let base = status
+        .get("baseCommit")
+        .and_then(Value::as_str)
+        .ok_or("Missing Review base commit")?
+        .to_string();
+    if resolve_review_base_commit(&review, &base)? != base {
+        return Err("Invalid Review base commit".to_string());
+    }
+    let locale = effective_locale(root, options.locale.as_ref());
+    let instruction = external_review_prompt(&base, &commit, &locale);
+    let command = external_review_command(&agent, &instruction)?;
+    status["launching"] = json!(false);
+    status["inProgress"] = json!(true);
+    status["pid"] = json!(std::process::id());
+    status["startedAt"] = json!(now_id());
+    write_json(&artifacts.status, &status, false)?;
+    drop(lock);
+    if !external_review_autosends(&agent) {
+        println!("{}\n\n{}\n", text(&locale,
+            "Review has not started. Select the model, then paste this instruction into the tool:",
+            "レビューはまだ始まっていません。モデルを選び、次の依頼文をツールに貼り付けてください:"), instruction);
+    }
+    println!("{}", text(&locale,
+        "This is an interactive external tool. Its permissions apply; results are not saved or handed off by fpasoterm. Choose a model in the tool if needed.",
+        "外部ツールの対話画面です。権限は各ツールの設定に従い、結果の自動保存・feedback は行いません。必要ならツール内でモデルを選択してください。"));
+    #[cfg(windows)]
+    let mut process = {
+        let mut c = Command::new(windows_workflow_powershell());
+        c.args(["-NoLogo", "-Command", &command]);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut process = {
+        let mut c = Command::new("sh");
+        c.args(["-c", &command]);
+        c
+    };
+    let result = process.current_dir(&review).status();
+    status["inProgress"] = json!(false);
+    status["completedAt"] = json!(now_id());
+    status["exitCode"] = json!(result.as_ref().ok().and_then(|s| s.code()));
+    status["succeeded"] = json!(false); // Interactive exit is not proof of a completed review.
+    if let Err(error) = &result {
+        status["error"] = json!(error.to_string());
+    }
+    write_json(&artifacts.status, &status, false)?;
+    match result {
+        Ok(exit) if exit.success() => Ok(()),
+        Ok(exit) => Err(format!("External Review agent exited: {exit}")),
+        Err(error) => Err(format!("Could not launch external Review agent: {error}")),
+    }
+}
+
 fn capture_review(root: &Path, options: &Options) -> Result<(), String> {
     let branch = require_branch(options)?;
     let reservation_lock = lock_workflow_review(root, &branch)?;
@@ -4281,6 +4727,13 @@ fn resume_review(root: &Path, options: &Options) -> Result<(), String> {
         Some(lock_workflow_review(root, &workflow.branch)?)
     };
     let metadata = read_json_value(&artifacts.status)?;
+    if metadata
+        .get("externalAgent")
+        .and_then(Value::as_str)
+        .is_some()
+    {
+        return Err("This Review belongs to an external agent. Resume it inside that agent, or start a new Review with menu 3 or 9. / この Review は外部エージェントの session です。各ツールで再開するか、メニュー 3 または 9 で新規開始してください。".to_string());
+    }
     if options.launch && !options.dry_run {
         guard_remote_codex_config(root, &workflow, Path::new(&workflow.review))?;
     }
@@ -4701,6 +5154,48 @@ fn resume_feedback(root: &Path, options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Serialize, Deserialize)]
+struct RecentDevelop {
+    project: PathBuf,
+    branch: String,
+    #[serde(default)]
+    external_agent: bool,
+}
+
+fn recent_develop_path() -> PathBuf {
+    PathBuf::from(super::home_dir())
+        .join(".fpasoterm")
+        .join("recent-develop.json")
+}
+
+fn remember_develop(root: &Path, branch: &str, external_agent: bool) {
+    let recent = RecentDevelop {
+        project: root.to_path_buf(),
+        branch: branch.to_string(),
+        external_agent,
+    };
+    if let Err(error) = write_json(&recent_develop_path(), &recent, false) {
+        eprintln!("Could not remember the recent Develop location: {error}");
+    }
+}
+
+fn read_recent_develop() -> Result<RecentDevelop, String> {
+    let path = recent_develop_path();
+    let contents = fs::read_to_string(&path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            "No recent Develop location yet. Start or resume a workflow using menu 2 or 4 first. / 最近の Develop の記録がありません。まずメニュー 2 または 4 から起動してください。".to_string()
+        } else {
+            format!("Cannot read recent Develop location {}: {error}", path.display())
+        }
+    })?;
+    serde_json::from_str(&contents).map_err(|error| {
+        format!(
+            "Invalid recent Develop location {}: {error}",
+            path.display()
+        )
+    })
+}
+
 fn resume(root: &Path, options: &Options) -> Result<(), String> {
     let branch = require_branch(options)?;
     let _lock = if options.launch && !options.dry_run {
@@ -4711,7 +5206,11 @@ fn resume(root: &Path, options: &Options) -> Result<(), String> {
     let workflow = workflow_from_state(root, &branch)?;
     verify_worktree(Path::new(&workflow.develop), root, "Develop worktree")?;
     if options.launch {
-        open_windows(root, &workflow, options, WindowAction::Resume, None)
+        open_windows(root, &workflow, options, WindowAction::Resume, None)?;
+        if !options.dry_run {
+            remember_develop(root, &branch, false);
+        }
+        Ok(())
     } else {
         println!(
             "would resume the latest Codex session from {}",
@@ -4722,6 +5221,18 @@ fn resume(root: &Path, options: &Options) -> Result<(), String> {
 }
 
 fn review_status_label(status: &Value, locale: &str) -> &'static str {
+    if status
+        .get("externalAgent")
+        .and_then(Value::as_str)
+        .is_some()
+        && !feedback_still_running(status)
+    {
+        return text(
+            locale,
+            "external session ended or interrupted",
+            "外部 session 終了または中断",
+        );
+    }
     if status.get("launching").and_then(Value::as_bool) == Some(true) {
         return if feedback_still_running(status) {
             text(locale, "starting", "起動待ち")
@@ -5116,7 +5627,7 @@ fn review_remote_target(root: &Path, target_input: &str, options: &Options) -> R
     setup.tile = false;
     start_locked(root, &setup)?;
     if options.dry_run {
-        println!("would start a read-only review for {branch}");
+        println!("would prepare Review for {branch}");
         return Ok(());
     }
     update_detached_remote_review(root, &branch, &source_ref)?;
@@ -5230,8 +5741,8 @@ fn prompt_saved_workflow_branch(root: &Path, action: &str, locale: &str) -> Resu
 fn guided_menu(locale: &str) -> &str {
     text(
         locale,
-        "1) Set up a project\n2) Start Develop (enter a task in Codex)\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n9) Download a GitHub branch or PR and review it\n10) Copy completed Review result\n11) Close a workflow and remove its worktrees\n0) Exit",
-        "1) プロジェクトを設定\n2) Develop を開始（Codex に作業内容を入力）\n3) commit 済みの変更を review\n4) 前回の Codex を再開\n5) 中断した Review を再開\n6) 保存済み Review feedback を実行・再試行\n7) 状態を表示\n8) 表示言語\n9) GitHub の branch / PR を取得して review\n10) 完了した Review 結果をコピー\n11) workflow を終了して worktree を削除\n0) 終了",
+        "1) Set up a project\n2) Start Develop (enter a task in Codex)\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n9) Download a GitHub branch or PR and review it\n10) Copy completed Review result\n11) Close a workflow and remove its worktrees\n12) Open recent Develop from any directory\n13) Open Develop with another coding agent\n0) Exit",
+        "1) プロジェクトを設定\n2) Develop を開始（Codex に作業内容を入力）\n3) commit 済みの変更を review\n4) 前回の Codex を再開\n5) 中断した Review を再開\n6) 保存済み Review feedback を実行・再試行\n7) 状態を表示\n8) 表示言語\n9) GitHub の branch / PR を取得して review\n10) 完了した Review 結果をコピー\n11) workflow を終了して worktree を削除\n12) 最近の Develop を開く（起動ディレクトリ不問）\n13) 別の開発エージェントで Develop を開く\n0) 終了",
     )
 }
 
@@ -5250,14 +5761,18 @@ fn choose_guided_locale(root: &Path, options: &Options, locale: &str) -> Result<
         "3" => "ja".to_string(),
         value => normalize_locale(value)?,
     };
-    let selected = save_locale(root, &selected, options.dry_run)?;
+    if project_root(Some(root)).is_err() {
+        eprintln!("Language applies to this menu only; select a Git project to save it. / Git プロジェクト未選択のため、言語はこのメニューにのみ適用されます。");
+    } else if let Err(error) = save_locale(root, &selected, options.dry_run) {
+        eprintln!("Could not save language; using it for this menu: {error} / 言語を保存できませんでした。このメニューでは選択した言語を使います。");
+    }
     let locale = effective_locale(root, Some(&selected));
     println!(
         "{}",
         text(
             &locale,
-            &format!("Language saved: {selected}."),
-            &format!("表示言語を {selected} に保存しました。")
+            &format!("Language selected: {selected}."),
+            &format!("表示言語: {selected}。")
         )
     );
     Ok(locale)
@@ -5554,6 +6069,69 @@ where
     } else {
         query()
     }
+}
+
+// Do not probe or authenticate Codex when another agent was selected.
+fn prompt_review_agent(locale: &str) -> Result<Option<ExternalReview>, String> {
+    println!("{}", text(locale,
+        "Review agent:\n  1) Codex\n  2) GitHub Copilot CLI\n  3) Google Antigravity CLI\n  4) Ollama + OpenCode\n  5) Another command (e.g. Grok CLI)",
+        "Review エージェント:\n  1) Codex\n  2) GitHub Copilot CLI\n  3) Google Antigravity CLI\n  4) Ollama + OpenCode\n  5) その他のコマンド（Grok CLI 等）"));
+    let choice = prompt(text(locale, "Agent [1]: ", "エージェント [1]: "))?;
+    let name = match choice.as_str() {
+        "" | "1" => return Ok(None),
+        "2" => "copilot",
+        "3" => "agy",
+        "4" => "ollama",
+        "5" => "custom",
+        _ => {
+            return Err(text(
+                locale,
+                "Choose 1 through 5.",
+                "1 から 5 を選択してください。",
+            )
+            .to_string())
+        }
+    };
+    println!("{}", text(locale,
+        "The external tool controls permissions and charges; the workflow cannot enforce read-only behavior. Select a local Ollama model for local use. Results stay in the tool and are not saved or handed off automatically.",
+        "権限と料金は外部ツールの設定に従い、workflow は読み取り専用を強制できません。Ollama のローカル利用にはローカルモデルを選択してください。結果はツール内に残り、自動保存・feedback は行いません。"));
+    let (model, command, manual_prompt) = if name == "custom" {
+        let command = prompt(text(locale, "Shell command: ", "shell コマンド: "))?;
+        if command.trim().is_empty() || command.contains(['\r', '\n']) {
+            return Err("Invalid command / コマンドが不正です。".to_string());
+        }
+        (None, Some(command), true)
+    } else if name == "ollama" {
+        let model = prompt(text(
+            locale,
+            "Local model name [Enter: choose in tool]: ",
+            "ローカルモデル名 [Enter: ツール内で選択]: ",
+        ))?;
+        if !model.is_empty() && !valid_model_name(&model) {
+            return Err("Invalid model name / モデル名が不正です。".to_string());
+        }
+        ((!model.is_empty()).then_some(model), None, true)
+    } else {
+        let model = prompt(text(
+            locale,
+            "Model [Enter: tool default and start; s: choose in tool; or enter model name]: ",
+            "モデル [Enter: 既定モデルで開始、s: 起動後に選択、またはモデル名]: ",
+        ))?;
+        if model.eq_ignore_ascii_case("s") {
+            (None, None, true)
+        } else {
+            if !model.is_empty() && !valid_model_name(&model) {
+                return Err("Invalid model name / モデル名が不正です。".to_string());
+            }
+            ((!model.is_empty()).then_some(model), None, false)
+        }
+    };
+    Ok(Some(ExternalReview {
+        agent: name.to_string(),
+        model,
+        command,
+        manual_prompt,
+    }))
 }
 
 fn prompt_review_model(
@@ -6068,6 +6646,7 @@ fn guided_session(
     // environment overrides until the menu is closed. This makes changing the
     // language visible in the very next redraw; those overrides still apply
     // when a new workflow command is started.
+    let mut pending_notice: Option<String> = None;
     loop {
         let root = project_root(Some(project)).unwrap_or_else(|_| project.clone());
         let locale = selected_locale
@@ -6077,8 +6656,8 @@ fn guided_session(
             "\n{}\n{}",
             text(
                 &locale,
-                "Fpasoterm Codex workflow",
-                "Fpasoterm Codex workflow"
+                "Fpasoterm agent workflow",
+                "Fpasoterm agent workflow"
             ),
             text(
                 &locale,
@@ -6088,6 +6667,9 @@ fn guided_session(
         );
         println!("{}", guided_context(&root, &locale));
         println!("{}", guided_menu(&locale));
+        if let Some(notice) = pending_notice.take() {
+            println!("\n{notice}\n");
+        }
         println!(
             "{}",
             text(
@@ -6103,23 +6685,49 @@ fn guided_session(
         }
         if !matches!(
             choice.as_str(),
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11"
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11" | "12" | "13"
         ) {
             println!(
                 "{}",
                 text(
                     &locale,
-                    "Please enter 0 through 11.",
-                    "0 から 11 を入力してください。",
+                    "Please enter 0 through 13.",
+                    "0 から 13 を入力してください。",
                 )
             );
             continue;
         }
-        if choice == "8" {
-            if project_root(Some(&root)).is_err() {
-                println!("Choose a Git project before saving the language / 言語を保存する前に Git プロジェクトを選択してください。");
+        if choice == "12" {
+            let recent = read_recent_develop()?;
+            let root = project_root(Some(&recent.project))?;
+            let workflow = workflow_from_state(&root, &recent.branch)?;
+            println!(
+                "{}: {} / {}\n  Develop: {}",
+                text(&locale, "Recent Develop", "最近の Develop"),
+                root.display(),
+                recent.branch,
+                workflow.develop
+            );
+            if recent.external_agent {
+                guided_external_agent(&root, &recent.branch, options, &locale)?;
+                *project = root;
                 continue;
             }
+            if prompt(text(
+                &locale,
+                "Resume this Codex session? [y/N]: ",
+                "この Codex session を再開しますか? [y/N]: ",
+            ))?
+            .eq_ignore_ascii_case("y")
+            {
+                let mut action = options.clone();
+                action.branch = Some(recent.branch);
+                resume(&root, &action)?;
+                *project = root;
+            }
+            continue;
+        }
+        if choice == "8" {
             *selected_locale = Some(choose_guided_locale(&root, options, &locale)?);
             *project = root;
             continue;
@@ -6133,6 +6741,7 @@ fn guided_session(
             guided_git_branch(&root)
         );
         match choice.as_str() {
+            "13" => guided_external_develop(&root, options, &locale)?,
             "11" => {
                 let branch = prompt_saved_workflow_branch(&root, "close", &locale)?;
                 let workflow = workflow_from_state(&root, &branch)?;
@@ -6257,35 +6866,7 @@ fn guided_session(
             }
             "3" => {
                 let branch = prompt_saved_workflow_branch(&root, "review", &locale)?;
-                let mut action = options.clone();
-                action.branch = Some(branch);
-                (action.review_model, action.review_effort) =
-                    prompt_review_model(&root, options, &locale)?;
-                let test = prompt(text(
-                    &locale,
-                    "Optional test command (press Enter to skip): ",
-                    "任意の test command（Enter で省略）: ",
-                ))?;
-                if !test.is_empty() {
-                    action.test = Some(test);
-                }
-                action.handoff = prompt(text(
-                    &locale,
-                    "Send saved Review feedback to Develop after success? [y/N]: ",
-                    "Review成功後、保存したfeedbackを変更しない計画専用の応答としてDevelopへ渡しますか? [y/N]: ",
-                ))?
-                .to_ascii_lowercase()
-                .starts_with('y');
-                if prompt(text(
-                    &locale,
-                    "Review committed changes now? [y/N]: ",
-                    "commit 済み変更を review しますか? [y/N]: ",
-                ))?
-                .to_ascii_lowercase()
-                .starts_with('y')
-                {
-                    sync_review(&root, &action)?;
-                }
+                pending_notice = guided_local_review(&root, &branch, options, &locale)?;
             }
             "9" => {
                 let target = prompt(text(
@@ -6304,6 +6885,38 @@ fn guided_session(
                         continue;
                     }
                 };
+                if let Ok(RemoteReviewTarget::Branch { branch }) = remote_review_target(&target) {
+                    if let Ok(workflow) = workflow_from_state(&root, &branch) {
+                        println!("{}", text(&locale,
+                            "This branch also belongs to a saved local workflow. Choose its source:",
+                            "この branch は保存済みのローカル workflow にもあります。レビュー対象を選択してください:"));
+                        println!("{}", text(&locale,
+                            "  1) Download from origin (GitHub)\n  2) Use the saved local workflow",
+                            "  1) origin（GitHub）から取得\n  2) 保存済みのローカル workflow を使用"));
+                        let source = prompt(text(&locale, "Source [1]: ", "対象 [1]: "))?;
+                        match source.as_str() {
+                            "2" => {
+                                println!(
+                                    "{}: {}",
+                                    text(&locale, "Saved comparison base", "保存済みの比較先"),
+                                    workflow.base
+                                );
+                                pending_notice =
+                                    guided_local_review(&root, &branch, options, &locale)?;
+                                continue;
+                            }
+                            "" | "1" => {}
+                            _ => {
+                                return Err(text(
+                                    &locale,
+                                    "Choose 1 or 2.",
+                                    "1 または 2 を選択してください。",
+                                )
+                                .to_string())
+                            }
+                        }
+                    }
+                }
                 let base = prompt(text(
                     &locale,
                     "Comparison base branch (for a PR, enter its target branch; q cancels): ",
@@ -6320,24 +6933,28 @@ fn guided_session(
                     );
                     continue;
                 }
-                let (review_model, review_effort) = prompt_review_model(&root, options, &locale)?;
-                if prompt(text(
-                    &locale,
-                    &format!(
-                        "Download {description}, create isolated worktrees, and start a read-only Codex review? [y/N]: "
-                    ),
-                    &format!(
-                        "{description} を取得し、隔離した worktree を作成して、読み取り専用の Codex review を開始しますか? [y/N]: "
-                    ),
-                ))?
-                .to_ascii_lowercase()
-                .starts_with('y')
-                {
+                let external = prompt_review_agent(&locale)?;
+                let (review_model, review_effort) = if external.is_none() {
+                    prompt_review_model(&root, options, &locale)?
+                } else {
+                    (None, None)
+                };
+                if external.is_some() {
+                    println!("{}", text(&locale, "External agents may load settings or execute tools from this repository. Review the tool's permissions before approving actions.", "外部エージェントはこのリポジトリの設定やツールを実行する場合があります。操作を承認する前に権限を確認してください。"));
+                }
+                if prompt(text(&locale, &format!("Download {description}, create isolated worktrees, and start Review? [y/N]: "), &format!("{description} を取得し、隔離した worktree を作成して Review を開始しますか? [y/N]: ")))?.to_ascii_lowercase().starts_with('y') {
                     let mut action = options.clone();
                     action.base = base;
                     action.review_model = review_model;
                     action.review_effort = review_effort;
+                    action.external_review = external;
+                    if action.external_review.is_some() { action.handoff = false; }
                     review_remote_target(&root, &target, &action)?;
+                    if action.launch && !action.dry_run {
+                        if let (Some(agent), Ok(remote)) = (&action.external_review, remote_review_target(&target)) {
+                            pending_notice = guided_external_review_notice(&root, &remote.workflow_branch(), agent, &locale);
+                        }
+                    }
                 }
             }
             "4" => {
@@ -6399,6 +7016,256 @@ fn guided_session(
     }
 }
 
+// External agents own their authentication, model selection, permissions and
+// session history. Never apply Codex's flags or automatically resume a session.
+fn external_agent_command(choice: &str) -> Option<&'static str> {
+    match choice {
+        "1" => Some("copilot"),
+        "2" => Some("agy"),
+        "3" => Some("ollama launch opencode"),
+        _ => None,
+    }
+}
+
+fn guided_external_develop(root: &Path, options: &Options, locale: &str) -> Result<(), String> {
+    println!(
+        "{}",
+        text(
+            locale,
+            "1) Select an existing workflow\n2) Create a workflow",
+            "1) 保存済み workflow を選択\n2) workflow を新規作成"
+        )
+    );
+    let branch = match prompt(text(locale, "Choice: ", "選択: "))?.as_str() {
+        "1" => prompt_saved_workflow_branch(root, "open Develop", locale)?,
+        "2" => {
+            let suggested = default_branch();
+            let input = prompt(text(
+                locale,
+                &format!("Feature branch [{suggested}]: "),
+                &format!("feature branch [{suggested}]: "),
+            ))?;
+            let branch = if input.is_empty() { suggested } else { input };
+            let base = prompt(text(locale, "Base branch [main]: ", "base branch [main]: "))?;
+            let mut action = options.clone();
+            action.branch = Some(branch.clone());
+            action.base = if base.is_empty() {
+                "main".to_string()
+            } else {
+                base
+            };
+            action.launch = false;
+            if !prompt(text(
+                locale,
+                &format!("Create worktrees for {branch}? [y/N]: "),
+                &format!("{branch} の worktree を作成しますか? [y/N]: "),
+            ))?
+            .eq_ignore_ascii_case("y")
+            {
+                return Ok(());
+            }
+            start(root, &action)?;
+            if action.dry_run {
+                return Ok(());
+            }
+            branch
+        }
+        _ => {
+            return Err(
+                text(locale, "Choose 1 or 2.", "1 または 2 を選択してください。").to_string(),
+            )
+        }
+    };
+    guided_external_agent(root, &branch, options, locale)
+}
+
+fn guided_external_agent(
+    root: &Path,
+    branch: &str,
+    options: &Options,
+    locale: &str,
+) -> Result<(), String> {
+    let workflow = workflow_from_state(root, branch)?;
+    if workflow.branch != branch || !expected_workflow_location(root, &workflow) {
+        return Err(
+            "Saved worktree paths do not match this workflow; refusing launch.".to_string(),
+        );
+    }
+    let develop = PathBuf::from(&workflow.develop);
+    verify_worktree(&develop, root, "Develop worktree")?;
+    println!("{}", text(locale,
+        "1) GitHub Copilot CLI\n2) Google Antigravity CLI\n3) Ollama + OpenCode\n4) Another command (e.g. Grok CLI)",
+        "1) GitHub Copilot CLI\n2) Google Antigravity CLI\n3) Ollama + OpenCode\n4) その他のコマンド（Grok CLI 等）"));
+    let choice = prompt(text(locale, "Agent: ", "エージェント: "))?;
+    let command = if choice == "4" {
+        let input = prompt(text(
+            locale,
+            "Shell command to run: ",
+            "実行する shell コマンド: ",
+        ))?;
+        if input.trim().is_empty() {
+            return Err("Command is empty. / コマンドが空です。".to_string());
+        }
+        input
+    } else {
+        external_agent_command(&choice)
+            .ok_or_else(|| {
+                text(
+                    locale,
+                    "Choose 1 through 4.",
+                    "1 から 4 を選択してください。",
+                )
+                .to_string()
+            })?
+            .to_string()
+    };
+    println!("{}\n  {}\n  $ {}", text(locale,
+        "The tool controls its own sessions, permissions, model and billing. Select a local model for local use; cloud access may incur charges. To resume, choose the session inside the tool.",
+        "session・権限・モデル・料金は各ツール側で管理されます。ローカル利用にはローカルモデルを選択してください。クラウド利用は課金される場合があります。再開する session はツール内で選択してください。"), develop.display(), command);
+    if !prompt(text(
+        locale,
+        "Open this command in Develop? [y/N]: ",
+        "このコマンドを Develop で開きますか? [y/N]: ",
+    ))?
+    .eq_ignore_ascii_case("y")
+    {
+        return Ok(());
+    }
+    let title = format!(
+        "{} {} - Develop",
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project"),
+        branch
+    );
+    let pid = launch_external_develop_with(&develop, &title, &command, options, launch_terminal)?;
+    if options.launch && !options.dry_run {
+        remember_develop(root, branch, true);
+    }
+    if options.launch {
+        tile_after_launch(options, pid);
+    }
+    Ok(())
+}
+
+fn launch_external_develop_with<F>(
+    cwd: &Path,
+    title: &str,
+    command: &str,
+    options: &Options,
+    mut launch: F,
+) -> Result<Option<u32>, String>
+where
+    F: FnMut(&Path, &str, &str, bool) -> Result<Option<u32>, String>,
+{
+    if !options.launch {
+        println!("would open external Develop in {}", cwd.display());
+        return Ok(None);
+    }
+    launch(cwd, title, command, options.dry_run)
+}
+
+fn guided_local_review(
+    root: &Path,
+    branch: &str,
+    options: &Options,
+    locale: &str,
+) -> Result<Option<String>, String> {
+    let workflow = workflow_from_state(root, branch)?;
+    let develop = Path::new(&workflow.develop);
+    verify_worktree(develop, root, "Develop worktree")?;
+    let dirty = !command_text(
+        "git",
+        &["status", "--porcelain", "--untracked-files=all"],
+        develop,
+    )?
+    .is_empty();
+    let snapshot = if dirty {
+        println!("{}", text(locale,
+            "Develop has uncommitted changes. Create a Review snapshot including tracked changes and non-ignored untracked files? The branch and staging area remain unchanged; ignored files are excluded. A dedicated local Git ref retains the snapshot and can be pushed by git push --mirror. Stop editing while it is created.",
+            "Develop に未コミットの変更があります。追跡済みの変更と、無視対象でない未追跡ファイルを含む Review snapshot を作成しますか？ branch と staging は変更しません。無視対象は含めず、snapshot を Git の専用 ref に保存します（git push --mirror の送信対象になります）。作成中は編集を止めてください。"));
+        prompt(text(
+            locale,
+            "Create snapshot? [y/N]: ",
+            "snapshot を作成しますか? [y/N]: ",
+        ))?
+        .eq_ignore_ascii_case("y")
+    } else {
+        false
+    };
+    if dirty && !snapshot {
+        return Ok(None);
+    }
+    let count = command_text(
+        "git",
+        &["rev-list", "--count", &format!("{}..HEAD", workflow.base)],
+        develop,
+    )?;
+    if count == "0" && !snapshot {
+        println!("{}", text(locale,
+            "There are no commits on Develop beyond the saved base. The committed Review may contain no changes.",
+            "保存済みの比較先から Develop に追加された commit がありません。commit 済みの差分はない可能性があります。"));
+    }
+    let mut action = options.clone();
+    action.branch = Some(branch.to_string());
+    action.snapshot_worktree = snapshot;
+    action.external_review = prompt_review_agent(locale)?;
+    if action.external_review.is_none() {
+        (action.review_model, action.review_effort) = prompt_review_model(root, options, locale)?;
+        let test = prompt(text(
+            locale,
+            "Optional test command (press Enter to skip): ",
+            "任意の test command（Enter で省略）: ",
+        ))?;
+        if !test.is_empty() {
+            action.test = Some(test);
+        }
+        action.handoff = prompt(text(locale, "Send saved Review feedback to Develop after success? [y/N]: ", "Review成功後、保存したfeedbackを変更しない計画専用の応答としてDevelopへ渡しますか? [y/N]: "))?.to_ascii_lowercase().starts_with('y');
+    } else {
+        action.review_model = None;
+        action.review_effort = None;
+        action.handoff = false;
+        action.test = None;
+    }
+    if prompt(text(
+        locale,
+        if snapshot {
+            "Create the snapshot and start Review? [y/N]: "
+        } else {
+            "Review committed changes now? [y/N]: "
+        },
+        if snapshot {
+            "snapshot を作成して Review を開始しますか? [y/N]: "
+        } else {
+            "commit 済み変更を review しますか? [y/N]: "
+        },
+    ))?
+    .to_ascii_lowercase()
+    .starts_with('y')
+    {
+        sync_review(root, &action)?;
+        if action.launch && !action.dry_run {
+            if let Some(agent) = &action.external_review {
+                return Ok(guided_external_review_notice(root, branch, agent, locale));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn guided_external_review_notice(
+    root: &Path,
+    branch: &str,
+    agent: &ExternalReview,
+    locale: &str,
+) -> Option<String> {
+    let workflow = workflow_from_state(root, branch).ok()?;
+    let (_, status) = latest_review(&workflow).ok()??;
+    let base = status.get("baseCommit")?.as_str()?;
+    let commit = status.get("reviewCommit")?.as_str()?;
+    Some(external_review_next_steps(agent, base, commit, locale))
+}
+
 fn guided_source_project(current: &Path) -> Option<PathBuf> {
     let current = normalize_windows_path(&current.canonicalize().ok()?);
     let records = git_worktree_records(&current).ok()?;
@@ -6429,6 +7296,356 @@ fn guided_source_project(current: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_snapshot_includes_worktree_without_changing_branch_or_index() {
+        let parent = env::temp_dir().join(format!(
+            "fpasoterm-snapshot-test-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let root = parent.join("project");
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        fs::write(root.join("tracked"), "base\n").unwrap();
+        fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
+        run_git(&root, &["add", "tracked", ".gitignore"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "base"], false).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("feature/snapshot".to_string());
+        options.launch = false;
+        start(&root, &options).unwrap();
+        let workflow = workflow_from_state(&root, "feature/snapshot").unwrap();
+        let develop = PathBuf::from(&workflow.develop);
+        fs::write(develop.join("tracked"), "staged\n").unwrap();
+        run_git(&develop, &["add", "tracked"], false).unwrap();
+        fs::write(develop.join("tracked"), "working tree\n").unwrap();
+        fs::write(develop.join("new file"), "untracked\n").unwrap();
+        fs::write(develop.join("ignored.txt"), "excluded\n").unwrap();
+        let before_head = command_text("git", &["rev-parse", "HEAD"], &develop).unwrap();
+        let index_path = absolute_from(
+            &develop,
+            Path::new(
+                &command_text("git", &["rev-parse", "--git-path", "index"], &develop).unwrap(),
+            ),
+        );
+        let before_index = fs::read(&index_path).unwrap();
+        let commit = snapshot_worktree_for_review(&root, &workflow).unwrap();
+        assert_eq!(fs::read(&index_path).unwrap(), before_index);
+        assert_eq!(
+            command_text("git", &["rev-parse", "HEAD"], &develop).unwrap(),
+            before_head
+        );
+        assert_eq!(
+            command_text("git", &["show", &format!("{commit}:tracked")], &root).unwrap(),
+            "working tree"
+        );
+        assert_eq!(
+            command_text("git", &["show", &format!("{commit}:new file")], &root).unwrap(),
+            "untracked"
+        );
+        assert!(!git_success(
+            &root,
+            &["cat-file", "-e", &format!("{commit}:ignored.txt")]
+        ));
+        assert_eq!(
+            command_text("git", &["show", ":tracked"], &develop).unwrap(),
+            "staged"
+        );
+        assert_eq!(
+            fs::read_to_string(develop.join("tracked")).unwrap(),
+            "working tree\n"
+        );
+        assert!(command_text(
+            "git",
+            &[
+                "for-each-ref",
+                "--format=%(objectname)",
+                "refs/fpasoterm/review-snapshots/"
+            ],
+            &root
+        )
+        .unwrap()
+        .lines()
+        .any(|line| line == commit));
+        options.snapshot_worktree = true;
+        sync_review(&root, &options).unwrap();
+        let review = PathBuf::from(&workflow.review);
+        assert_eq!(
+            fs::read_to_string(review.join("tracked")).unwrap(),
+            "working tree\n"
+        );
+        assert_eq!(
+            fs::read_to_string(review.join("new file")).unwrap(),
+            "untracked\n"
+        );
+        assert!(!review.join("ignored.txt").exists());
+        assert_eq!(fs::read(&index_path).unwrap(), before_index);
+        assert_eq!(
+            command_text("git", &["rev-parse", "HEAD"], &develop).unwrap(),
+            before_head
+        );
+        // A staged gitlink cannot capture the nested repository's files.
+        run_git(
+            &develop,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{before_head},nested"),
+            ],
+            false,
+        )
+        .unwrap();
+        let index_with_gitlink = fs::read(&index_path).unwrap();
+        assert!(snapshot_worktree_for_review(&root, &workflow)
+            .unwrap_err()
+            .contains("submodules"));
+        assert_eq!(fs::read(&index_path).unwrap(), index_with_gitlink);
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_review_claims_reservation_and_runs_in_review_worktree() {
+        let parent = env::temp_dir().join(format!(
+            "fpasoterm-external-review-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let root = parent.join("project");
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        fs::write(root.join("file"), "base").unwrap();
+        run_git(&root, &["add", "file"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "base"], false).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("feature/external".to_string());
+        options.launch = false;
+        start(&root, &options).unwrap();
+        sync_review(&root, &options).unwrap();
+        let workflow = workflow_from_state(&root, "feature/external").unwrap();
+        let review = PathBuf::from(&workflow.review);
+        let artifacts = review_artifacts(&workflow);
+        let commit = command_text("git", &["rev-parse", "HEAD"], &review).unwrap();
+        let base = resolve_review_base_commit(&review, "main").unwrap();
+        let output = parent.join("cwd.txt");
+        options.external_review = Some(ExternalReview {
+            agent: "custom".to_string(),
+            model: None,
+            manual_prompt: true,
+            command: Some(format!("pwd > {}", shell_quote(&output.to_string_lossy()))),
+        });
+        options.review_launch_id = Some("test-launch".to_string());
+        options.review_report = Some(artifacts.report.clone());
+        options.review_status = Some(artifacts.status.clone());
+        let mut status = json!({"report": artifacts.report, "branch": workflow.branch, "reviewCommit": commit, "baseCommit": base, "launching": true, "launchId": "other", "launchingAt": unix_seconds(), "externalAgent": "custom", "externalModel": null, "externalManualPrompt": true});
+        write_json(&artifacts.status, &status, false).unwrap();
+        assert!(capture_external_review(&root, &options).is_err());
+        assert!(!output.exists());
+        status["launchId"] = json!("test-launch");
+        write_json(&artifacts.status, &status, false).unwrap();
+        capture_external_review(&root, &options).unwrap();
+        assert_eq!(
+            fs::read_to_string(&output).unwrap().trim(),
+            review.canonicalize().unwrap().to_string_lossy()
+        );
+        let finished = read_json_value(&artifacts.status).unwrap();
+        assert_eq!(finished["inProgress"], false);
+        assert_eq!(finished["succeeded"], false);
+        let notice = guided_external_review_notice(
+            &root,
+            "feature/external",
+            options.external_review.as_ref().unwrap(),
+            "ja",
+        )
+        .unwrap();
+        assert!(notice.contains("まだ始まっていません"));
+        assert!(notice.contains("Review commit:"));
+        fs::write(review.join("file"), "unsaved external changes").unwrap();
+        assert!(sync_review(&root, &options)
+            .unwrap_err()
+            .contains("Review worktree has uncommitted"));
+        assert_eq!(
+            fs::read_to_string(review.join("file")).unwrap(),
+            "unsaved external changes"
+        );
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn external_review_autosends_defaults_and_preserves_manual_choice() {
+        let mut agent = ExternalReview {
+            agent: "copilot".to_string(),
+            model: None,
+            command: None,
+            manual_prompt: false,
+        };
+        let default_command = external_review_command(&agent, "review it").unwrap();
+        assert!(default_command.contains(" -i "));
+        assert!(!default_command.contains("--model"));
+        assert!(external_review_next_steps(&agent, "base", "commit", "ja").contains("自動送信"));
+        agent.manual_prompt = true;
+        assert_eq!(
+            external_review_command(&agent, "review it").unwrap(),
+            "copilot"
+        );
+        let manual = external_review_next_steps(&agent, "base", "commit", "ja");
+        assert!(manual.contains("まだ始まっていません"));
+        assert!(manual.contains("Base: base"));
+        assert!(manual.contains("Review commit: commit"));
+        agent.manual_prompt = false;
+        agent.model = Some("provider/model:local".to_string());
+        let command = external_review_command(&agent, "review 'this'").unwrap();
+        assert!(command.contains("--model"));
+        assert!(command.contains(" -i "));
+        agent.agent = "ollama".to_string();
+        assert!(!external_review_command(&agent, "review it")
+            .unwrap()
+            .contains(" -i "));
+        agent.model = Some("bad;command".to_string());
+        assert!(external_review_command(&agent, "review it").is_err());
+        let args = [
+            "capture-external-review",
+            "--external-agent",
+            "agy",
+            "--external-model",
+            "model-1",
+            "--external-manual-prompt",
+        ]
+        .map(str::to_string);
+        let (_, options) = parse_args(&args).unwrap();
+        let parsed = options.external_review.unwrap();
+        assert_eq!(parsed.agent, "agy");
+        assert_eq!(parsed.model.as_deref(), Some("model-1"));
+        assert!(parsed.manual_prompt);
+        let bad = ["capture-external-review", "--external-agent", "unexpected"].map(str::to_string);
+        assert!(parse_args(&bad).is_err());
+    }
+
+    #[test]
+    fn external_develop_respects_no_launch_and_dry_run() {
+        let mut options = Options::defaults();
+        options.launch = false;
+        let mut called = false;
+        launch_external_develop_with(Path::new("."), "test", "agent", &options, |_, _, _, _| {
+            called = true;
+            Ok(Some(42))
+        })
+        .unwrap();
+        assert!(!called);
+        options.launch = true;
+        options.dry_run = true;
+        launch_external_develop_with(
+            Path::new("."),
+            "test",
+            "agent",
+            &options,
+            |_, _, _, dry_run| {
+                assert!(dry_run);
+                called = true;
+                Ok(None)
+            },
+        )
+        .unwrap();
+        assert!(called);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copilot_default_receives_the_review_prompt_without_shell_interpolation() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-fake-copilot-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let executable = root.join("copilot");
+        fs::write(
+            &executable,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$TEST_COPILOT_OUTPUT\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let agent = ExternalReview {
+            agent: "copilot".to_string(),
+            model: None,
+            command: None,
+            manual_prompt: false,
+        };
+        let instruction = "Review 'quoted' $(this-must-not-run)";
+        let command = external_review_command(&agent, instruction).unwrap();
+        let output = root.join("args.txt");
+        let result = Command::new("/bin/sh")
+            .args(["-c", &command])
+            .env("PATH", &root)
+            .env("TEST_COPILOT_OUTPUT", &output)
+            .status()
+            .unwrap();
+        assert!(result.success());
+        assert_eq!(
+            fs::read_to_string(output).unwrap(),
+            format!("-i\n{instruction}\n")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn external_agents_use_their_own_commands_and_recent_records_are_compatible() {
+        assert_eq!(external_agent_command("1"), Some("copilot"));
+        assert_eq!(external_agent_command("2"), Some("agy"));
+        assert_eq!(external_agent_command("3"), Some("ollama launch opencode"));
+        assert_eq!(external_agent_command("4"), None);
+        let old: RecentDevelop =
+            serde_json::from_str(r#"{"project":"/tmp/project","branch":"feature"}"#).unwrap();
+        assert!(!old.external_agent);
+        let external = RecentDevelop {
+            project: PathBuf::from("/tmp/project"),
+            branch: "feature".to_string(),
+            external_agent: true,
+        };
+        let restored: RecentDevelop =
+            serde_json::from_str(&serde_json::to_string(&external).unwrap()).unwrap();
+        assert!(restored.external_agent);
+        assert_eq!(restored.branch, "feature");
+    }
+
+    #[test]
+    fn saved_language_applies_without_a_command_line_override() {
+        let root = env::temp_dir().join(format!(
+            "fpasoterm-locale-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        write_state(
+            &root,
+            &WorkflowState {
+                locale: Some("ja".to_string()),
+                ..WorkflowState::default()
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(effective_locale(&root, None), "ja");
+        assert_eq!(effective_locale(&root, Some(&"en".to_string())), "en");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn refuses_reftable_worktree_removal() {

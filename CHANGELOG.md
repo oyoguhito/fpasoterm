@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.8.4
+
+- Added external coding agents for Develop and Review, including Copilot,
+  Antigravity, Ollama with OpenCode, and user-specified commands.
+- Added a local Review snapshot for uncommitted and untracked changes, and
+  made recently used Develop worktrees accessible from any directory.
+- Fixed guided language selection and added visible-terminal text copying and
+  complete screenshot-path copying.
+- Respected `--no-launch` for external Develop sessions.
+
 ## 1.8.3
 
 - Emit an OSC 133 prompt marker from the built-in Bash integration so an OSC
