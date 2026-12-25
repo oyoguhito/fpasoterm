@@ -3087,6 +3087,16 @@ fn copy_review_result(root: &Path, branch: &str, locale: &str) -> Result<PathBuf
     verify_worktree(Path::new(&workflow.review), root, "Review worktree")?;
     let (artifacts, status) = latest_review(&workflow)?
         .ok_or_else(|| "No Review result was found for this workflow.".to_string())?;
+    if status
+        .get("externalAgent")
+        .and_then(Value::as_str)
+        .is_some()
+    {
+        return Err(text(locale,
+            "The latest Review used an external agent. Menu 10 cannot copy its interactive result; copy it from the agent's screen.",
+            "最新の Review は外部エージェントで実行されました。対話型の結果はメニュー 10 ではコピーできません。エージェントの画面からコピーしてください。"
+        ).to_string());
+    }
     if status.get("succeeded").and_then(Value::as_bool) != Some(true) {
         return Err(review_not_ready_message(&status, &artifacts.report, locale));
     }
@@ -5749,8 +5759,8 @@ fn prompt_saved_workflow_branch(root: &Path, action: &str, locale: &str) -> Resu
 fn guided_menu(locale: &str) -> &str {
     text(
         locale,
-        "1) Set up a project\n2) Start Develop (enter a task in Codex)\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n9) Download a GitHub branch or PR and review it\n10) Copy completed Review result\n11) Close a workflow and remove its worktrees\n12) Open recent Develop from any directory\n13) Open Develop with another coding agent\n0) Exit",
-        "1) プロジェクトを設定\n2) Develop を開始（Codex に作業内容を入力）\n3) commit 済みの変更を review\n4) 前回の Codex を再開\n5) 中断した Review を再開\n6) 保存済み Review feedback を実行・再試行\n7) 状態を表示\n8) 表示言語\n9) GitHub の branch / PR を取得して review\n10) 完了した Review 結果をコピー\n11) workflow を終了して worktree を削除\n12) 最近の Develop を開く（起動ディレクトリ不問）\n13) 別の開発エージェントで Develop を開く\n0) 終了",
+        "1) Set up a project\n2) Start Develop (enter a task in Codex)\n3) Review the latest committed work\n4) Resume the last Codex task\n5) Resume an interrupted Review\n6) Deliver or retry saved Review feedback\n7) Show workflow status\n8) Language\n9) Download a GitHub branch or PR and review it\n10) Copy completed Codex Review result\n11) Close a workflow and remove its worktrees\n12) Open recent Develop from any directory\n13) Open Develop with another coding agent\n0) Exit",
+        "1) プロジェクトを設定\n2) Develop を開始（Codex に作業内容を入力）\n3) commit 済みの変更を review\n4) 前回の Codex を再開\n5) 中断した Review を再開\n6) 保存済み Review feedback を実行・再試行\n7) 状態を表示\n8) 表示言語\n9) GitHub の branch / PR を取得して review\n10) 完了した Codex Review 結果をコピー\n11) workflow を終了して worktree を削除\n12) 最近の Develop を開く（起動ディレクトリ不問）\n13) 別の開発エージェントで Develop を開く\n0) 終了",
     )
 }
 
@@ -6101,8 +6111,8 @@ fn prompt_review_agent(locale: &str) -> Result<Option<ExternalReview>, String> {
         }
     };
     println!("{}", text(locale,
-        "The external tool controls permissions and charges; the workflow cannot enforce read-only behavior. Select a local Ollama model for local use. Results stay in the tool and are not saved or handed off automatically.",
-        "権限と料金は外部ツールの設定に従い、workflow は読み取り専用を強制できません。Ollama のローカル利用にはローカルモデルを選択してください。結果はツール内に残り、自動保存・feedback は行いません。"));
+        "The external tool controls permissions and charges; the workflow cannot enforce read-only behavior. Select a local Ollama model for local use. External Review results are not saved or handed off automatically and cannot be copied with menu 10; copy them from the tool itself.",
+        "権限と料金は外部ツールの設定に従い、workflow は読み取り専用を強制できません。Ollama のローカル利用にはローカルモデルを選択してください。外部 Review の結果は自動保存・feedback されず、メニュー 10 ではコピーできません。ツールの画面からコピーしてください。"));
     let (model, command, manual_prompt) = if name == "custom" {
         let command = prompt(text(locale, "Shell command: ", "shell コマンド: "))?;
         if command.trim().is_empty() || command.contains(['\r', '\n']) {
@@ -7497,6 +7507,9 @@ mod tests {
         let finished = read_json_value(&artifacts.status).unwrap();
         assert_eq!(finished["inProgress"], false);
         assert_eq!(finished["succeeded"], false);
+        assert!(copy_review_result(&root, "feature/external", "ja")
+            .unwrap_err()
+            .contains("メニュー 10 ではコピーできません"));
         let notice = guided_external_review_notice(
             &root,
             "feature/external",
