@@ -7297,9 +7297,17 @@ fn guided_source_project(current: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    fn test_temp_dir() -> PathBuf {
+        normalize_windows_path(
+            &env::temp_dir()
+                .canonicalize()
+                .expect("resolve test temp directory"),
+        )
+    }
+
     #[test]
     fn review_snapshot_includes_worktree_without_changing_branch_or_index() {
-        let parent = env::temp_dir().join(format!(
+        let parent = test_temp_dir().join(format!(
             "fpasoterm-snapshot-test-{}-{}",
             std::process::id(),
             now_id()
@@ -7428,7 +7436,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn external_review_claims_reservation_and_runs_in_review_worktree() {
-        let parent = env::temp_dir().join(format!(
+        let parent = test_temp_dir().join(format!(
             "fpasoterm-external-review-{}-{}",
             std::process::id(),
             now_id()
@@ -7582,7 +7590,7 @@ mod tests {
     #[test]
     fn copilot_default_receives_the_review_prompt_without_shell_interpolation() {
         use std::os::unix::fs::PermissionsExt;
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-fake-copilot-{}-{}",
             std::process::id(),
             now_id()
@@ -7640,7 +7648,7 @@ mod tests {
 
     #[test]
     fn saved_language_applies_without_a_command_line_override() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-locale-{}-{}",
             std::process::id(),
             now_id()
@@ -7662,7 +7670,7 @@ mod tests {
 
     #[test]
     fn refuses_reftable_worktree_removal() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-reftable-{}-{}",
             std::process::id(),
             now_id()
@@ -7683,7 +7691,7 @@ mod tests {
 
     #[test]
     fn workflow_record_copy_preserves_contents_and_rejects_special_entries() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-copy-records-{}-{}",
             std::process::id(),
             now_id()
@@ -7743,7 +7751,7 @@ mod tests {
 
     #[test]
     fn existing_agents_does_not_leave_generated_config_untracked() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-exclude-test-{}-{}",
             std::process::id(),
             now_id()
@@ -7785,7 +7793,7 @@ mod tests {
 
     #[test]
     fn review_sync_preserves_only_unedited_generated_agents() {
-        let parent = env::temp_dir().join(format!(
+        let parent = test_temp_dir().join(format!(
             "fpasoterm-agents-checkout-{}-{}",
             std::process::id(),
             now_id()
@@ -7906,7 +7914,7 @@ mod tests {
 
     #[test]
     fn descriptive_worktree_names_keep_existing_legacy_worktrees() {
-        let parent = env::temp_dir().join(format!(
+        let parent = test_temp_dir().join(format!(
             "fpasoterm-layout-{}-{}",
             std::process::id(),
             now_id()
@@ -7987,7 +7995,7 @@ mod tests {
 
     #[test]
     fn close_preserves_records_and_refuses_user_files_or_active_reviews() {
-        let parent = env::temp_dir().join(format!(
+        let parent = test_temp_dir().join(format!(
             "fpasoterm-close-{}-{}",
             std::process::id(),
             now_id()
@@ -8309,7 +8317,7 @@ mod tests {
     #[test]
     fn restored_source_config_does_not_block_saved_workflow_review() {
         for preexisting in [false, true] {
-            let parent = env::temp_dir().join(format!(
+            let parent = test_temp_dir().join(format!(
                 "fpasoterm-restore-review-{}-{}-{preexisting}",
                 std::process::id(),
                 now_id()
@@ -8382,7 +8390,7 @@ mod tests {
 
     #[test]
     fn recreated_worktrees_record_the_new_generated_config_hash() {
-        let parent = env::temp_dir().join(format!(
+        let parent = test_temp_dir().join(format!(
             "fpasoterm-recreate-config-{}-{}",
             std::process::id(),
             now_id()
@@ -8503,7 +8511,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn guided_context_identifies_project_and_running_binary() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-context-{}-{}",
             std::process::id(),
             now_id()
@@ -8573,7 +8581,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn model_candidates_use_visible_cached_entries_and_allow_manual_fallback() {
-        let home = env::temp_dir().join(format!(
+        let home = test_temp_dir().join(format!(
             "fpasoterm-model-catalog-{}-{}",
             std::process::id(),
             now_id()
@@ -8618,7 +8626,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn project_candidates_include_managed_source_and_sibling_repositories() {
-        let parent = env::temp_dir().join(format!(
+        let parent = test_temp_dir().join(format!(
             "fpasoterm-project-candidates-{}-{}",
             std::process::id(),
             now_id()
@@ -8726,7 +8734,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn project_browser_lists_directories_and_preserves_spaces() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-project-picker-{}-{}",
             std::process::id(),
             now_id()
@@ -8757,7 +8765,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn review_models_come_from_matching_review_children_only() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-review-model-{}-{}",
             std::process::id(),
             now_id()
@@ -8959,7 +8967,7 @@ sandbox_mode = "danger-full-access"
     #[test]
     fn model_catalog_uses_account_and_model_list_without_starting_a_turn() {
         use std::os::unix::fs::PermissionsExt;
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-catalog-rpc-{}-{}",
             std::process::id(),
             now_id()
@@ -8981,7 +8989,7 @@ sandbox_mode = "danger-full-access"
     #[test]
     fn model_catalog_stops_waiting_on_json_rpc_error() {
         use std::os::unix::fs::PermissionsExt;
-        let root = env::temp_dir().join(format!("fpasoterm-catalog-error-{}", now_id()));
+        let root = test_temp_dir().join(format!("fpasoterm-catalog-error-{}", now_id()));
         fs::create_dir_all(&root).unwrap();
         let script = root.join("codex");
         fs::write(&script, "#!/bin/sh\nread a; read b; read c; read d\nprintf '%s\\n' '{\"id\":2,\"result\":{\"account\":{\"type\":\"chatgpt\"}}}' '{\"id\":3,\"error\":{\"code\":-1}}'\nread remaining\n").unwrap();
@@ -8995,7 +9003,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn close_preserves_orig_head_without_reflog() {
-        let parent = env::temp_dir().join(format!("fpasoterm-orig-head-{}", now_id()));
+        let parent = test_temp_dir().join(format!("fpasoterm-orig-head-{}", now_id()));
         let root = parent.join("project");
         let review = parent.join("review");
         fs::create_dir_all(&root).unwrap();
@@ -9034,7 +9042,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn project_state_updates_are_serialized_across_workflows() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-state-lock-{}-{}",
             std::process::id(),
             now_id()
@@ -9061,7 +9069,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn review_reservation_claims_are_serialized() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-reservation-test-{}-{}",
             std::process::id(),
             now_id()
@@ -9088,7 +9096,7 @@ sandbox_mode = "danger-full-access"
     #[cfg(unix)]
     #[test]
     fn feedback_spawn_failure_records_a_retryable_error() {
-        let parent = env::temp_dir().join(format!(
+        let parent = test_temp_dir().join(format!(
             "fpasoterm-feedback-test-{}-{}",
             std::process::id(),
             now_id()
@@ -9192,7 +9200,7 @@ sandbox_mode = "danger-full-access"
             "ja",
         );
         assert!(interrupted.contains("3 または 9"));
-        let report = env::temp_dir().join(format!("fpasoterm-report-{}", now_id()));
+        let report = test_temp_dir().join(format!("fpasoterm-report-{}", now_id()));
         fs::write(&report, "partial").unwrap();
         let interrupted = review_not_ready_message(&json!({"succeeded": false}), &report, "ja");
         assert!(interrupted.contains('5'));
@@ -9233,7 +9241,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn review_copy_supports_legacy_transcripts_without_falling_back_for_native_reviews() {
-        let worktree = env::temp_dir().join(format!(
+        let worktree = test_temp_dir().join(format!(
             "fpasoterm-review-copy-{}-{}",
             std::process::id(),
             now_id()
@@ -9269,7 +9277,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn artifact_paths_reject_parent_traversal() {
-        let worktree = env::temp_dir();
+        let worktree = test_temp_dir();
         let directory = worktree
             .join(".codex")
             .join("fpasoterm-agent-workflow")
@@ -9288,7 +9296,7 @@ sandbox_mode = "danger-full-access"
     #[test]
     fn review_summary_rejects_symlinks_before_capture() {
         use std::os::unix::fs::symlink;
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-summary-test-{}-{}",
             std::process::id(),
             now_id()
@@ -9327,7 +9335,7 @@ sandbox_mode = "danger-full-access"
     #[test]
     fn review_reservation_rejects_worktree_symlink_before_writing() {
         use std::os::unix::fs::symlink;
-        let parent = env::temp_dir().join(format!(
+        let parent = test_temp_dir().join(format!(
             "fpasoterm-review-path-{}-{}",
             std::process::id(),
             now_id()
@@ -9368,7 +9376,7 @@ sandbox_mode = "danger-full-access"
     #[test]
     fn delayed_review_uses_the_reserved_base_commit_after_state_changes() {
         use std::os::unix::fs::PermissionsExt;
-        let parent = env::temp_dir().join(format!(
+        let parent = test_temp_dir().join(format!(
             "fpasoterm-reserved-base-{}-{}",
             std::process::id(),
             now_id()
@@ -9497,7 +9505,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn git_exclude_lock_creates_missing_info_only_when_needed() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-no-info-{}-{}",
             std::process::id(),
             now_id()
@@ -9515,7 +9523,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn migrates_only_proven_untracked_legacy_remote_config() {
-        let parent = env::temp_dir().join(format!(
+        let parent = test_temp_dir().join(format!(
             "fpasoterm-legacy-remote-{}-{}",
             std::process::id(),
             now_id()
@@ -9563,7 +9571,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn shared_git_exclude_updates_are_serialized() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-exclude-lock-{}-{}",
             std::process::id(),
             now_id()
@@ -9601,7 +9609,7 @@ sandbox_mode = "danger-full-access"
     #[cfg(unix)]
     #[test]
     fn non_utf8_git_excludes_are_never_overwritten() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-exclude-bytes-{}-{}",
             std::process::id(),
             now_id()
@@ -9618,7 +9626,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn remote_base_is_fetched_even_without_a_local_tracking_ref() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-base-test-{}-{}",
             std::process::id(),
             now_id()
@@ -9679,7 +9687,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn auxiliary_launch_failure_keeps_review_started_for_new_and_resumed_reviews() {
-        let root = env::temp_dir().join(format!(
+        let root = test_temp_dir().join(format!(
             "fpasoterm-aux-window-{}-{}",
             std::process::id(),
             now_id()
@@ -9735,7 +9743,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn remote_checkout_preserves_ignored_config_and_can_remove_tracked_config() {
-        let parent = env::temp_dir().join(format!(
+        let parent = test_temp_dir().join(format!(
             "fpasoterm-checkout-config-{}-{}",
             std::process::id(),
             now_id()
@@ -9812,7 +9820,7 @@ sandbox_mode = "danger-full-access"
 
     #[test]
     fn remote_review_does_not_move_existing_local_branches() {
-        let parent = env::temp_dir().join(format!(
+        let parent = test_temp_dir().join(format!(
             "fpasoterm-remote-isolation-{}-{}",
             std::process::id(),
             now_id()
