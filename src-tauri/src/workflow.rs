@@ -7306,7 +7306,20 @@ mod tests {
         ));
         let root = parent.join("project");
         fs::create_dir_all(&root).unwrap();
+        let isolated_excludes = parent.join("empty-global-excludes");
+        fs::write(&isolated_excludes, "").unwrap();
         run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &[
+                "config",
+                "--local",
+                "core.excludesFile",
+                &isolated_excludes.to_string_lossy(),
+            ],
+            false,
+        )
+        .unwrap();
         run_git(
             &root,
             &["config", "user.email", "test@example.invalid"],

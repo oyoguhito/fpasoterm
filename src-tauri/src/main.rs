@@ -11525,6 +11525,22 @@ fn diagnostics_log(app: AppHandle, message: String) {
     append_diagnostic(&app, &message);
 }
 
+// GUI-launched macOS apps do not necessarily inherit the PTY's UTF-8
+// locale. pbcopy/pbpaste otherwise choose a legacy encoding from the process
+// locale, while Rust and the renderer exchange UTF-8 strings.
+#[cfg(any(target_os = "macos", test))]
+fn configure_macos_clipboard_locale(command: &mut Command) {
+    command.env("LC_ALL", "en_US.UTF-8");
+    command.env("LC_CTYPE", "en_US.UTF-8");
+    command.env("LANG", "en_US.UTF-8");
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn decode_macos_clipboard_utf8(bytes: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(bytes)
+        .map_err(|error| format!("macOS clipboard output is not valid UTF-8: {error}"))
+}
+
 // Runs a clipboard read command and lets Unix builds use coreutils timeout when available.
 #[cfg(not(target_os = "windows"))]
 fn clipboard_read_output(program: &str, args: &[&str]) -> Result<Output, std::io::Error> {
@@ -11537,7 +11553,10 @@ fn clipboard_read_output(program: &str, args: &[&str]) -> Result<Output, std::io
         }
     }
 
-    Command::new(program).args(args).output()
+    let mut command = Command::new(program);
+    #[cfg(target_os = "macos")]
+    configure_macos_clipboard_locale(&mut command);
+    command.args(args).output()
 }
 
 // Attempts each command until one can read text from the OS clipboard.
@@ -11547,6 +11566,9 @@ fn read_clipboard_with_commands(commands: &[(&str, &[&str])]) -> Result<String, 
     for (program, args) in commands {
         match clipboard_read_output(program, args) {
             Ok(output) if output.status.success() => {
+                #[cfg(target_os = "macos")]
+                return decode_macos_clipboard_utf8(output.stdout);
+                #[cfg(not(target_os = "macos"))]
                 return Ok(String::from_utf8_lossy(&output.stdout).to_string());
             }
             Ok(output) => {
@@ -11844,7 +11866,10 @@ fn wait_for_clipboard_owner(
 fn write_clipboard_with_commands(commands: &[(&str, &[&str])], text: &str) -> Result<(), String> {
     let mut errors = Vec::new();
     for (program, args) in commands {
-        match Command::new(program)
+        let mut command = Command::new(program);
+        #[cfg(target_os = "macos")]
+        configure_macos_clipboard_locale(&mut command);
+        match command
             .args(*args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -13914,6 +13939,33 @@ locale = "en"
         ));
         assert!(!process_path_buffer_is_codex(b"/bin/zsh\0", 10));
         assert!(!process_path_buffer_is_codex(codex_path, -1));
+    }
+
+    #[test]
+    fn macos_clipboard_helpers_override_non_utf8_locales() {
+        let mut command = Command::new("pbcopy");
+        command.env("LC_ALL", "ja_JP.SJIS");
+        command.env("LC_CTYPE", "C");
+        command.env("LANG", "C");
+        configure_macos_clipboard_locale(&mut command);
+        let environment: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .map(|(key, value)| (key.to_os_string(), value.map(|value| value.to_os_string())))
+            .collect();
+        for key in ["LC_ALL", "LC_CTYPE", "LANG"] {
+            assert_eq!(
+                environment
+                    .get(std::ffi::OsStr::new(key))
+                    .and_then(|value| value.as_deref()),
+                Some(std::ffi::OsStr::new("en_US.UTF-8"))
+            );
+        }
+        let text = "指摘: 日本語と emoji 🐈";
+        assert_eq!(
+            decode_macos_clipboard_utf8(text.as_bytes().to_vec()).unwrap(),
+            text
+        );
+        assert!(decode_macos_clipboard_utf8(vec![0x8e, 0x77, 0x93, 0x45]).is_err());
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

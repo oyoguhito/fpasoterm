@@ -9,6 +9,8 @@
 - Fixed guided language selection and added visible-terminal text copying and
   complete screenshot-path copying.
 - Respected `--no-launch` for external Develop sessions.
+- Use a UTF-8 locale for macOS clipboard commands and reject invalid UTF-8
+  clipboard output instead of silently replacing characters.
 
 ## 1.8.3
 

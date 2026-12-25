@@ -36,6 +36,7 @@ vm.runInContext(source.slice(start, end), context);
 
   let screenClick;
   let screenTimer;
+  let menuClosed = false;
   const screenButton = { disabled: false, textContent: '', addEventListener: (_, fn) => { screenClick = fn; } };
   const screenContext = {
     terminalCopyVisibleButton: screenButton,
@@ -43,6 +44,7 @@ vm.runInContext(source.slice(start, end), context);
     effectiveUiLocale: () => 'ja',
     copyVisibleTerminalText: async () => { copied = 'visible review'; },
     showDiagnostic: () => {},
+    setWindowMenuOpen: (open) => { menuClosed = open === false; },
     setTimeout: (fn) => { screenTimer = fn; },
   };
   vm.createContext(screenContext);
@@ -53,10 +55,17 @@ vm.runInContext(source.slice(start, end), context);
   screenClick();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(copied, 'visible review');
-  assert.equal(screenButton.textContent, 'コピーしました');
+  assert.equal(menuClosed, true);
   assert.equal(screenButton.disabled, false);
   screenTimer();
   assert.equal(screenButton.textContent, '表示中のテキストをコピー');
+  menuClosed = false;
+  screenContext.copyVisibleTerminalText = async () => { throw new Error('clipboard unavailable'); };
+  screenClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(menuClosed, false);
+  assert.equal(screenButton.textContent, 'コピー失敗');
+  assert.equal(screenButton.disabled, false);
 
   let click;
   let timer;

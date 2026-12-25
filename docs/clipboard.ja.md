@@ -60,3 +60,11 @@ window menu の「表示中のテキストをコピー」と、Screenshot Show �
 WebView / native clipboard 書き込み経路を user gesture から呼び出します。自動テストでは viewport の
 範囲、折り返し行、長い日本語パス、コピー失敗時の表示を確認しています。ChromeOS の共有 clipboard と
 外部アプリ間の実機検証は未実施です。既存セッションを閉じずに作業したため、上記検証表の結果は更新していません。
+
+## macOS の文字コード
+
+macOS では `pbcopy` / `pbpaste` に限って `LC_ALL`、`LC_CTYPE`、`LANG` に
+`en_US.UTF-8` を指定します。アプリの起動元や PTY の locale、ユーザーの環境設定は変更しません。
+`pbpaste` の出力が UTF-8 として不正な場合は置換文字に変換せず、エラーとして扱います。
+この経路は自動テストで環境指定と UTF-8 検証を確認していますが、macOS 実機でのコピー・
+貼り付けは未検証です。

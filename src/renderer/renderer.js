@@ -8401,7 +8401,9 @@ terminalCopyVisibleButton?.addEventListener('click', () => {
   const button = terminalCopyVisibleButton;
   button.disabled = true;
   copyVisibleTerminalText().then(() => {
-    button.textContent = effectiveUiLocale() === 'ja' ? 'コピーしました' : 'Copied';
+    // Match the normal Copy action: return to the terminal so the user can
+    // immediately switch applications and paste. Keep errors visible below.
+    setWindowMenuOpen(false);
   }).catch((error) => {
     button.textContent = effectiveUiLocale() === 'ja' ? 'コピー失敗' : 'Copy failed';
     showDiagnostic(`visible terminal copy failed: ${error}`);
