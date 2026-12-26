@@ -2533,6 +2533,20 @@ fn develop_codex_command(codex: &str, cwd: &Path, options: &Options) -> String {
     command
 }
 
+// workflow tracks the spawned PID until the GUI is ready. On macOS, a
+// nested launch would otherwise detach once more and change the GUI PID.
+fn workflow_window_args(cwd: &Path, title: &str, command: &str) -> Vec<String> {
+    vec![
+        "--foreground".to_string(),
+        "--cwd".to_string(),
+        cwd.to_string_lossy().to_string(),
+        "--title".to_string(),
+        title.to_string(),
+        "--command".to_string(),
+        command.to_string(),
+    ]
+}
+
 fn launch_terminal(
     cwd: &Path,
     title: &str,
@@ -2543,7 +2557,7 @@ fn launch_terminal(
         .map_err(|error| format!("could not locate fpasoterm executable: {error}"))?;
     if dry_run {
         println!(
-            "{} --cwd {} --title {} --command {}",
+            "{} --foreground --cwd {} --title {} --command {}",
             executable.display(),
             shell_quote(&cwd.to_string_lossy()),
             shell_quote(title),
@@ -2562,14 +2576,7 @@ fn launch_terminal(
         process.env("FPASOTERM_SHELL", windows_workflow_powershell());
     }
     let child = process
-        .args([
-            "--cwd",
-            cwd.to_string_lossy().as_ref(),
-            "--title",
-            title,
-            "--command",
-            command,
-        ])
+        .args(workflow_window_args(cwd, title, command))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -7587,6 +7594,27 @@ mod tests {
             "keep me"
         );
         fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn workflow_window_launch_retains_the_spawned_gui_pid() {
+        let args = workflow_window_args(
+            Path::new("project with spaces"),
+            "Review",
+            "agent --interactive",
+        );
+        assert_eq!(
+            args,
+            [
+                "--foreground",
+                "--cwd",
+                "project with spaces",
+                "--title",
+                "Review",
+                "--command",
+                "agent --interactive"
+            ]
+        );
     }
 
     #[test]
