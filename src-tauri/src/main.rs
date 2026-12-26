@@ -3131,6 +3131,29 @@ fn broadcast_tile_request() -> Result<String, String> {
     ))
 }
 
+// Native monitor APIs report physical pixels. Prefer the work area, which
+// excludes the macOS menu bar and Dock (or the platform's taskbar).
+fn native_tile_area(
+    monitor_position: PhysicalPosition<i32>,
+    monitor_size: PhysicalSize<u32>,
+    work_position: PhysicalPosition<i32>,
+    work_size: PhysicalSize<u32>,
+) -> (PhysicalPosition<i32>, PhysicalSize<u32>, &'static str) {
+    let within = work_size.width > 0
+        && work_size.height > 0
+        && i64::from(work_position.x) >= i64::from(monitor_position.x)
+        && i64::from(work_position.y) >= i64::from(monitor_position.y)
+        && i64::from(work_position.x) + i64::from(work_size.width)
+            <= i64::from(monitor_position.x) + i64::from(monitor_size.width)
+        && i64::from(work_position.y) + i64::from(work_size.height)
+            <= i64::from(monitor_position.y) + i64::from(monitor_size.height);
+    if within {
+        (work_position, work_size, "native-work-area")
+    } else {
+        (monitor_position, monitor_size, "native-monitor-fallback")
+    }
+}
+
 #[tauri::command]
 // Collects live instance PIDs and writes a grid placement request for all of them.
 fn window_arrange(app: AppHandle, screen: Option<ArrangeScreen>) -> Result<String, String> {
@@ -3161,13 +3184,14 @@ fn window_arrange(app: AppHandle, screen: Option<ArrangeScreen>) -> Result<Strin
                 "renderer-available-scaled",
             )
         } else {
-            (
+            let work = monitor.work_area();
+            let (position, size, source) = native_tile_area(
                 *monitor.position(),
                 *monitor.size(),
-                monitor.scale_factor(),
-                1.0,
-                "native-monitor",
-            )
+                work.position,
+                work.size,
+            );
+            (position, size, monitor.scale_factor(), 1.0, source)
         };
     let mut instances = live_arrange_instances();
     let current_pid = std::process::id();
@@ -14454,6 +14478,24 @@ maxSourceBytes = 8388608
         fs::write(marker.with_extension("ready"), "current").unwrap();
         assert!(arrange_listener_ready(&marker));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn native_tile_area_respects_menu_bar_dock_and_negative_monitor_position() {
+        let position = PhysicalPosition::new(-1920, 0);
+        let size = PhysicalSize::new(1920, 1080);
+        let work_position = PhysicalPosition::new(-1920, 25);
+        let work_size = PhysicalSize::new(1920, 985);
+        let (actual_position, actual_size, source) =
+            native_tile_area(position, size, work_position, work_size);
+        assert_eq!(actual_position, work_position);
+        assert_eq!(actual_size, work_size);
+        assert_eq!(source, "native-work-area");
+        let (fallback_position, fallback_size, fallback_source) =
+            native_tile_area(position, size, work_position, PhysicalSize::new(0, 0));
+        assert_eq!(fallback_position, position);
+        assert_eq!(fallback_size, size);
+        assert_eq!(fallback_source, "native-monitor-fallback");
     }
 
     #[test]

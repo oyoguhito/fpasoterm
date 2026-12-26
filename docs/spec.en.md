@@ -57,7 +57,7 @@ The project icon is `extra/logo/fpasoterm.png`.
 
 When multiple instances are running, the titlebar window menu exposes
 `Tile (^t)`, `Ctrl+Shift+t`, and `fpasoterm --tile` invoke the same grid arrangement. Windows and
-X11 support native placement. Wayland compositors may reject application-
+X11 support native placement. CLI and workflow Tile use the OS work area, excluding elements such as the menu bar and Dock. Wayland compositors may reject application-
 controlled positions; the diagnostic log records the requested and actual
 positions in that case.
 
