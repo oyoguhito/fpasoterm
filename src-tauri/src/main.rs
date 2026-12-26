@@ -1550,6 +1550,7 @@ impl Default for AppState {
 
 impl Drop for InstanceMarker {
     fn drop(&mut self) {
+        let _ = fs::remove_file(self.path.with_extension("ready"));
         let _ = fs::remove_file(&self.path);
     }
 }
@@ -2547,6 +2548,7 @@ fn live_arrange_instances() -> Vec<ArrangeInstance> {
                 continue;
             };
             if !instance_marker_is_live(pid, &path) {
+                let _ = fs::remove_file(path.with_extension("ready"));
                 let _ = fs::remove_file(path);
                 continue;
             }
@@ -2617,12 +2619,14 @@ fn claim_instance_index(app: &AppHandle, title: &str) -> usize {
                     }
                 }
             } else {
+                let _ = fs::remove_file(path.with_extension("ready"));
                 let _ = fs::remove_file(&path);
             }
         }
     }
 
     let marker_path = dir.join(format!("{current_pid}.pid"));
+    let _ = fs::remove_file(marker_path.with_extension("ready"));
     let instance_number = highest_instance_number.saturating_add(1).max(1);
     let instance_index = instance_number - 1;
     let display_title = if instance_number == 1 {
@@ -2872,6 +2876,22 @@ fn close_request_path() -> PathBuf {
     cache_dir_path().join("close.json")
 }
 
+// A ready marker is tied to this particular instance, not just a reusable PID.
+fn arrange_listener_ready(marker_path: &Path) -> bool {
+    let instance_id = fs::read_to_string(marker_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| {
+            value
+                .get("instanceId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        });
+    instance_id.is_some_and(|id| {
+        fs::read_to_string(marker_path.with_extension("ready")).is_ok_and(|ready| ready == id)
+    })
+}
+
 // Listens for placement broadcasts while this process owns its instance marker.
 fn start_arrange_listener(app: AppHandle, marker_path: PathBuf, min_width: u32, min_height: u32) {
     std::thread::spawn(move || {
@@ -2888,6 +2908,20 @@ fn start_arrange_listener(app: AppHandle, marker_path: PathBuf, min_width: u32, 
             request_timestamp(&close_all_request_path()).unwrap_or_else(now_millis);
         let last_targeted_close_request =
             request_timestamp(&close_request_path()).unwrap_or_else(now_millis);
+        // Startup can take longer than the marker freshness limit. Refresh it
+        // before announcing readiness so another process does not discard it.
+        if let Ok(marker) = fs::read(&marker_path) {
+            if let Ok(mut file) = OpenOptions::new().write(true).open(&marker_path) {
+                let _ = file.write_all(&marker);
+            }
+        }
+        let instance_id = app.state::<AppState>().source_id.clone();
+        if let Err(error) = fs::write(marker_path.with_extension("ready"), instance_id) {
+            append_diagnostic(
+                &app,
+                &format!("failed to mark arrange listener ready: {error}"),
+            );
+        }
         loop {
             if !marker_path.exists() {
                 break;
@@ -3097,6 +3131,29 @@ fn broadcast_tile_request() -> Result<String, String> {
     ))
 }
 
+// Native monitor APIs report physical pixels. Prefer the work area, which
+// excludes the macOS menu bar and Dock (or the platform's taskbar).
+fn native_tile_area(
+    monitor_position: PhysicalPosition<i32>,
+    monitor_size: PhysicalSize<u32>,
+    work_position: PhysicalPosition<i32>,
+    work_size: PhysicalSize<u32>,
+) -> (PhysicalPosition<i32>, PhysicalSize<u32>, &'static str) {
+    let within = work_size.width > 0
+        && work_size.height > 0
+        && i64::from(work_position.x) >= i64::from(monitor_position.x)
+        && i64::from(work_position.y) >= i64::from(monitor_position.y)
+        && i64::from(work_position.x) + i64::from(work_size.width)
+            <= i64::from(monitor_position.x) + i64::from(monitor_size.width)
+        && i64::from(work_position.y) + i64::from(work_size.height)
+            <= i64::from(monitor_position.y) + i64::from(monitor_size.height);
+    if within {
+        (work_position, work_size, "native-work-area")
+    } else {
+        (monitor_position, monitor_size, "native-monitor-fallback")
+    }
+}
+
 #[tauri::command]
 // Collects live instance PIDs and writes a grid placement request for all of them.
 fn window_arrange(app: AppHandle, screen: Option<ArrangeScreen>) -> Result<String, String> {
@@ -3127,13 +3184,14 @@ fn window_arrange(app: AppHandle, screen: Option<ArrangeScreen>) -> Result<Strin
                 "renderer-available-scaled",
             )
         } else {
-            (
+            let work = monitor.work_area();
+            let (position, size, source) = native_tile_area(
                 *monitor.position(),
                 *monitor.size(),
-                monitor.scale_factor(),
-                1.0,
-                "native-monitor",
-            )
+                work.position,
+                work.size,
+            );
+            (position, size, monitor.scale_factor(), 1.0, source)
         };
     let mut instances = live_arrange_instances();
     let current_pid = std::process::id();
@@ -11525,6 +11583,22 @@ fn diagnostics_log(app: AppHandle, message: String) {
     append_diagnostic(&app, &message);
 }
 
+// GUI-launched macOS apps do not necessarily inherit the PTY's UTF-8
+// locale. pbcopy/pbpaste otherwise choose a legacy encoding from the process
+// locale, while Rust and the renderer exchange UTF-8 strings.
+#[cfg(any(target_os = "macos", test))]
+fn configure_macos_clipboard_locale(command: &mut Command) {
+    command.env("LC_ALL", "en_US.UTF-8");
+    command.env("LC_CTYPE", "en_US.UTF-8");
+    command.env("LANG", "en_US.UTF-8");
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn decode_macos_clipboard_utf8(bytes: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(bytes)
+        .map_err(|error| format!("macOS clipboard output is not valid UTF-8: {error}"))
+}
+
 // Runs a clipboard read command and lets Unix builds use coreutils timeout when available.
 #[cfg(not(target_os = "windows"))]
 fn clipboard_read_output(program: &str, args: &[&str]) -> Result<Output, std::io::Error> {
@@ -11537,7 +11611,10 @@ fn clipboard_read_output(program: &str, args: &[&str]) -> Result<Output, std::io
         }
     }
 
-    Command::new(program).args(args).output()
+    let mut command = Command::new(program);
+    #[cfg(target_os = "macos")]
+    configure_macos_clipboard_locale(&mut command);
+    command.args(args).output()
 }
 
 // Attempts each command until one can read text from the OS clipboard.
@@ -11547,6 +11624,9 @@ fn read_clipboard_with_commands(commands: &[(&str, &[&str])]) -> Result<String, 
     for (program, args) in commands {
         match clipboard_read_output(program, args) {
             Ok(output) if output.status.success() => {
+                #[cfg(target_os = "macos")]
+                return decode_macos_clipboard_utf8(output.stdout);
+                #[cfg(not(target_os = "macos"))]
                 return Ok(String::from_utf8_lossy(&output.stdout).to_string());
             }
             Ok(output) => {
@@ -11844,7 +11924,10 @@ fn wait_for_clipboard_owner(
 fn write_clipboard_with_commands(commands: &[(&str, &[&str])], text: &str) -> Result<(), String> {
     let mut errors = Vec::new();
     for (program, args) in commands {
-        match Command::new(program)
+        let mut command = Command::new(program);
+        #[cfg(target_os = "macos")]
+        configure_macos_clipboard_locale(&mut command);
+        match command
             .args(*args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -13916,6 +13999,33 @@ locale = "en"
         assert!(!process_path_buffer_is_codex(codex_path, -1));
     }
 
+    #[test]
+    fn macos_clipboard_helpers_override_non_utf8_locales() {
+        let mut command = Command::new("pbcopy");
+        command.env("LC_ALL", "ja_JP.SJIS");
+        command.env("LC_CTYPE", "C");
+        command.env("LANG", "C");
+        configure_macos_clipboard_locale(&mut command);
+        let environment: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .map(|(key, value)| (key.to_os_string(), value.map(|value| value.to_os_string())))
+            .collect();
+        for key in ["LC_ALL", "LC_CTYPE", "LANG"] {
+            assert_eq!(
+                environment
+                    .get(std::ffi::OsStr::new(key))
+                    .and_then(|value| value.as_deref()),
+                Some(std::ffi::OsStr::new("en_US.UTF-8"))
+            );
+        }
+        let text = "指摘: 日本語と emoji 🐈";
+        assert_eq!(
+            decode_macos_clipboard_utf8(text.as_bytes().to_vec()).unwrap(),
+            text
+        );
+        assert!(decode_macos_clipboard_utf8(vec![0x8e, 0x77, 0x93, 0x45]).is_err());
+    }
+
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn wayland_utf8_clipboard_type_is_detected_without_case_sensitivity() {
@@ -14350,6 +14460,42 @@ maxSourceBytes = 8388608
             &manifest.replace("8388608", "1023")
         )
         .is_err());
+    }
+
+    #[test]
+    fn arrange_listener_readiness_matches_instance_identity() {
+        let dir = std::env::temp_dir().join(format!(
+            "fpasoterm-ready-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("123.pid");
+        fs::write(&marker, r#"{"instanceId":"current"}"#).unwrap();
+        assert!(!arrange_listener_ready(&marker));
+        fs::write(marker.with_extension("ready"), "old-instance").unwrap();
+        assert!(!arrange_listener_ready(&marker));
+        fs::write(marker.with_extension("ready"), "current").unwrap();
+        assert!(arrange_listener_ready(&marker));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn native_tile_area_respects_menu_bar_dock_and_negative_monitor_position() {
+        let position = PhysicalPosition::new(-1920, 0);
+        let size = PhysicalSize::new(1920, 1080);
+        let work_position = PhysicalPosition::new(-1920, 25);
+        let work_size = PhysicalSize::new(1920, 985);
+        let (actual_position, actual_size, source) =
+            native_tile_area(position, size, work_position, work_size);
+        assert_eq!(actual_position, work_position);
+        assert_eq!(actual_size, work_size);
+        assert_eq!(source, "native-work-area");
+        let (fallback_position, fallback_size, fallback_source) =
+            native_tile_area(position, size, work_position, PhysicalSize::new(0, 0));
+        assert_eq!(fallback_position, position);
+        assert_eq!(fallback_size, size);
+        assert_eq!(fallback_source, "native-monitor-fallback");
     }
 
     #[test]

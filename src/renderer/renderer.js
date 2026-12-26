@@ -27,6 +27,7 @@ const pluginCatalogUpdatesOnlyButton = document.getElementById('plugin-catalog-u
 const pluginCatalogSearchStatusElement = document.getElementById('plugin-catalog-search-status');
 const terminalLogShowSelectedButton = document.getElementById('terminal-log-show-selected');
 const screenScreenshotOpenSelectedButton = document.getElementById('screen-screenshot-open-selected');
+const screenScreenshotCopyPathButton = document.getElementById('screen-screenshot-copy-path');
 const screenScreenshotDeleteSelectedButton = document.getElementById('screen-screenshot-delete-selected');
 const screenScreenshotDeleteAllButton = document.getElementById('screen-screenshot-delete-all');
 const screenVideoOpenSelectedButton = document.getElementById('screen-video-open-selected');
@@ -106,6 +107,7 @@ const pluginLoadedVersionsButton = document.getElementById('plugin-loaded-versio
 const terminalKillButton = document.getElementById('terminal-kill');
 const terminalResetButton = document.getElementById('terminal-reset');
 const terminalCopyButton = document.getElementById('terminal-copy');
+const terminalCopyVisibleButton = document.getElementById('terminal-copy-visible');
 const terminalPasteButton = document.getElementById('terminal-paste');
 const terminalPasteLocalButton = document.getElementById('terminal-paste-local');
 const terminalCopyLastOsc52Button = document.getElementById('terminal-copy-last-osc52');
@@ -452,6 +454,8 @@ let terminalLogConfirmReturnFocus = null;
 let screenScreenshotSaving = false;
 let screenScreenshotFeedback = '';
 let screenScreenshotFeedbackTimer = null;
+let screenshotCopyPathFeedbackTimer = null;
+let terminalCopyVisibleFeedbackTimer = null;
 // Screen video capture is intentionally separate from terminal text logging.
 // MediaRecorder payloads are serialized by recordingWriteChain so native file
 // writes remain ordered even when Blob conversion is asynchronous.
@@ -699,6 +703,8 @@ function menuText() {
       language: '表示言語',
       automatic: '自動（システム）',
       copy: 'コピー',
+      copyVisible: '表示中のテキストをコピー',
+      copyScreenshotPath: 'パスをコピー',
       paste: '貼り付け',
       pasteLocal: 'Linux / OS のクリップボードを貼り付け',
       plugins: 'プラグイン',
@@ -733,6 +739,8 @@ function menuText() {
     language: 'Language',
     automatic: 'Automatic (System)',
     copy: 'Copy',
+    copyVisible: 'Copy Visible Text',
+    copyScreenshotPath: 'Copy Path',
     paste: 'Paste',
     pasteLocal: 'Paste local clipboard',
     plugins: 'Plugins',
@@ -775,6 +783,14 @@ function applyUiLocale() {
   if (pluginCatalogButton) pluginCatalogButton.textContent = labels.catalog;
   if (pluginLoadedVersionsButton) pluginLoadedVersionsButton.textContent = labels.loadedPlugins;
   if (terminalPasteLocalButton) terminalPasteLocalButton.textContent = labels.pasteLocal;
+  if (terminalCopyVisibleButton) {
+    terminalCopyVisibleButton.textContent = labels.copyVisible;
+    terminalCopyVisibleButton.setAttribute('aria-label', labels.copyVisible);
+  }
+  if (screenScreenshotCopyPathButton) {
+    screenScreenshotCopyPathButton.textContent = labels.copyScreenshotPath;
+    screenScreenshotCopyPathButton.setAttribute('aria-label', labels.copyScreenshotPath);
+  }
   if (windowActionsMenuToggleButton) windowActionsMenuToggleButton.textContent = labels.window;
   if (uiLocaleAutoButton) {
     uiLocaleAutoButton.textContent = labels.automatic;
@@ -2394,6 +2410,35 @@ async function copyTerminalSelection() {
   const copiedLength = await writeClipboardText(text);
   showDiagnostic(`selection copied bytes=${copiedLength}`);
   return copiedLength;
+}
+
+// Copy exactly the current viewport, including alternate-screen TUIs such as
+// coding agents. Soft-wrapped rows are joined; off-screen scrollback is not
+// included. A user gesture is required before writing to the host clipboard.
+function visibleTerminalText(terminal) {
+  const buffer = terminal?.buffer?.active;
+  if (!buffer || !Number.isInteger(terminal.rows) || terminal.rows < 1) return '';
+  const first = Number.isInteger(buffer.viewportY) ? buffer.viewportY : buffer.baseY;
+  if (!Number.isInteger(first) || first < 0) return '';
+  const lines = [];
+  for (let row = 0; row < terminal.rows; row += 1) {
+    const line = buffer.getLine(first + row);
+    if (!line) continue;
+    const next = buffer.getLine(first + row + 1);
+    const content = line.translateToString(!(row + 1 < terminal.rows && next?.isWrapped));
+    if (line.isWrapped && lines.length) lines[lines.length - 1] += content;
+    else lines.push(content);
+  }
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  return lines.join('\n');
+}
+
+async function copyVisibleTerminalText() {
+  const value = visibleTerminalText(term);
+  if (!value.trim()) throw new Error('No visible terminal text to copy');
+  const length = await writeClipboardText(value);
+  showDiagnostic(`visible terminal text copied bytes=${length}`);
+  return length;
 }
 
 // Copies a terminal link without opening it. This keeps OSC 8 URLs and paths
@@ -5069,6 +5114,7 @@ function diagnosticsPanelFocusItems() {
     pluginCatalogUpdatesOnlyButton,
     terminalLogShowSelectedButton,
     screenScreenshotOpenSelectedButton,
+    screenScreenshotCopyPathButton,
     screenScreenshotDeleteSelectedButton,
     screenScreenshotDeleteAllButton,
     screenVideoOpenSelectedButton,
@@ -7323,9 +7369,11 @@ function setScreenVideoPickerVisible(visible) {
 // Video Show prevents a binary media action from displaying or deleting a
 // screenshot, and makes the available action clear to keyboard users.
 function setScreenScreenshotPickerVisible(visible) {
+  diagnosticsElement?.classList.toggle('wrap-long-paths', visible);
   for (const element of [
     screenScreenshotSelectElement,
     screenScreenshotOpenSelectedButton,
+    screenScreenshotCopyPathButton,
     screenScreenshotDeleteSelectedButton,
     screenScreenshotDeleteAllButton,
   ]) {
@@ -7712,6 +7760,9 @@ function renderScreenScreenshotViewer() {
   diagnosticsPathElement.textContent = path;
   if (screenScreenshotOpenSelectedButton) {
     screenScreenshotOpenSelectedButton.disabled = !path;
+  }
+  if (screenScreenshotCopyPathButton) {
+    screenScreenshotCopyPathButton.disabled = !path;
   }
   if (screenScreenshotDeleteSelectedButton) {
     screenScreenshotDeleteSelectedButton.disabled = !path;
@@ -8136,6 +8187,26 @@ screenScreenshotOpenSelectedButton?.addEventListener('click', () => {
   });
 });
 
+screenScreenshotCopyPathButton?.addEventListener('click', () => {
+  const path = screenScreenshotSelectElement?.value || '';
+  if (!path) return;
+  const button = screenScreenshotCopyPathButton;
+  button.disabled = true;
+  writeClipboardText(path).then(() => {
+    button.textContent = effectiveUiLocale() === 'ja' ? 'コピーしました' : 'Copied';
+  }).catch((error) => {
+    button.textContent = effectiveUiLocale() === 'ja' ? 'コピー失敗' : 'Copy failed';
+    showDiagnostic(`screenshot path copy failed: ${error}`);
+  }).finally(() => {
+    button.disabled = !screenScreenshotSelectElement?.value;
+    clearTimeout(screenshotCopyPathFeedbackTimer);
+    screenshotCopyPathFeedbackTimer = setTimeout(() => {
+      button.textContent = menuText().copyScreenshotPath;
+      screenshotCopyPathFeedbackTimer = null;
+    }, 2000);
+  });
+});
+
 screenScreenshotDeleteSelectedButton?.addEventListener('click', () => {
   deleteSelectedScreenScreenshot().catch((error) => {
     showDiagnostic(`screen screenshot selected delete failed: ${error}`);
@@ -8330,6 +8401,26 @@ terminalCopyButton.addEventListener('click', () => {
   copyTerminalSelection().catch((error) => {
     showDiagnostic(`terminal menu copy failed: ${error}`);
   }).finally(() => setWindowMenuOpen(false));
+});
+
+terminalCopyVisibleButton?.addEventListener('click', () => {
+  const button = terminalCopyVisibleButton;
+  button.disabled = true;
+  copyVisibleTerminalText().then(() => {
+    // Match the normal Copy action: return to the terminal so the user can
+    // immediately switch applications and paste. Keep errors visible below.
+    setWindowMenuOpen(false);
+  }).catch((error) => {
+    button.textContent = effectiveUiLocale() === 'ja' ? 'コピー失敗' : 'Copy failed';
+    showDiagnostic(`visible terminal copy failed: ${error}`);
+  }).finally(() => {
+    button.disabled = false;
+    clearTimeout(terminalCopyVisibleFeedbackTimer);
+    terminalCopyVisibleFeedbackTimer = setTimeout(() => {
+      button.textContent = menuText().copyVisible;
+      terminalCopyVisibleFeedbackTimer = null;
+    }, 2000);
+  });
 });
 
 terminalPasteButton.addEventListener('click', () => {

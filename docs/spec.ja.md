@@ -13,7 +13,8 @@ fpasoterm は、ChromeOS Linux での日本語入力を重視したデスクト�
 - terminal clipboard integration は選択した terminal text の copy、multiplexer からの OSC 52 copy request、paste shortcut の backend OS clipboard fallback 経由送信を処理します。
 - terminal output logging は fpasoterm が受け取る PTY stream から一般的な terminal control sequence を除去して記録します。自動生成 log 名には titlebar title と timestamp を含めます。fpasoterm は split-pane を認識しないため、pane 単位の log は tmux、screen、byobu、herdr などの multiplexer 側に委ねます。
 - 画面video recordingは別の本体経路です。直接の`Log → Video Start` menu clickでは、WebViewのScreen Capture APIがあればOS pickerで選択したsurfaceを録画します。macOSでは毎回fpasoterm windowを選ぶことで、後からterminalからpluginへ切り替わった内容、canvas、plugin controls、native popupを一つのrecordingに記録します。picker APIがない場合は、狭いnative commandがfpasoterm自身のwindowだけを取得してからrender済みpluginまたはterminal canvasへfallbackします。MediaRecorderが利用可能ならbounded WebMまたはMP4 chunkを、利用できなければPNG frameを狭いTauri commandで送ります。後者はRust backendがanimated GIFへencodeします。automatic captureやterminal output/pluginからのcapture requestは受け付けません。
-- screenshotは明示的な`Log → Screenshot`操作として別途保存します。表示中のterminal canvasまたはreview済みRDP/noVNC pluginの前面canvasだけを、設定済みlog directory配下へ上限付きPNGとして保存します。OSのdisplay pickerは使わず、他applicationはcaptureしません。`Log → Screenshot Show`は同directory配下の`screenshot-*.png`だけを一覧・openし、確認後に削除します。
+- window menu の「表示中のテキストをコピー」は、選択操作なしで現在見えている terminal のテキストを clipboard に送ります。画面外の scrollback は含みません。Copilot などの alternate screen にも対応します。
+- screenshotは明示的な`Log → Screenshot`操作として別途保存します。表示中のterminal canvasまたはreview済みRDP/noVNC pluginの前面canvasだけを、設定済みlog directory配下へ上限付きPNGとして保存します。OSのdisplay pickerは使わず、他applicationはcaptureしません。`Log → Screenshot Show`は同directory配下の`screenshot-*.png`だけを一覧・openし、確認後に削除します。一覧の「パスをコピー」は選択した画像の完全な保存パスをコピーします。
 
 ## ChromeOS Linux の入力方針
 
@@ -49,7 +50,7 @@ npm install -g fpasoterm
 
 複数の fpasoterm を起動している場合、titlebar の window menu にある
 `Tile (^t)`、`Ctrl+Shift+t`、または `fpasoterm --tile` で格子状に配置できます。Windows と
-X11 では native placement を使用します。Wayland compositor が位置変更を
+X11 では native placement を使用します。CLI と workflow の Tile は、OS が返すメニューバーや Dock などを除いた作業領域に配置します。Wayland compositor が位置変更を
 拒否した場合は、diagnostics に要求位置と実際の位置を記録します。
 
 起動中instanceはcache markerを定期更新します。Tileのwindow件数とtitle suffix採番では、更新が停止したmarkerを除外します。Tileは2 windowを2x1、4 windowを2x2、8 windowを4x2、9 windowを3x3、10 windowを5x2の安定したgridへ配置します。同じbase titleの追加windowは、現在起動中の最大suffixの次の番号を使います。

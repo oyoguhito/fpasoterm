@@ -1027,6 +1027,7 @@ body {
 
 #terminal-log-show-selected,
 #screen-screenshot-open-selected,
+#screen-screenshot-copy-path,
 #screen-screenshot-delete-selected,
 #screen-screenshot-delete-all,
 #screen-video-open-selected,
@@ -1145,6 +1146,11 @@ body {
   font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   resize: none;
   white-space: pre;
+}
+
+#diagnostics.wrap-long-paths {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 #font-glyph-preview,

@@ -202,7 +202,7 @@ menu and its prompts, plus Codex review summaries/findings, are written in
 Japanese. Choosing Japanese from option **8) Language** redraws the same menu
 in Japanese immediately. Outside
 fpasoterm, option **8) Language** saves the equivalent local preference for
-the project. `auto` follows the OS locale; `en` and `ja` are explicit.
+the project. `auto` checks `LC_ALL`, `LC_MESSAGES`, `LC_CTYPE`, `LANG`, and `FPASOTERM_LOCALE` in order, then the OS locale; `en` and `ja` are explicit.
 
 ## First-time setup
 
@@ -478,3 +478,9 @@ both the config and workflow state untouched; compare the current file with its
 backup, reconcile the intended changes, and then run `restore` again. `restore`
 does not delete worktrees; use Git's normal worktree inspection and removal
 commands after confirming that those worktrees are clean.
+
+Guided menu **12** opens the most recent Develop launched by this workflow, regardless of the current directory. The project, branch and agent category are stored in `~/.fpasoterm/recent-develop.json`; launch the desired workflow once first. Delete that file to clear the location. Older sessions are not discovered automatically.
+
+Guided menu **13** opens an existing or new Develop worktree with GitHub Copilot CLI (`copilot`), Google Antigravity CLI (`agy`), Ollama + OpenCode (`ollama launch opencode`), or a user-supplied shell command such as a Grok CLI. Creating a workflow also prepares the existing workflow-managed Codex configuration, but does not require Codex authentication or launch. Install and authenticate the desired tool separately. Confirm the command and directory, then select the model and any existing session inside that tool. Sessions are not transferred between agents. Menus **3** and **9** also allow these external agents for Review. If a branch entered in menu 9 also has a saved local workflow, choose explicitly between the origin branch and the local workflow; the latter uses its saved base. For a dirty Develop worktree you can explicitly create a Review snapshot of the current tracked files and non-ignored untracked files. Ignored files are excluded; the original branch, HEAD and staging area remain unchanged. A dedicated `refs/fpasoterm/review-snapshots/` Git ref retains each snapshot. The workflow neither pushes nor automatically deletes these refs; commands such as `git push --mirror` can push them, including their captured contents. Stop editing while a snapshot is created. Conflicts, submodules, nested repositories, assume-unchanged and skip-worktree entries are not supported. Copilot and Antigravity receive the review prompt automatically when you specify a model or choose their default with Enter. Enter `s` to choose the model inside the tool and paste the displayed prompt yourself. Ollama and custom commands also use the displayed prompt. External reviews are interactive; agent permissions apply, read-only behavior is not enforced, and results are not automatically captured or handed off. Check repository configuration and tool permissions, especially when reviewing an untrusted branch or PR. Menus 5, 6 and 10 remain specific to Codex records. Copy external Review results from the agent itself; menu 10 cannot copy them.
+
+Availability, platform support and charges depend on the tool, account, plan and model. Ollama also offers cloud models: explicitly select a local model for local inference. See the [Copilot plans](https://docs.github.com/en/copilot/get-started/plans), [Copilot CLI requirements](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli), [Antigravity documentation](https://antigravity.google/docs/getting-started/), and [Ollama quickstart](https://docs.ollama.com/quickstart).

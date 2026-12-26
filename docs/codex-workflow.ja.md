@@ -67,7 +67,7 @@ Guided のプロジェクト選択では候補番号、`b` によるディレク
 
 リモート由来の workflow では、取得元の設定による MCP サーバー起動を防ぐため、Git が追跡する `.codex/config.toml` や出所を確認できない設定があれば Codex の起動を拒否します。旧 workflow の設定が追跡対象でなく、保存済みハッシュと一致する場合は、内容を worktree 内の workflow 記録へ退避して続行します。取得元の設定を分離してレビューする機能は未対応です。
 
-Guided の **7「状態を表示」** は、選んだプロジェクトの Codex 設定ファイルに記載された値、保存済み workflow の Develop / Review の場所、Review の起動待ち・実行中・完了・中断または失敗、記録されたモデルを確認する読み取り専用の操作です。削除された worktree も「見つかりません」と表示します。Review が完了していれば **10** で結果をコピーし、中断していれば **5** で再開できます。ここに表示する設定ファイルの値は Review の実効権限を表すものではありません。
+Guided の **7「状態を表示」** は、選んだプロジェクトの Codex 設定ファイルに記載された値、保存済み workflow の Develop / Review の場所、Review の起動待ち・実行中・完了・中断または失敗、記録されたモデルを確認する読み取り専用の操作です。削除された worktree も「見つかりません」と表示します。Codex の Review が完了していれば **10** で結果をコピーし、中断していれば **5** で再開できます。外部エージェントの Review 結果はメニュー 10 からコピーできず、各ツールの画面からコピーします。外部エージェントの場合はエージェント名と起動時に指定したモデルを表示します。ツール内で選んだ実際のモデルは取得できません。ここに表示する設定ファイルの値は Review の実効権限を表すものではありません。
 
 新しい worktree は、元プロジェクトと同じ親の `fpasoterm-worktrees/<プロジェクト名>/` に作成します。たとえば PR 99 は `review-pr-99-<識別子>/review`、開発ブランチは `develop-<ブランチ名>-<識別子>/develop` です。既存の旧形式のディレクトリは移動せず、そのまま再利用します。Guided 7 では実際のパスと checkout 中のブランチまたは detached commit を確認できます。
 
@@ -180,7 +180,7 @@ terminal が必要です。script や CI では以降に記載する command を
 `fpasoterm` 内から起動する場合はtitlebar menuの **Language** で選んだ`ui.locale`が
 `FPASOTERM_LOCALE`としてshellへ渡されます。`ja`ではguided menuと入力prompt、Codex reviewのsummary/findingを
 日本語で表示します。**8) 表示言語** で日本語を選ぶと、同じmenuを直ちに日本語で再表示します。terminal外から起動した場合も、menuの **8) 表示言語** でprojectごとのlocal設定を
-保存できます。`auto`はOS localeを使い、`en`/`ja`は明示指定です。
+保存できます。保存した言語は端末から引き継いだ言語設定より優先され、`--locale` はその両方より優先されます。保存に失敗した場合も現在のメニューには選択を適用します。`auto` は `LC_ALL`、`LC_MESSAGES`、`LC_CTYPE`、`LANG`、`FPASOTERM_LOCALE` の順に対応する言語を調べ、次に OS locale を使います。`en`/`ja` は明示指定です。
 
 ## 初回設定
 
@@ -354,6 +354,56 @@ fpasoterm workflow resume \
 
 新しい Develop window は `codex --cd <develop-worktree> resume --last` を実行します。
 そのため `--last` が他 project の session を誤って選ぶことを防げます。
+
+Guided メニューの **12** は起動ディレクトリに関係なく、最後にこの workflow から
+開いた Develop のプロジェクトと branch を表示します。Codex の場合は確認後に再開し、
+他のエージェントの場合はエージェント選択を表示します。場所は `~/.fpasoterm/recent-develop.json`
+に保存されます。最初に一度メニュー 2、4 または 13 で対象を開いてください。過去の session を
+自動で探索する機能ではありません。ファイルを削除すると記録を消せます。
+
+### Codex 以外の開発エージェント
+
+Guided メニュー **13** で既存 workflow または新しい branch を選び、Develop worktree で
+以下を起動できます。新規作成時は既存の workflow 作成処理により Codex 設定ファイルも準備しますが、Codex の認証や起動は不要です。各 CLI を別途インストールし、対応 OS と認証を確認してください。
+
+- GitHub Copilot CLI (`copilot`)
+- Google Antigravity CLI (`agy`)
+- Ollama + OpenCode (`ollama launch opencode`)
+- その他の shell コマンド（Grok CLI 等、使用するツールの指示に従って入力）
+
+コマンドとディレクトリを確認後に起動します。各ツールで session、モデル、認証、操作権限を
+選択してください。中断した session は各ツールの画面から選びます。workflow は別のツール間で
+会話履歴を移行しません。
+
+メニュー **3**（保存済み workflow のレビュー）と **9**（GitHub branch / PR のレビュー）でも
+Codex、Copilot、Antigravity、Ollama + OpenCode、その他のコマンドを選べます。メニュー 9 で入力した branch が
+保存済みのローカル workflow にもある場合は、GitHub の origin とローカルのどちらをレビューするか選べます。
+ローカルを選ぶと保存済みの比較先を使用します。未コミットまたは未追跡の変更がある場合は、
+Review 用 snapshot の作成を選べます。snapshot には追跡済みファイルの現在の内容と、無視対象でない
+未追跡ファイルが含まれ、無視対象は含まれません。作成中は編集を止めてください。元の branch、
+HEAD、staging area は変更せず、専用の Git ref `refs/fpasoterm/review-snapshots/` に snapshot を
+保持します。workflow はこの ref を自動送信・自動削除しませんが、`git push --mirror` では送信対象に
+なるため、snapshot に含まれるファイルに注意してください。submodule・入れ子の Git repository、競合、assume-unchanged / skip-worktree のある場合は
+snapshot を作成できません。Copilot / Antigravity はモデル名を指定するか、Enter で既定モデルを選ぶと、
+固定した比較元・対象 commit を含む Review 依頼文を自動送信します。起動後にツール内でモデルを
+選ぶ場合は `s` を入力し、表示された依頼文をコピーして送信してください。Ollama とその他の
+コマンドでも依頼文の入力が必要です。
+
+外部エージェントの Review は対話型です。workflow は実行中の Review worktree の更新を防ぎますが、
+各ツールによるファイル変更やコマンド実行を強制的に禁止するものではありません。特に未確認の
+branch / PR では、リポジトリの設定、MCP やツール実行の権限を確認してください。結果は各ツールの
+画面・履歴で扱い、workflow は自動保存・feedback 送信をしません。メニュー 5、6、10 は Codex の
+記録用です。外部セッションは対応するツール内で再開してください。
+
+料金と利用可能なモデルは提供者・アカウント・契約によって異なります。無料枠、利用上限、
+課金設定を各サービスで確認してください。Ollama でもクラウドモデルを選ぶことができるため、
+ローカルで利用する場合はローカルモデルと設定を確認してください。Intel Mac を含む OS 対応は
+各ツールの対応バージョンに依存します。
+
+参考: [Copilot のプラン](https://docs.github.com/en/copilot/get-started/plans)、
+[Copilot CLI のインストール要件](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli)、
+[Antigravity の開始方法](https://antigravity.google/docs/getting-started/)、
+[Ollama の開始方法](https://docs.ollama.com/quickstart)。
 
 `status` は local workflow config と記録済み worktree path を表示します。GUI window を開かずに
 worktree 作成・同期だけを行う場合は `--no-launch`、変更せず command を確認する場合は `--dry-run`

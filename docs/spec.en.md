@@ -10,7 +10,7 @@ fpasoterm is a desktop terminal application focused on Japanese input in ChromeO
 - xterm.js renders the terminal UI in the renderer process.
 - portable-pty creates the shell-backed pseudoterminal in the Rust backend.
 - The renderer communicates with the backend through narrow Tauri commands and events.
-- Terminal clipboard integration copies selected terminal text, handles OSC 52 copy requests from multiplexers, and sends paste shortcuts through a backend OS clipboard fallback.
+- Terminal clipboard integration copies selected terminal text, handles OSC 52 copy requests from multiplexers, and sends paste shortcuts through a backend OS clipboard fallback. The window menu can also copy the visible terminal viewport as text, including alternate-screen TUIs, without selecting text; it does not include off-screen scrollback.
 - Terminal output logging records the PTY stream that fpasoterm receives after removing common terminal control sequences for readability. Automatic log names include the titlebar title and timestamp. Pane-specific logging is delegated to multiplexers such as tmux, screen, byobu, or herdr because fpasoterm does not implement split-pane awareness.
 - Screen video recording is a separate built-in path. A direct `Log → Video Start` menu click uses the WebView Screen Capture API and OS picker when available. On macOS, the user selects the fpasoterm window at every start so later terminal-to-plugin changes, controls, native popups, and its canvas remain in one recording; when that picker API is absent, a narrow native command captures only fpasoterm's own window before a rendered plugin or terminal fallback is used. MediaRecorder emits bounded WebM or MP4 chunks when available. Without MediaRecorder, the renderer submits bounded PNG frames and the Rust backend encodes an animated GIF. Narrow Tauri commands append data to a matching local file. It does not capture automatically or accept a capture request from terminal output or plugins.
 - Screenshots are a separate explicit `Log → Screenshot` action. They save only the visible terminal canvas or front reviewed RDP/noVNC canvas as a bounded PNG under the configured log directory; they do not invoke an operating-system display picker or capture another application. `Log → Screenshot Show` lists, opens, and—after confirmation—removes only `screenshot-*.png` files under that directory.
@@ -57,7 +57,7 @@ The project icon is `extra/logo/fpasoterm.png`.
 
 When multiple instances are running, the titlebar window menu exposes
 `Tile (^t)`, `Ctrl+Shift+t`, and `fpasoterm --tile` invoke the same grid arrangement. Windows and
-X11 support native placement. Wayland compositors may reject application-
+X11 support native placement. CLI and workflow Tile use the OS work area, excluding elements such as the menu bar and Dock. Wayland compositors may reject application-
 controlled positions; the diagnostic log records the requested and actual
 positions in that case.
 
@@ -120,3 +120,5 @@ The diagnostics and log panel textareas use the same `Ctrl+Shift+c` copy path as
 - fpasoterm does not reproduce terminal multiplexer features such as pane/session lifecycle, layout management, command orchestration, or multiplexer-specific configuration.
 - fpasoterm does not reproduce TUI editor features such as buffers, editing commands, language tooling, or editor-specific configuration; it maintains compatibility with Vim, Emacs, Fresh, Helix, and similar tools.
 - fpasoterm does not add general convenience workflows to the core when they can be implemented as a local plugin.
+
+The screenshot list offers **Copy Path**, which copies the selected image’s complete filesystem path even when it is too long for the toolbar.
