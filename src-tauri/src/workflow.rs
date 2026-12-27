@@ -1566,7 +1566,7 @@ fn start_locked(root: &Path, options: &Options) -> Result<(), String> {
             }
         }
     }
-    if options.source_ref.is_none() {
+    if options.source_ref.is_none() && options.external_review.is_none() {
         ensure_config(root, options)?;
     } else {
         exclude_remote_review_artifacts(root, options.dry_run)?;
@@ -1746,7 +1746,7 @@ fn start_locked(root: &Path, options: &Options) -> Result<(), String> {
         verify_worktree(&review, root, "Review worktree")?;
     }
     if !options.dry_run {
-        if workflow.remote_source.is_none() {
+        if workflow.remote_source.is_none() && options.external_review.is_none() {
             let source_config = root.join(".codex/config.toml");
             let develop_config = develop.join(".codex/config.toml");
             if develop_config.exists() {
@@ -1980,19 +1980,29 @@ fn preserve_generated_agents_for_checkout(
 }
 
 fn preserve_generated_config_for_checkout(
+    root: &Path,
     workflow: &Workflow,
     review: &Path,
     revision: &str,
     dry_run: bool,
 ) -> Result<Option<PathBuf>, String> {
-    if workflow.remote_source.is_some() {
-        return Ok(None);
-    }
-    let Some(expected) = workflow.review_config_sha256.as_deref() else {
-        return Ok(None);
-    };
     let config = review.join(".codex/config.toml");
-    if !config_matches_hash(&config, expected) {
+    let managed_hash = if workflow.remote_source.is_some() {
+        read_state(root)?
+            .config
+            .map(|config| config.managed_content_sha256)
+    } else {
+        None
+    };
+    if ![
+        workflow.review_config_sha256.as_deref(),
+        managed_hash.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|hash| !hash.is_empty())
+    .any(|hash| config_matches_hash(&config, hash))
+    {
         return Ok(None);
     }
     if !command_text(
@@ -2341,9 +2351,13 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
         preserve_remote_config_before_checkout(root, &workflow, &review)?;
     }
     let mut preserved = Vec::new();
-    if let Some(saved) =
-        preserve_generated_config_for_checkout(&workflow, &review, &review_ref, options.dry_run)?
-    {
+    if let Some(saved) = preserve_generated_config_for_checkout(
+        root,
+        &workflow,
+        &review,
+        &review_ref,
+        options.dry_run,
+    )? {
         preserved.push((review.join(".codex/config.toml"), saved));
     }
     match preserve_generated_agents_for_checkout(&review, &review_ref, options.dry_run) {
@@ -2377,7 +2391,12 @@ fn sync_review_locked(root: &Path, options: &Options) -> Result<(), String> {
     if !options.dry_run {
         guard_review_refresh(&workflow, true)?;
     }
-    if !options.dry_run && workflow.remote_source.is_none() {
+    if !options.dry_run && workflow.remote_source.is_none() && options.external_review.is_none() {
+        // A workflow first created for an external Review intentionally has
+        // no Codex configuration. Prepare it when Codex is later selected.
+        if !root.join(".codex/config.toml").exists() {
+            ensure_config(root, options)?;
+        }
         let config_created = ensure_generated_worktree_config(
             root,
             &review,
@@ -3951,6 +3970,27 @@ fn external_review_command(agent: &ExternalReview, prompt: &str) -> Result<Strin
     Ok(command)
 }
 
+#[cfg(not(windows))]
+fn external_review_unix_process(
+    command: &str,
+    custom: bool,
+    active_shell: Option<&std::ffi::OsStr>,
+) -> Command {
+    let shell = if custom {
+        active_shell
+            .filter(|shell| !shell.is_empty())
+            .unwrap_or_else(|| std::ffi::OsStr::new("sh"))
+    } else {
+        std::ffi::OsStr::new("sh")
+    };
+    let mut process = Command::new(shell);
+    if custom && active_shell.is_some_and(|value| !value.is_empty()) {
+        process.arg("-i");
+    }
+    process.args(["-c", command]);
+    process
+}
+
 fn capture_external_review(root: &Path, options: &Options) -> Result<(), String> {
     let branch = require_branch(options)?;
     let mut agent = options
@@ -4021,9 +4061,10 @@ fn capture_external_review(root: &Path, options: &Options) -> Result<(), String>
     };
     #[cfg(not(windows))]
     let mut process = {
-        let mut c = Command::new("sh");
-        c.args(["-c", &command]);
-        c
+        let active_shell = env::var_os("FPASOTERM_ACTIVE_SHELL")
+            .filter(|value| !value.is_empty())
+            .or_else(|| env::var_os("SHELL").filter(|value| !value.is_empty()));
+        external_review_unix_process(&command, agent.agent == "custom", active_shell.as_deref())
     };
     let result = process.current_dir(&review).status();
     status["inProgress"] = json!(false);
@@ -7500,6 +7541,173 @@ mod tests {
         fs::remove_dir_all(parent).unwrap();
     }
 
+    fn external_review_config_test_repo(name: &str) -> (PathBuf, PathBuf) {
+        let parent = test_temp_dir().join(format!(
+            "fpasoterm-external-config-{name}-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let root = parent.join("project");
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "-b", "main"], false).unwrap();
+        run_git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            false,
+        )
+        .unwrap();
+        run_git(&root, &["config", "user.name", "Test"], false).unwrap();
+        fs::write(root.join("file"), "base").unwrap();
+        run_git(&root, &["add", "file"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "base"], false).unwrap();
+        (parent, root)
+    }
+
+    fn test_external_agent() -> Option<ExternalReview> {
+        Some(ExternalReview {
+            agent: "copilot".to_string(),
+            model: None,
+            command: None,
+            manual_prompt: false,
+        })
+    }
+
+    #[test]
+    fn external_review_bootstrap_does_not_modify_or_check_source_codex_config() {
+        let (parent, root) = external_review_config_test_repo("bootstrap");
+        let config = root.join(".codex/config.toml");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(&config, "user modified configuration\n").unwrap();
+        let mut state = WorkflowState::default();
+        state.config = Some(ManagedConfig {
+            path: config.to_string_lossy().into_owned(),
+            created: false,
+            backup_path: None,
+            managed_content_sha256: sha256("previous configuration"),
+            updated_at: String::new(),
+        });
+        write_state(&root, &state, false).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("feature/bootstrap".to_string());
+        options.external_review = test_external_agent();
+        options.launch = false;
+        start(&root, &options).unwrap();
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            "user modified configuration\n"
+        );
+        let workflow = workflow_from_state(&root, "feature/bootstrap").unwrap();
+        assert!(!Path::new(&workflow.review)
+            .join(".codex/config.toml")
+            .exists());
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn codex_review_can_follow_an_external_only_workflow() {
+        let (parent, root) = external_review_config_test_repo("switch-to-codex");
+        let mut options = Options::defaults();
+        options.branch = Some("feature/switch".to_string());
+        options.external_review = test_external_agent();
+        options.launch = false;
+        start(&root, &options).unwrap();
+        assert!(!root.join(".codex/config.toml").exists());
+        sync_review(&root, &options).unwrap();
+        options.external_review = None;
+        sync_review(&root, &options).unwrap();
+        let workflow = workflow_from_state(&root, "feature/switch").unwrap();
+        assert!(root.join(".codex/config.toml").is_file());
+        assert!(Path::new(&workflow.review)
+            .join(".codex/config.toml")
+            .is_file());
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn external_local_review_keeps_tracked_codex_config_without_matching_generated_hash() {
+        let (parent, root) = external_review_config_test_repo("local");
+        let mut options = Options::defaults();
+        options.branch = Some("feature/config".to_string());
+        options.launch = false;
+        start(&root, &options).unwrap();
+        let workflow = workflow_from_state(&root, "feature/config").unwrap();
+        let develop = PathBuf::from(&workflow.develop);
+        let review = PathBuf::from(&workflow.review);
+        fs::write(
+            develop.join(".codex/config.toml"),
+            "project-specific setting = true\n",
+        )
+        .unwrap();
+        run_git(&develop, &["add", "-f", ".codex/config.toml"], false).unwrap();
+        run_git(&develop, &["commit", "-qm", "track project config"], false).unwrap();
+        options.external_review = test_external_agent();
+        sync_review(&root, &options).unwrap();
+        assert_eq!(
+            fs::read_to_string(review.join(".codex/config.toml")).unwrap(),
+            "project-specific setting = true\n"
+        );
+        options.external_review = None;
+        assert!(sync_review(&root, &options).is_err());
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn external_remote_review_preserves_only_proven_generated_config_before_checkout() {
+        let (parent, root) = external_review_config_test_repo("remote");
+        run_git(&root, &["checkout", "-qb", "incoming"], false).unwrap();
+        fs::create_dir_all(root.join(".codex")).unwrap();
+        fs::write(root.join(".codex/config.toml"), "incoming config\n").unwrap();
+        run_git(&root, &["add", "-f", ".codex/config.toml"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "track config"], false).unwrap();
+        run_git(&root, &["checkout", "-q", "main"], false).unwrap();
+        let mut options = Options::defaults();
+        options.branch = Some("review/remote/branch/test".to_string());
+        options.source_ref = Some("refs/heads/incoming".to_string());
+        options.external_review = test_external_agent();
+        options.launch = false;
+        start(&root, &options).unwrap();
+        let workflow = workflow_from_state(&root, options.branch.as_deref().unwrap()).unwrap();
+        let review = PathBuf::from(&workflow.review);
+        let mut state = read_state(&root).unwrap();
+        state.config = Some(ManagedConfig {
+            path: String::new(),
+            created: false,
+            backup_path: None,
+            managed_content_sha256: sha256("known legacy config\n"),
+            updated_at: String::new(),
+        });
+        write_state(&root, &state, false).unwrap();
+        let mut exclude = OpenOptions::new()
+            .append(true)
+            .open(root.join(".git/info/exclude"))
+            .unwrap();
+        writeln!(exclude, "/.codex/config.toml").unwrap();
+        fs::create_dir_all(review.join(".codex")).unwrap();
+        fs::write(review.join(".codex/config.toml"), "user config\n").unwrap();
+        assert!(sync_review(&root, &options).is_err());
+        assert_eq!(
+            fs::read_to_string(review.join(".codex/config.toml")).unwrap(),
+            "user config\n"
+        );
+        fs::write(review.join(".codex/config.toml"), "known legacy config\n").unwrap();
+        sync_review(&root, &options).unwrap();
+        assert_eq!(
+            fs::read_to_string(review.join(".codex/config.toml")).unwrap(),
+            "incoming config\n"
+        );
+        let archived = review.join(".codex/fpasoterm-agent-workflow/migrated-configs");
+        let files: Vec<_> = fs::read_dir(archived)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            fs::read_to_string(&files[0]).unwrap(),
+            "known legacy config\n"
+        );
+        fs::remove_dir_all(parent).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn external_review_claims_reservation_and_runs_in_review_worktree() {
@@ -7614,6 +7822,33 @@ mod tests {
                 "--command",
                 "agent --interactive"
             ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_external_review_uses_active_shell() {
+        use std::ffi::OsStr;
+        let custom = external_review_unix_process(
+            "set -x NAME value; agent",
+            true,
+            Some(OsStr::new("/usr/bin/fish")),
+        );
+        assert_eq!(custom.get_program(), OsStr::new("/usr/bin/fish"));
+        assert_eq!(
+            custom.get_args().collect::<Vec<_>>(),
+            vec![
+                OsStr::new("-i"),
+                OsStr::new("-c"),
+                OsStr::new("set -x NAME value; agent")
+            ]
+        );
+        let builtin =
+            external_review_unix_process("copilot", false, Some(OsStr::new("/usr/bin/fish")));
+        assert_eq!(builtin.get_program(), OsStr::new("sh"));
+        assert_eq!(
+            builtin.get_args().collect::<Vec<_>>(),
+            vec![OsStr::new("-c"), OsStr::new("copilot")]
         );
     }
 

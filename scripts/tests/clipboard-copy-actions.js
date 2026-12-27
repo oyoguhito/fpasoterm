@@ -28,6 +28,25 @@ vm.createContext(context);
 vm.runInContext(source.slice(start, end), context);
 
 (async () => {
+  // Use the actual bundled xterm buffer: a double-width character wrapping
+  // from the final column leaves an empty cell, unlike a typed space.
+  const { Terminal } = require('../../src/renderer/vendor/xterm/xterm.js');
+  async function actualTerminalText(input, cols) {
+    const terminal = new Terminal({ cols, rows: 4, allowProposedApi: true });
+    try {
+      await new Promise((resolve) => terminal.write(input, resolve));
+      return context.visibleTerminalText(terminal);
+    } finally {
+      terminal.dispose();
+    }
+  }
+  assert.equal(await actualTerminalText('abcd日本', 5), 'abcd日本');
+  assert.equal(await actualTerminalText('abc日本', 5), 'abc日本');
+  assert.equal(await actualTerminalText('abc 日本', 5), 'abc 日本');
+  assert.equal(await actualTerminalText('abc  日本', 5), 'abc  日本');
+  assert.equal(await actualTerminalText('abcde日本', 5), 'abcde日本');
+  assert.equal(await actualTerminalText('abcde f', 5), 'abcde f');
+
   await context.copyVisibleTerminalText();
   assert.equal(copied, 'レビュー: /a/very/long/path.png\n指摘: 確認が必要');
   assert.ok(!copied.includes('off-screen secret'));

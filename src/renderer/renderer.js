@@ -2425,7 +2425,16 @@ function visibleTerminalText(terminal) {
     const line = buffer.getLine(first + row);
     if (!line) continue;
     const next = buffer.getLine(first + row + 1);
-    const content = line.translateToString(!(row + 1 < terminal.rows && next?.isWrapped));
+    const wraps = row + 1 < terminal.rows && next?.isWrapped;
+    // A width-two glyph that cannot fit in the final column wraps with an
+    // empty placeholder cell. Preserve real spaces (whose getChars() is " ").
+    const lastCell = wraps ? line.getCell?.(terminal.cols - 1) : null;
+    const nextCell = wraps ? next.getCell?.(0) : null;
+    const widePlaceholder = lastCell?.getChars() === '' && lastCell?.getWidth() === 1
+      && nextCell?.getWidth() === 2;
+    const content = widePlaceholder
+      ? line.translateToString(false, 0, terminal.cols - 1)
+      : line.translateToString(!wraps);
     if (line.isWrapped && lines.length) lines[lines.length - 1] += content;
     else lines.push(content);
   }

@@ -8706,6 +8706,9 @@ fn terminal_start(
     // xterm-256color terminfo entry so TUI applications choose their truecolor path.
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "fpasoterm");
+    // The workflow runs inside this PTY and needs the same shell when it
+    // starts a custom interactive Review command.
+    command.env("FPASOTERM_ACTIVE_SHELL", &shell);
     command.env("FPASOTERM_LOCALE", configured_ui_locale(&config.config));
     // Windows ConPTY discards Kitty's APC graphics stream before xterm.js can
     // parse it. Give child applications a per-terminal authenticated loopback
