@@ -385,12 +385,12 @@ HEAD、staging area は変更せず、専用の Git ref `refs/fpasoterm/review-s
 保持します。workflow はこの ref を自動送信・自動削除しませんが、`git push --mirror` では送信対象に
 なるため、snapshot に含まれるファイルに注意してください。submodule・入れ子の Git repository、競合、assume-unchanged / skip-worktree のある場合は
 snapshot を作成できません。Copilot / Antigravity はモデル名を指定するか、Enter で既定モデルを選ぶと、
-固定した比較元・対象 commit を含む Review 依頼文を自動送信します。起動後にツール内でモデルを
+固定した比較元・対象 commit と、そのマージベースからの三点指定差分（`git diff base...commit`）を含む Review 依頼文を自動送信します。起動後にツール内でモデルを
 選ぶ場合は `s` を入力し、表示された依頼文をコピーして送信してください。Ollama とその他の
 コマンドでも依頼文の入力が必要です。Unix 系で指定したカスタム Review コマンドは、その Review 端末に設定されたシェルで実行します。
 外部 Review では追跡済みの Codex 設定を変更せず、Codex 用の一致検査を行いません。
 
-外部エージェントの Review は対話型です。workflow は実行中の Review worktree の更新を防ぎますが、
+外部エージェントの Review は対話型です。Unix 系では Ctrl+C 後もエージェントが動いている間は監視を続け、workflow は実行中の Review worktree の更新を防ぎますが、
 各ツールによるファイル変更やコマンド実行を強制的に禁止するものではありません。特に未確認の
 branch / PR では、リポジトリの設定、MCP やツール実行の権限を確認してください。結果は各ツールの
 画面・履歴で扱い、workflow は自動保存・feedback 送信をしません。メニュー 5、6、10 は Codex の

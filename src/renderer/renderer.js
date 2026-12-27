@@ -455,6 +455,7 @@ let screenScreenshotSaving = false;
 let screenScreenshotFeedback = '';
 let screenScreenshotFeedbackTimer = null;
 let screenshotCopyPathFeedbackTimer = null;
+let screenshotCopyPathInProgress = false;
 let terminalCopyVisibleFeedbackTimer = null;
 // Screen video capture is intentionally separate from terminal text logging.
 // MediaRecorder payloads are serialized by recordingWriteChain so native file
@@ -7750,6 +7751,12 @@ async function refreshScreenScreenshotList(selectedPath = '') {
   return items;
 }
 
+function updateScreenshotCopyPathButton() {
+  if (screenScreenshotCopyPathButton) {
+    screenScreenshotCopyPathButton.disabled = screenshotCopyPathInProgress || !screenScreenshotSelectElement?.value;
+  }
+}
+
 // Keeps PNG images inside fpasoterm rather than opening a file:// URL in an
 // external browser. ChromeOS cannot always reopen Crostini/FUSE paths there.
 function renderScreenScreenshotViewer() {
@@ -7770,9 +7777,7 @@ function renderScreenScreenshotViewer() {
   if (screenScreenshotOpenSelectedButton) {
     screenScreenshotOpenSelectedButton.disabled = !path;
   }
-  if (screenScreenshotCopyPathButton) {
-    screenScreenshotCopyPathButton.disabled = !path;
-  }
+  updateScreenshotCopyPathButton();
   if (screenScreenshotDeleteSelectedButton) {
     screenScreenshotDeleteSelectedButton.disabled = !path;
   }
@@ -8198,16 +8203,18 @@ screenScreenshotOpenSelectedButton?.addEventListener('click', () => {
 
 screenScreenshotCopyPathButton?.addEventListener('click', () => {
   const path = screenScreenshotSelectElement?.value || '';
-  if (!path) return;
+  if (!path || screenshotCopyPathInProgress) return;
   const button = screenScreenshotCopyPathButton;
-  button.disabled = true;
+  screenshotCopyPathInProgress = true;
+  updateScreenshotCopyPathButton();
   writeClipboardText(path).then(() => {
     button.textContent = effectiveUiLocale() === 'ja' ? 'コピーしました' : 'Copied';
   }).catch((error) => {
     button.textContent = effectiveUiLocale() === 'ja' ? 'コピー失敗' : 'Copy failed';
     showDiagnostic(`screenshot path copy failed: ${error}`);
   }).finally(() => {
-    button.disabled = !screenScreenshotSelectElement?.value;
+    screenshotCopyPathInProgress = false;
+    updateScreenshotCopyPathButton();
     clearTimeout(screenshotCopyPathFeedbackTimer);
     screenshotCopyPathFeedbackTimer = setTimeout(() => {
       button.textContent = menuText().copyScreenshotPath;

@@ -231,6 +231,7 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
             | "--external-agent"
             | "--external-model"
             | "--external-command"
+            | "--external-command-b64"
             | "--review-model"
             | "--review-effort"
             | "--develop-model"
@@ -266,15 +267,29 @@ fn parse_args(args: &[String]) -> Result<(Option<String>, Options), String> {
                             .ok_or("--external-agent must precede --external-model")?
                             .model = Some(value.clone());
                     }
-                    "--external-command" => {
-                        if value.trim().is_empty() || value.contains(['\r', '\n']) {
+                    "--external-command" | "--external-command-b64" => {
+                        let command = if item == "--external-command-b64" {
+                            if value.len() > 131072 {
+                                return Err("External Review command is too long".to_string());
+                            }
+                            let bytes = base64::engine::general_purpose::STANDARD
+                                .decode(value)
+                                .map_err(|_| {
+                                    "Invalid encoded external Review command".to_string()
+                                })?;
+                            String::from_utf8(bytes)
+                                .map_err(|_| "External Review command is not UTF-8".to_string())?
+                        } else {
+                            value.clone()
+                        };
+                        if command.trim().is_empty() || command.contains(['\r', '\n', '\0']) {
                             return Err("Invalid external Review command".to_string());
                         }
                         options
                             .external_review
                             .as_mut()
                             .ok_or("--external-agent must precede --external-command")?
-                            .command = Some(value.clone());
+                            .command = Some(command);
                     }
                     "--review-model" => {
                         options.review_override = true;
@@ -3900,7 +3915,10 @@ fn open_external_review(
         args.push("--external-manual-prompt".to_string());
     }
     if let Some(command) = &agent.command {
-        args.extend(["--external-command".to_string(), command.clone()]);
+        args.extend([
+            "--external-command-b64".to_string(),
+            base64::engine::general_purpose::STANDARD.encode(command.as_bytes()),
+        ]);
     }
     let title = format!(
         "{} {} - Review",
@@ -3920,9 +3938,9 @@ fn open_external_review(
 }
 
 fn external_review_prompt(base: &str, commit: &str, locale: &str) -> String {
-    format!("{}\nBase: {base}\nReview commit: {commit}", text(locale,
-        "Review the committed changes between the base and review commit for actionable defects and regressions. Read files and Git history as needed. Do not modify files, commit, publish, or perform destructive commands. Report findings with severity and file/line references, then summarize remaining risks.",
-        "base と review commit の差分をレビューし、実際に修正が必要な不具合や退行を探してください。必要に応じてファイルと Git 履歴を読み取ってください。ファイル変更、commit、公開、破壊的コマンドは行わないでください。重要度とファイル・行番号を添えて指摘し、残るリスクをまとめてください。"))
+    format!("{}\nBase: {base}\nReview commit: {commit}\nGit diff: git diff {base}...{commit}", text(locale,
+        "Review the committed changes from the merge base to the review commit using the three-dot Git diff below. Find actionable defects and regressions. Read files and Git history as needed. Do not modify files, commit, publish, or perform destructive commands. Report findings with severity and file/line references, then summarize remaining risks.",
+        "以下の三点指定 git diff で base と review commit のマージベースから review commit までの差分をレビューし、実際に修正が必要な不具合や退行を探してください。必要に応じてファイルと Git 履歴を読み取ってください。ファイル変更、commit、公開、破壊的コマンドは行わないでください。重要度とファイル・行番号を添えて指摘し、残るリスクをまとめてください。"))
 }
 
 fn external_review_autosends(agent: &ExternalReview) -> bool {
@@ -3991,6 +4009,42 @@ fn external_review_unix_process(
     process
 }
 
+// Keep the supervisor alive while the terminal delivers Ctrl+C to the whole
+// foreground process group. Caught signals are reset to default in exec'd
+// children, so the agent still receives SIGINT normally.
+#[cfg(unix)]
+struct ReviewInterruptGuard {
+    previous: libc::sigaction,
+}
+#[cfg(unix)]
+extern "C" fn review_interrupt_handler(_: libc::c_int) {}
+#[cfg(unix)]
+impl ReviewInterruptGuard {
+    fn install() -> Result<Self, String> {
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            let mut previous: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = review_interrupt_handler as *const () as libc::sighandler_t;
+            libc::sigemptyset(&mut action.sa_mask);
+            if libc::sigaction(libc::SIGINT, &action, &mut previous) != 0 {
+                return Err(format!(
+                    "Cannot monitor interrupted Review: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+            Ok(Self { previous })
+        }
+    }
+}
+#[cfg(unix)]
+impl Drop for ReviewInterruptGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::sigaction(libc::SIGINT, &self.previous, std::ptr::null_mut());
+        }
+    }
+}
+
 fn capture_external_review(root: &Path, options: &Options) -> Result<(), String> {
     let branch = require_branch(options)?;
     let mut agent = options
@@ -4039,6 +4093,8 @@ fn capture_external_review(root: &Path, options: &Options) -> Result<(), String>
     let locale = effective_locale(root, options.locale.as_ref());
     let instruction = external_review_prompt(&base, &commit, &locale);
     let command = external_review_command(&agent, &instruction)?;
+    #[cfg(unix)]
+    let _interrupt_guard = ReviewInterruptGuard::install()?;
     status["launching"] = json!(false);
     status["inProgress"] = json!(true);
     status["pid"] = json!(std::process::id());
@@ -7823,6 +7879,154 @@ mod tests {
                 "agent --interactive"
             ]
         );
+    }
+
+    #[test]
+    fn external_review_prompt_uses_three_dot_merge_base_diff() {
+        let (parent, root) = external_review_config_test_repo("merge-base");
+        run_git(&root, &["checkout", "-qb", "feature"], false).unwrap();
+        fs::write(root.join("feature-only"), "feature").unwrap();
+        run_git(&root, &["add", "feature-only"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "feature change"], false).unwrap();
+        let commit = command_text("git", &["rev-parse", "HEAD"], &root).unwrap();
+        run_git(&root, &["checkout", "-q", "main"], false).unwrap();
+        fs::write(root.join("base-only"), "base").unwrap();
+        run_git(&root, &["add", "base-only"], false).unwrap();
+        run_git(&root, &["commit", "-qm", "base change"], false).unwrap();
+        let base = command_text("git", &["rev-parse", "HEAD"], &root).unwrap();
+        let prompt = external_review_prompt(&base, &commit, "ja");
+        assert!(prompt.contains(&format!("git diff {base}...{commit}")));
+        assert!(prompt.contains("マージベース"));
+        let changed = command_text(
+            "git",
+            &["diff", "--name-only", &format!("{base}...{commit}")],
+            &root,
+        )
+        .unwrap();
+        assert_eq!(changed, "feature-only");
+        fs::remove_dir_all(parent).unwrap();
+        let manual = external_review_next_steps(
+            &ExternalReview {
+                agent: "custom".to_string(),
+                model: None,
+                command: Some("agent".to_string()),
+                manual_prompt: true,
+            },
+            "base123",
+            "commit456",
+            "en",
+        );
+        assert!(manual.contains("git diff base123...commit456"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn encoded_external_command_round_trips_through_fish() {
+        let fish = match env::var_os("FPASOTERM_TEST_FISH") {
+            Some(path) => PathBuf::from(path),
+            None => match Command::new("sh").args(["-c", "command -v fish"]).output() {
+                Ok(output) if output.status.success() => {
+                    PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
+                }
+                _ => {
+                    eprintln!("fish unavailable; skipping fish round trip");
+                    return;
+                }
+            },
+        };
+        let fish_data = test_temp_dir().join(format!(
+            "fpasoterm-fish-data-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        fs::create_dir_all(&fish_data).unwrap();
+        let original = r"printf '%s' 'a\\b\c'";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(original.as_bytes());
+        let output = Command::new(&fish)
+            .env("XDG_DATA_HOME", &fish_data)
+            .args(["-c", &format!("printf %s {}", shell_quote(&encoded))])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let received = String::from_utf8(output.stdout).unwrap();
+        let args = [
+            "capture-external-review",
+            "--external-agent",
+            "custom",
+            "--external-command-b64",
+            &received,
+        ]
+        .map(str::to_string);
+        let (_, parsed) = parse_args(&args).unwrap();
+        let recovered = parsed.external_review.unwrap().command.unwrap();
+        assert_eq!(recovered, original);
+        let actual = external_review_unix_process(&recovered, true, Some(fish.as_os_str()))
+            .env("XDG_DATA_HOME", &fish_data)
+            .output()
+            .unwrap();
+        let expected = external_review_unix_process(original, true, Some(fish.as_os_str()))
+            .env("XDG_DATA_HOME", &fish_data)
+            .output()
+            .unwrap();
+        assert!(
+            actual.status.success(),
+            "{}",
+            String::from_utf8_lossy(&actual.stderr)
+        );
+        assert_eq!(actual.stdout, expected.stdout);
+        assert!(!actual.stdout.is_empty());
+        fs::remove_dir_all(fish_data).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_review_supervisor_survives_group_interrupt_until_child_exits() {
+        use std::os::unix::process::CommandExt;
+        if let Some(path) = env::var_os("FPASOTERM_TEST_SIGINT_READY") {
+            let _guard = ReviewInterruptGuard::install().unwrap();
+            let result = Command::new("sh")
+                .arg("-c")
+                .arg("trap '' INT; printf ready > \"$1\"; sleep 2")
+                .arg("sh")
+                .arg(path)
+                .status()
+                .unwrap();
+            assert!(result.success());
+            return;
+        }
+        let ready = test_temp_dir().join(format!(
+            "fpasoterm-sigint-{}-{}",
+            std::process::id(),
+            now_id()
+        ));
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "workflow::tests::external_review_supervisor_survives_group_interrupt_until_child_exits", "--nocapture"])
+            .env("FPASOTERM_TEST_SIGINT_READY", &ready)
+            .process_group(0)
+            .spawn().unwrap();
+        for _ in 0..100 {
+            if ready.exists() {
+                break;
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("test child exited early: {status}");
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        if !ready.exists() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("test child did not become ready");
+        }
+        let pgid = i32::try_from(child.id()).unwrap();
+        assert_eq!(unsafe { libc::kill(-pgid, libc::SIGINT) }, 0);
+        thread::sleep(Duration::from_millis(100));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "supervisor exited while agent was running"
+        );
+        assert!(child.wait().unwrap().success());
+        let _ = fs::remove_file(ready);
     }
 
     #[cfg(unix)]

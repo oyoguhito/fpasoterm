@@ -101,10 +101,15 @@ vm.runInContext(source.slice(start, end), context);
     writeClipboardText: async (value) => { if (copyFailure) throw new Error('clipboard unavailable'); copied = value; },
     showDiagnostic: () => {},
     screenshotCopyPathFeedbackTimer: null,
+    screenshotCopyPathInProgress: false,
     clearTimeout: () => {},
     setTimeout: (fn) => { timer = fn; return 1; },
   };
   vm.createContext(pathContext);
+  const updateStart = source.indexOf('function updateScreenshotCopyPathButton()');
+  const updateEnd = source.indexOf('// Keeps PNG images', updateStart);
+  assert.ok(updateStart >= 0 && updateEnd > updateStart);
+  vm.runInContext(source.slice(updateStart, updateEnd), pathContext);
   const handlerStart = source.indexOf("screenScreenshotCopyPathButton?.addEventListener('click'");
   const handlerEnd = source.indexOf("screenScreenshotDeleteSelectedButton?.addEventListener('click'", handlerStart);
   assert.ok(handlerStart >= 0 && handlerEnd > handlerStart);
@@ -116,7 +121,25 @@ vm.runInContext(source.slice(start, end), context);
   assert.equal(button.disabled, false);
   timer();
   assert.equal(button.textContent, 'パスをコピー');
+  let resolveWrite;
+  let calls = 0;
+  pathContext.writeClipboardText = (value) => {
+    calls += 1;
+    copied = value;
+    return new Promise((resolve) => { resolveWrite = resolve; });
+  };
+  click();
+  assert.equal(button.disabled, true);
+  pathContext.screenScreenshotSelectElement.value = '/new/path.png';
+  pathContext.updateScreenshotCopyPathButton();
+  assert.equal(button.disabled, true);
+  click();
+  assert.equal(calls, 1);
+  resolveWrite();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(button.disabled, false);
   copyFailure = true;
+  pathContext.writeClipboardText = async () => { throw new Error('clipboard unavailable'); };
   click();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(button.textContent, 'コピー失敗');
