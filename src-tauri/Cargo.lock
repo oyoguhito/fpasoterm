@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "fpasoterm"
-version = "1.8.3"
+version = "1.8.4"
 dependencies = [
  "base64 0.22.1",
  "cc",

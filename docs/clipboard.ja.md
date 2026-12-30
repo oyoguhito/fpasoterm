@@ -53,3 +53,18 @@ Diagnostics の `terminal paste source=...` は fpasoterm が採用した reader
 `wl-paste --list-types` と X11 の `TARGETS` は提供 format を確認できますが、異なる clipboard owner 間でどちらが新しいかまでは示しません。安全な test marker だけで結果を記録してください。Crostiniでは`xclip`の書込みがexit 0でもChromeOS/Chrome shared clipboardへ反映されないことがあるため、終了statusだけでhost側へのcopy成功とは判定しません。現在、外部 application→herdr の Paste は成功しているため、fpasoterm の Paste とherdr paneへの入力は調査対象ではありません。OSC 52 は local clipboard integration の一律な置換として有効化しません。terminal output は data であり、自動的に trusted clipboard authority にはなりません。
 
 本件から導いた herdr upstream 向け実装提案は、[明示herdr CopyをOSC 52へmirrorする提案](herdr-clipboard-mirroring-proposal.ja.md)を参照してください。
+
+## 追加操作の検証状況
+
+window menu の「表示中のテキストをコピー」と、Screenshot Show の「パスをコピー」は、既存の
+WebView / native clipboard 書き込み経路を user gesture から呼び出します。自動テストでは viewport の
+範囲、折り返し行、長い日本語パス、コピー失敗時の表示を確認しています。ChromeOS の共有 clipboard と
+外部アプリ間の実機検証は未実施です。既存セッションを閉じずに作業したため、上記検証表の結果は更新していません。
+
+## macOS の文字コード
+
+macOS では `pbcopy` / `pbpaste` に限って `LC_ALL`、`LC_CTYPE`、`LANG` に
+`en_US.UTF-8` を指定します。アプリの起動元や PTY の locale、ユーザーの環境設定は変更しません。
+`pbpaste` の出力が UTF-8 として不正な場合は置換文字に変換せず、エラーとして扱います。
+この経路は自動テストで環境指定と UTF-8 検証を確認していますが、macOS 実機でのコピー・
+貼り付けは未検証です。
