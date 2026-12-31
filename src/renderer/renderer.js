@@ -972,6 +972,14 @@ async function refreshSshfsMountStatus() {
   }
 }
 
+// Keep enough space to start a selection before the first terminal cell.
+function updateTerminalSelectionPadding() {
+  const width = term?.dimensions?.css?.cell?.width;
+  if (terminalElement && Number.isFinite(width) && width > 0) {
+    terminalElement.style.setProperty('--terminal-selection-padding', `${Math.max(5, Math.ceil(width))}px`);
+  }
+}
+
 // Fits xterm.js to the available element size and resizes the PTY.
 function fitAndResize() {
   if (!fitAddon || !term) {
@@ -980,6 +988,7 @@ function fitAndResize() {
 
   const beforeCols = term.cols;
   const beforeRows = term.rows;
+  updateTerminalSelectionPadding();
   fitAddon.fit();
   const size = terminalPtySize();
   showDebugDiagnostic(
@@ -3346,6 +3355,7 @@ function applyWindowAppearance() {
   const titlebarColor = windowConfig.titlebarColor || fallbackConfig.window.titlebarColor;
   document.documentElement.style.background = background;
   document.body.style.background = background;
+  updateTerminalGutterBackground();
   document.title = title;
   if (windowTitleElement) {
     windowTitleElement.textContent = title;
@@ -3401,6 +3411,14 @@ function terminalThemeWithOpacity(terminalConfig) {
   return theme;
 }
 
+function updateTerminalGutterBackground() {
+  const theme = terminalThemeWithOpacity(appConfig.terminal || {});
+  document.documentElement.style.setProperty(
+    '--terminal-gutter-background',
+    theme.background || fallbackConfig.terminal.theme.background,
+  );
+}
+
 // Applies runtime terminal options that xterm.js supports changing after open.
 function applyTerminalAppearance() {
   if (!term) {
@@ -3423,6 +3441,7 @@ function applyTerminalAppearance() {
     }
   }
   term.options.theme = terminalThemeWithOpacity(terminalConfig);
+  updateTerminalGutterBackground();
   scheduleDeferredFitAndResize();
 }
 
@@ -6124,7 +6143,11 @@ function drawTerminalBufferTextFallback(context, terminalRect) {
     return false;
   }
   const terminalConfig = appConfig?.terminal || {};
-  const cellHeight = terminalRect.height / rows;
+  const screenRect = terminalElement.querySelector('.xterm-screen')?.getBoundingClientRect();
+  const screenUsable = screenRect && screenRect.width > 0 && screenRect.height > 0;
+  const screenLeft = screenUsable ? screenRect.left - terminalRect.left : 0;
+  const screenTop = screenUsable ? screenRect.top - terminalRect.top : 0;
+  const cellHeight = (screenUsable ? screenRect.height : terminalRect.height) / rows;
   const fontSize = Math.max(7, Math.min(
     Number(terminalConfig.fontSize) || cellHeight * 0.78,
     cellHeight * 0.9,
@@ -6147,7 +6170,7 @@ function drawTerminalBufferTextFallback(context, terminalRect) {
     ...fallbackConfig.terminal.theme,
     background: colorWithOpacity(fallbackConfig.terminal.theme.background, 1),
   };
-  const cellWidth = terminalRect.width / cols;
+  const cellWidth = (screenUsable ? screenRect.width : terminalRect.width) / cols;
   const firstRow = Number.isFinite(buffer.viewportY) ? buffer.viewportY : (buffer.baseY || 0);
   const reusableCell = buffer.getNullCell?.();
   const colorHelpers = globalThis.fpasotermTerminalBufferColors;
@@ -6167,7 +6190,7 @@ function drawTerminalBufferTextFallback(context, terminalRect) {
     if (!line) {
       continue;
     }
-    const baseline = (row + 1) * cellHeight - Math.max(1, (cellHeight - fontSize) / 2);
+    const baseline = screenTop + (row + 1) * cellHeight - Math.max(1, (cellHeight - fontSize) / 2);
     let column = 0;
     while (column < cols) {
       const cell = line.getCell(column, reusableCell);
@@ -6205,8 +6228,8 @@ function drawTerminalBufferTextFallback(context, terminalRect) {
         column = Math.min(cols, startColumn + initialWidth);
         continue;
       }
-      const x = startColumn * cellWidth;
-      const y = row * cellHeight;
+      const x = screenLeft + startColumn * cellWidth;
+      const y = screenTop + row * cellHeight;
       const width = runColumns * cellWidth;
       context.fillStyle = style.background;
       context.fillRect(x, y, width, cellHeight);
@@ -9216,6 +9239,7 @@ Promise.resolve(window.fpasoterm.onTerminalBroadcastKey((keyEvent) => {
   await runRequestedPluginCommand();
   installTerminalPasteHandlers();
   await afterNextPaint();
+  updateTerminalSelectionPadding();
   fitAddon.fit();
   try {
     await window.fpasoterm.startTerminal(terminalPtySize());

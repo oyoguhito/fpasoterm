@@ -28,7 +28,7 @@ fpasoterm.exe workflow guided
 fpasoterm.exe workflow start --project C:\src\project --branch feat/menu
 ```
 
-単独の `windows-cli.cmd` release asset は提供しません。従来の `fpasoterm-agent-workflow` Node.js helper は非推奨です。
+単独の `windows-cli.cmd` release asset は提供しません。
 
 legacy source build でだけ、release executable と同じ directory に任意の convenience wrapper として `fpasoterm.cmd` を配置します。console-subsystem executable 自体が PowerShell で待機し、guided workflow の入力も直接受け取ります。wrapper での通常 GUI 起動は従来どおり非待機です。
 

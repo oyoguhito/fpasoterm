@@ -28,6 +28,47 @@ $fpasotermCompletion = {
     @('--completion', 'Print completion script'), @('--completion-install', 'Install persistent completion'), @('--install-completion', 'Alias for completion-install'), @('--completion-uninstall', 'Remove persistent completion'), @('--uninstall-completion', 'Alias for completion-uninstall')
   )
 
+  $elements = @($commandAst.CommandElements | ForEach-Object { $_.Extent.Text })
+  $prior = @($elements)
+  if ($wordToComplete -and $prior.Count -gt 1 -and $prior[-1] -eq $wordToComplete) {
+    $prior = @($prior[0..($prior.Count - 2)])
+  }
+  if ($prior.Count -ge 2 -and $prior[1] -eq 'workflow') {
+    $workflowCommands = @('guided', 'init', 'status', 'start', 'sync-review', 'resume-review', 'resume-feedback', 'resume', 'restore', 'help')
+    $workflowOptions = @('--help', '-h', '--project', '--branch', '--base', '--test', '--codex', '--locale', '--review-model', '--review-effort', '--develop-model', '--develop-effort', '--handoff', '--apply-feedback', '--no-launch', '--no-tile', '--dry-run', '--yes')
+    $previousWorkflow = $prior[-1]
+    $values = @()
+    switch ($previousWorkflow) {
+      '--locale' { $values = @('auto', 'en', 'ja') }
+      { $_ -in '--review-effort', '--develop-effort' } { $values = @('default', 'low', 'medium', 'high', 'xhigh') }
+      { $_ -in '--review-model', '--develop-model' } { $values = @('default') }
+      { $_ -in '--branch', '--base' } {
+        $project = '.'
+        for ($i = 2; $i -lt $prior.Count - 1; $i++) {
+          if ($prior[$i] -eq '--project') { $project = $prior[$i + 1].Trim([char[]]@(39, 34)); break }
+        }
+        $values = @(& git -C $project for-each-ref '--format=%(refname:short)' refs/heads refs/remotes 2>$null)
+      }
+      { $_ -in '--project', '--test', '--codex' } { return }
+      default {
+        $hasCommand = $false
+        for ($i = 2; $i -lt $prior.Count; $i++) {
+          if ($prior[$i] -in '--project', '--branch', '--base', '--test', '--codex', '--locale', '--review-model', '--review-effort', '--develop-model', '--develop-effort') { $i++; continue }
+          if ($prior[$i] -in $workflowCommands) { $hasCommand = $true }
+        }
+        $values = $workflowOptions
+        if (-not $hasCommand) { $values += $workflowCommands }
+      }
+    }
+    foreach ($value in $values | Where-Object { $_.StartsWith($wordToComplete, [System.StringComparison]::OrdinalIgnoreCase) }) {
+      $insertion = if ($previousWorkflow -in '--branch', '--base') { "'" + $value.Replace("'", "''") + "'" } else { $value }
+      [System.Management.Automation.CompletionResult]::new($insertion, $value, 'ParameterValue', 'Workflow')
+    }
+    return
+  }
+  if ($prior.Count -eq 1 -and 'workflow' -like "$wordToComplete*") {
+    [System.Management.Automation.CompletionResult]::new('workflow', 'workflow', 'ParameterValue', 'Open the agent workflow')
+  }
   $previous = ''
   if ($commandAst.CommandElements.Count -gt 1) {
     $previous = $commandAst.CommandElements[$commandAst.CommandElements.Count - 2].Extent.Text

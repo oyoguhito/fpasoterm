@@ -43,8 +43,47 @@ _fpasoterm_plugin_install_ports() {
   _describe -t ports port ports
 }
 
-_fpasoterm() {
+_fpasoterm_workflow_refs() {
+  local project=$PWD index
+  local -a refs
+  for (( index = 2; index < CURRENT; index++ )); do
+    [[ ${words[index]} == --project ]] && project=${words[index + 1]}
+  done
+  refs=("${(@f)$(command git -C "$project" for-each-ref --format='%(refname:short)' refs/heads refs/remotes 2>/dev/null)}")
+  _describe -t refs ref refs
+}
+
+_fpasoterm_workflow() {
+  local -a commands
+  commands=(guided init status start sync-review resume-review resume-feedback resume restore help)
   _arguments -s -S \
+    '1:command:($commands)' \
+    '(-h --help)'{-h,--help}'[show help]' \
+    '--project[project repository]:directory:_files -/' \
+    '--branch[workflow branch]:branch:_fpasoterm_workflow_refs' \
+    '--base[comparison base]:ref:_fpasoterm_workflow_refs' \
+    '--test[optional test command]:command:' \
+    '--codex[Codex CLI command]:command:_command_names' \
+    '--locale[display language]:locale:(auto en ja)' \
+    '--review-model[Review model]:model:(default)' \
+    '--develop-model[Develop model]:model:(default)' \
+    '--review-effort[Review effort]:effort:(default low medium high xhigh)' \
+    '--develop-effort[Develop effort]:effort:(default low medium high xhigh)' \
+    '--handoff[prepare feedback plan]' '--apply-feedback[approve feedback fixes]' \
+    '--no-launch[do not open windows]' '--no-tile[do not tile windows]' \
+    '--dry-run[preview actions]' '--yes[confirm restore]'
+}
+
+_fpasoterm() {
+  if [[ ${words[2]} == workflow ]]; then
+    local -a workflow_words=("${(@)words[2,-1]}")
+    local -a words=("${workflow_words[@]}")
+    local CURRENT=$(( CURRENT - 1 ))
+    _fpasoterm_workflow
+    return
+  fi
+  _arguments -s -S \
+    '1:command:(workflow)' \
     '(-h --help)'{-h,--help}'[show help]' \
     '(-v --version)'{-v,--version}'[show version and build commit]' \
     '--update-check[compare the installed version with npm latest]' \

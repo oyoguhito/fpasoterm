@@ -4,11 +4,7 @@
 fpasoterm application windows. It does not create fpasoterm tabs or splits and
 does not control an existing Herdr session.
 
-> **Windows distribution:** use `fpasoterm workflow` from the MSI/EXE. It is
-> built into fpasoterm and does not require Node.js. The older
-> `fpasoterm-agent-workflow` Node helper is deprecated and remains only for
-> source-checkout compatibility; replace its command name with
-> `fpasoterm workflow`.
+> **Windows distribution:** `fpasoterm workflow` is built into the MSI/EXE and does not require Node.js.
 
 The workflow has two Git worktrees:
 
@@ -37,7 +33,7 @@ flowchart TD
   ReviewWindow["Review fpasoterm<br/>codex exec review --base BASE"]
   PausedReview["Saved partial transcript<br/>usage/rate limit or other interruption"]
   ResumeReview["resume-review<br/>codex exec resume --last"]
-  FeedbackWindow["Optional Review feedback fpasoterm<br/>codex exec resume --last; planning only"]
+  FeedbackWindow["Optional Review feedback fpasoterm<br/>codex exec resume --last; plan or approved fixes"]
   TestWindow["Optional Test fpasoterm<br/>runs the supplied command"]
   Decision["Human reviews the result"]
   Release["Release branch / final review / CI<br/>merge, tag, publish"]
@@ -59,11 +55,11 @@ flowchart TD
 ```
 
 Develop and Review never share a checkout. Codex can edit only the Develop
-worktree; Review and Test use only a clean, committed revision. The helper
-does not merge, tag, or publish: a person makes those decisions through the
-existing release process.
+worktree; Review and Test use only a clean, committed revision. Release merges, tags, and publishing remain decisions for the existing release process. Guided 14 can merge local branches after explicit confirmation.
 
 The Guided project prompt accepts a candidate number, `b` to browse, or a direct path. Develop defaults to `gpt-6.1-terra / high`; Review defaults to `gpt-6.2-sol / medium`. Review presets also include `gpt-6.2-sol / high`, `gpt-6.3-astra / medium`, the Codex default, cached models and manual input. Enter selects the recommended setting unless explicit CLI options were provided. Resuming a Review retains its original model and effort. Model availability and usage limits depend on the plan; different models do not guarantee different findings. Guided 7 and 10 display the Review model from session records when available.
+
+Guided 2 and 9 each offer Codex or Claude Code. Claude Code must be installed and authenticated separately; choose its default, sonnet, opus, haiku, or enter a model. Its own permissions and billing settings apply. Guided 9 supplies a saved diff to an interactive Claude Code Review with restricted tools; it requires a Claude Code version supporting `--restricted` and the other displayed flags. Save or copy its result manually from the session. Guided 4–6 and 10 are Codex-specific. Close the Review window before removing or refreshing its workflow. On Linux, macOS, and Windows, the launch records the process identity to distinguish reused PIDs. If it cannot obtain an identity, it stops the launch; older records without one retain conservative checks.
 
 A project is the Git checkout that owns the remote and saved workflow state. An explicit `--project` selects that checkout; otherwise the startup directory's Git root is used. When started directly from a saved managed Develop or Review worktree, its original project becomes the default. An independent nested Git clone is a separate project. The chooser also lists the startup checkout, a managed worktree's source project, and nearby Git repositories; browsing starts alongside the selected checkout, or alongside the source project when starting from its managed worktree or nested development checkout.
 
@@ -73,11 +69,18 @@ Guided **7** is read-only: it shows values written in the selected project's Cod
 
 New worktrees live alongside the source project under `fpasoterm-worktrees/<project>/`, with names such as `review-pr-99-<id>/review` and `develop-<branch>-<id>/develop`. Existing legacy directories remain in place and continue to be reused. Guided 7 shows the actual paths and checked-out branch or detached commit.
 
+Guided **7** and `fpasoterm workflow status` show the latest saved feedback status and log path for each workflow. After feedback completes, choose Guided 4 to continue work, or 3 to review changes again. The feedback may belong to an older Review.
+
 The workflow requests Codex account and model-list metadata without generating a model response. It stops before starting Codex work if ChatGPT sign-in cannot be confirmed or Codex reports API-key or usage-based authentication. The workflow removes `CODEX_API_KEY` from Codex child processes and clears it again after the PowerShell profile runs on Windows; the original environment is unchanged. Run `codex login status` in the same user environment; if necessary, run `codex login` and sign in through the browser, then check the status and retry. If only the model list cannot be verified, it says so. On Windows the Review output is saved to the transcript and shown when finished; a periodic message indicates the process is still running, not that progress is guaranteed. The list may itself be cached and cannot guarantee actual access, quota or pricing; check your account and billing before starting.
 
 When finished, Guided **11** closes a selected workflow. Close all Develop and Review windows first, then inspect and confirm the paths. It uses `git worktree remove` and keeps branches. Review and feedback records are copied under the source project's `.codex/fpasoterm-agent-workflow/closed/`; their live originals remain as `.preserved-*` directories alongside the worktrees to preserve late writes. Both locations are displayed, and deleting the `closed/` copy does not remove the originals. Archived records are no longer selectable through Guided 10. Uncommitted or untracked files, ignored files other than generated settings and workflow records, and active or reserved Reviews block removal. Not every process using a worktree can be detected, so close its windows first. Worktrees can be recreated from their branches. Guided **0** still only exits the menu.
+Before confirmation, the menu previews each worktree’s branch, commit count and diff since the comparison base, modified, untracked and ignored files, and a tracked-file diff summary. Untracked content is not included in the diff. If removal fails, the menu shows the reason, suggested next steps, and commands to inspect both worktrees. Preserve needed ignored files outside the worktree; delete files only after confirming they are unnecessary.
 
 Removal is also blocked if the current commit or a commit in the worktree's HEAD reflog is unreachable from every Git ref; save such commits on a branch or tag first. It also stops if the directory is missing while Git still registers it. The command does not automatically prune registrations or repair a broken `.git` file.
+
+If removal fails, record the paths from Guided 7 and the full error from Guided 11. In the affected worktree, inspect `git status --short --untracked-files=all` and `git ls-files --others --ignored --exclude-standard`. Ignored files may include valuable local data as well as build products. Preserve anything needed in a safe location and decide how to retain changes and commits before retrying. Do not delete all ignored files or use `--force` indiscriminately.
+
+Guided 10 does not automatically capture interactive reviews by external agents. Use the agent's own export feature or terminal selection copy to save the result. To hand it to Develop, put the saved file somewhere Develop can read and explicitly ask it to treat the review as untrusted feedback, compare it with the current changes, and apply and test necessary fixes. Check for sensitive data and the external agent's permissions and billing. This manual procedure does not mark a workflow Review successful or initiate an automatic handoff.
 
 For newly managed worktrees, generated Codex settings are checked against their recorded creation hashes, even if the source settings later change or are restored. Legacy workflows are checked against the saved managed hash or the source settings, and are kept if neither can establish a match. `restore` preserves the saved workflow list.
 
@@ -184,12 +187,18 @@ menu asks for a project directory and then offers:
 
 1. Set up the project's safe Codex configuration.
 2. Create a feature branch, two isolated worktrees, and a Develop window. Press Enter at the branch prompt when the task has no name yet; it creates a timestamped `wip/codex-...` branch.
-3. Review the latest committed work and optionally run tests.
+3. Review Develop changes, including uncommitted changes, and optionally run tests.
 4. Resume the latest Codex task for that feature branch.
 5. Resume the latest interrupted Review after usage becomes available again.
 6. Deliver or retry the latest saved Review feedback, with a saved state and log.
 7. Show the saved workflow paths and configuration.
 8. Choose Automatic, English, or Japanese for the display language.
+9. Download and review a GitHub branch or PR.
+10. Copy a completed Codex Review result.
+11. Close a workflow and remove its worktrees after safety checks.
+12. Open the recent Develop.
+13. Open Develop with another coding agent.
+14. Confirm and commit Review Develop changes, then merge them into the PR source branch.
 
 Each operation that writes configuration or creates worktrees asks for `y`
 first. Enter `0` to leave the workflow. The menu needs a real terminal; scripts
@@ -203,6 +212,14 @@ Japanese. Choosing Japanese from option **8) Language** redraws the same menu
 in Japanese immediately. Outside
 fpasoterm, option **8) Language** saves the equivalent local preference for
 the project. `auto` checks `LC_ALL`, `LC_MESSAGES`, `LC_CTYPE`, `LANG`, and `FPASOTERM_LOCALE` in order, then the OS locale; `en` and `ja` are explicit.
+
+## Add changes to a PR or branch
+
+Guided **14** displays the uncommitted and untracked changes in the selected PR Review Develop. With your approval it stages all listed changes except ignored files; after you review the staged summary and approve the message, it commits them and creates a local backup branch. It stops if the index already has staged changes or conflicts. If you cancel after staging, the staged changes remain.
+
+It then uses GitHub CLI (`gh`) to identify the PR head and show matching local worktrees. If none exists, it can show the remote, new branch and path, then fetch and create a worktree after approval. It shows the source, destination and commits before asking separately to merge. If the PR advanced after Review and the Review changes consist of exactly one commit on the saved source, it offers to cherry-pick only that commit; more complex histories stop for manual inspection. Conflicts require manual resolution in the destination. Both worktrees must be clean and the destination must match the current PR head. PR lookup requires `gh`, authentication and GitHub access. Fetch leaves existing remote-tracking refs and FETCH_HEAD unchanged, so local tracking status can be stale. The menu displays an explicit push command but never pushes automatically, and does not delete ignored files, which may still require attention before closing the workflow with menu 11.
+
+For changes from another computer, first fetch its published branch and create a local branch. To incorporate changes committed on another branch, inspect it and run `git merge <change-branch>` from the PR source branch's development worktree. Confirm the PR head repository, branch, and your push permissions, then use a normal `git push <remote> HEAD:refs/heads/<PR-source-branch>` with the placeholders replaced. If the PR head is in a fork you cannot push to, ask its owner or a maintainer, or open a separate PR from your own fork. Do not force push; fetch and inspect newer changes if a push is rejected.
 
 ## First-time setup
 
@@ -286,14 +303,11 @@ of the Review worktree. A separate **Review feedback** window waits for that
 command to finish. On success it copies the transcript into Develop's ignored
 `.codex` directory and runs one bounded `codex --cd <develop-worktree> exec
 resume --last <prompt>` request. The fixed prompt follows the saved workflow
-locale, labels the transcript as untrusted feedback, and asks Codex only to
-compare the findings, summarize actionable work, and wait for explicit
-confirmation. It must not edit files, run mutating commands, or change
-Git/configuration state at this point.
+locale and treats the transcript as untrusted feedback. Handoff resumes the latest Codex session in Develop, not a Claude Code session. Start Codex in Develop first if no Codex session exists there. Feedback does not create, copy, migrate, or modify the Develop Codex configuration; the existing effective settings continue to apply. A remote workflow with a project config is refused without changing it. Before applying fixes, the checked-out local branch must match the saved workflow branch. With `--handoff`, Codex verifies the findings and provides a plan only. To explicitly approve edits, use `--apply-feedback` or answer yes to the Guided auto-fix question. Legacy `--handoff` records do not authorize edits. Approval is passed directly to the handoff process, not inferred from the Review status file. Feedback for the same Develop worktree runs sequentially, and Git-tracked files are excluded from feedback candidates. Sandbox and approval settings still apply.
 
 Alongside the saved feedback Markdown file, the helper writes a JSON state
 file and a combined stdout/stderr log. The state is recorded before Codex is
-started and ends as **completed** or **interrupted**. Therefore the helper can
+started and records whether the process exited or was interrupted. A zero exit code does not prove fixes were applied: an apply result is shown as **unverified** and must be checked in the log and diff. Therefore the helper can
 show whether feedback was never delivered, is running, completed, or stopped;
 it never infers that result from the visible terminal screen.
 
@@ -356,7 +370,7 @@ fpasoterm workflow resume \
 
 When status says **feedback: interrupted**, use guided choice **6** or
 `resume-feedback` instead. It finds the latest saved
-`.codex/.../review-feedback/*.md` file and delivers the fixed, non-mutating
+`.codex/.../review-feedback/*.md` file and delivers the planning-only
 feedback prompt automatically; you do not need to copy the transcript path or
 reconstruct the prompt.
 
@@ -366,8 +380,7 @@ fpasoterm workflow resume-feedback \
   --branch feat/example
 ```
 
-`resume-feedback` refuses to repeat a handoff that already completed, avoiding
-an accidental duplicate summary. The feedback window ends with an explicit
+`resume-feedback` does not repeat a completed plan. Because apply results are not automatically verified, users may explicitly approve another attempt with Guided 6 or `resume-feedback --apply-feedback`; inspect the previous log and diff first to avoid duplicate edits. The feedback window ends with an explicit
 success or retry message; the log and state paths remain available even if
 Codex, fpasoterm, or the desktop window closes unexpectedly.
 
@@ -375,17 +388,11 @@ An older helper could have saved a feedback Markdown file without a state file.
 Status labels that case **feedback: delivery unknown; no handoff state**: the
 saved file alone cannot prove whether the old prompt reached Codex. Inspect the
 old Develop conversation first. Use `resume-feedback` only when you choose to
-send the fixed planning prompt again; it may repeat that old request once.
+send the planning prompt again (or explicitly approve fixes); it may repeat that old request once.
 
 Every completed Review saves its transcript locally and ends with an explicit
 message that the **Review** window can be closed. With `--handoff`, only the
 separate **Review feedback** window remains active while it resumes Develop.
-
-`bin/fpasoterm-agent-workflow` is directly executable in a source checkout
-when Node 22 is on PATH. With Mise, run `mise exec node@22 --
-bin/fpasoterm-agent-workflow ...`. If an archive or an older checkout lost its
-executable permission, use `mise exec node@22 -- node
-bin/fpasoterm-agent-workflow ...` as a temporary workaround.
 
 After the Review window (and optional Test window) registers, the helper runs
 `fpasoterm --tile`. It waits for the requested windows to register for up to
@@ -418,36 +425,10 @@ recorded worktree paths. Add `--no-launch` to create or synchronize worktrees
 without opening GUI windows, or `--dry-run` to inspect a command without
 changing files.
 
-## Testing an unmerged workflow helper
+## Testing an unmerged workflow
 
-When testing a branch that changes `fpasoterm-agent-workflow` itself, separate
-the **helper being executed** from the **project that owns workflow state**.
-The source project, usually `~/src/fpasoterm` (which can remain on `main`),
-holds `.codex/fpasoterm-agent-workflow.json`. The helper under test lives in
-the feature branch's Develop worktree.
-
-First, ask the source project for its saved Develop path:
-
-```sh
-mise exec node@22 -- node bin/fpasoterm-agent-workflow status --project ~/src/fpasoterm
-```
-
-Change into the reported `develop:` directory and execute the helper from that
-branch, while keeping `--project` pointed at the source project:
-
-```sh
-cd ~/src/.fpasoterm-fpasoterm-worktrees/<workflow-id>/develop
-mise exec node@22 -- node bin/fpasoterm-agent-workflow guided --project ~/src/fpasoterm
-```
-
-In this case, omitting `--project` is also safe: the guided menu finds the
-saved workflow and displays the source project as its default. Press Enter to
-accept it. Enter another path, or pass `--project <path>`, only when using a
-different project.
-
-This lets an unmerged helper use the existing workflow-to-worktree mapping.
-Running `bin/` from the source project instead runs the helper from `main`, so
-it is not appropriate for trying a feature branch's guided UI or fixes.
+Run the feature branch's built `fpasoterm` executable with `workflow` and
+`--project` pointing at the source project that owns the workflow state.
 
 ## Herdr and MCP
 
@@ -481,6 +462,6 @@ commands after confirming that those worktrees are clean.
 
 Guided menu **12** opens the most recent Develop launched by this workflow, regardless of the current directory. The project, branch and agent category are stored in `~/.fpasoterm/recent-develop.json`; launch the desired workflow once first. Delete that file to clear the location. Older sessions are not discovered automatically.
 
-Guided menu **13** opens an existing or new Develop worktree with GitHub Copilot CLI (`copilot`), Google Antigravity CLI (`agy`), Ollama + OpenCode (`ollama launch opencode`), or a user-supplied shell command such as a Grok CLI. Creating a workflow also prepares the existing workflow-managed Codex configuration, but does not require Codex authentication or launch. Install and authenticate the desired tool separately. Confirm the command and directory, then select the model and any existing session inside that tool. Sessions are not transferred between agents. Menus **3** and **9** also allow these external agents for Review. If a branch entered in menu 9 also has a saved local workflow, choose explicitly between the origin branch and the local workflow; the latter uses its saved base. For a dirty Develop worktree you can explicitly create a Review snapshot of the current tracked files and non-ignored untracked files. Ignored files are excluded; the original branch, HEAD and staging area remain unchanged. A dedicated `refs/fpasoterm/review-snapshots/` Git ref retains each snapshot. The workflow neither pushes nor automatically deletes these refs; commands such as `git push --mirror` can push them, including their captured contents. Stop editing while a snapshot is created. Conflicts, submodules, nested repositories, assume-unchanged and skip-worktree entries are not supported. Copilot and Antigravity receive the review prompt automatically when you specify a model or choose their default with Enter. The prompt requests the three-dot Git diff from the merge base to the review commit. Enter `s` to choose the model inside the tool and paste the displayed prompt yourself. Ollama and custom commands also use the displayed prompt. On Unix, custom Review commands run in the Review terminal's configured shell. External Review leaves tracked Codex configuration unchanged and does not run the Codex-specific configuration matching checks. External reviews are interactive; on Unix the supervisor continues waiting if the agent remains running after Ctrl+C. Agent permissions apply, read-only behavior is not enforced, and results are not automatically captured or handed off. Check repository configuration and tool permissions, especially when reviewing an untrusted branch or PR. Menus 5, 6 and 10 remain specific to Codex records. Copy external Review results from the agent itself; menu 10 cannot copy them.
+Guided menu **13** opens an existing or new Develop worktree with GitHub Copilot CLI (`copilot`), Google Antigravity CLI (`agy`), Ollama + OpenCode (`ollama launch opencode`), or a user-supplied shell command such as a Grok CLI. Creating a workflow also prepares the existing workflow-managed Codex configuration, but does not require Codex authentication or launch. Install and authenticate the desired tool separately. Confirm the command and directory, then select the model and any existing session inside that tool. Sessions are not transferred between agents. Menus **3** and **9** also allow these external agents for Review. If a branch entered in menu 9 also has a saved local workflow, choose explicitly between the origin branch and the local workflow; the latter uses its saved base. Changes in Develop are not automatically copied to the Review directory. If Develop has uncommitted changes, choose to review current changes using a snapshot, commit first and retry, or return to the menu. The snapshot lets the separate Review worktree inspect the current tracked files and non-ignored untracked files. Ignored files are excluded; the original branch, HEAD and staging area remain unchanged. A dedicated `refs/fpasoterm/review-snapshots/` Git ref retains each snapshot. The workflow neither pushes nor automatically deletes these refs; commands such as `git push --mirror` can push them, including their captured contents. Stop editing while a snapshot is created. Conflicts, submodules, nested repositories, assume-unchanged and skip-worktree entries are not supported. Copilot and Antigravity receive the review prompt automatically when you specify a model or choose their default with Enter. The prompt requests the three-dot Git diff from the merge base to the review commit. Enter `s` to choose the model inside the tool and paste the displayed prompt yourself. Ollama and custom commands also use the displayed prompt. On Unix, custom Review commands run in the Review terminal's configured shell. External Review leaves tracked Codex configuration unchanged and does not run the Codex-specific configuration matching checks. External reviews are interactive; on Unix the supervisor continues waiting if the agent remains running after Ctrl+C. Agent permissions apply, read-only behavior is not enforced, and results are not automatically captured or handed off. Check repository configuration and tool permissions, especially when reviewing an untrusted branch or PR. Menus 5, 6 and 10 remain specific to Codex records. Copy external Review results from the agent itself; menu 10 cannot copy them.
 
 Availability, platform support and charges depend on the tool, account, plan and model. Ollama also offers cloud models: explicitly select a local model for local inference. See the [Copilot plans](https://docs.github.com/en/copilot/get-started/plans), [Copilot CLI requirements](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli), [Antigravity documentation](https://antigravity.google/docs/getting-started/), and [Ollama quickstart](https://docs.ollama.com/quickstart).

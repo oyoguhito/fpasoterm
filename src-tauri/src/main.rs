@@ -8824,7 +8824,7 @@ fn terminal_start(
         .filter(|command| !command.is_empty());
     if let Some(command) = start_command {
         if let Ok(mut writer) = writer.lock() {
-            let _ = writeln!(writer, "{command}\r");
+            let _ = write_start_command(&mut *writer, &command);
         }
     }
 
@@ -8841,6 +8841,12 @@ fn terminal_start(
     drop(terminal);
     start_terminal_broadcast_listener(app, state.inner());
     Ok(())
+}
+
+fn write_start_command(writer: &mut impl Write, command: &str) -> std::io::Result<()> {
+    // A PTY treats carriage return as Enter. A following newline can remain
+    // queued as a second Enter for the program the shell starts.
+    write!(writer, "{command}\r")
 }
 
 // Adds Bash prompt hooks for the local directory and prompt lifecycle. Other
@@ -13883,6 +13889,13 @@ fn window_set_bounds(app: AppHandle, bounds: WindowBoundsRequest) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_command_sends_one_enter() {
+        let mut input = Vec::new();
+        write_start_command(&mut input, "codex --cd /tmp").unwrap();
+        assert_eq!(input, b"codex --cd /tmp\r");
+    }
 
     #[cfg(unix)]
     #[test]

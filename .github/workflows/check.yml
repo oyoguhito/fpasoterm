@@ -70,3 +70,53 @@ jobs:
           name: fpasoterm-artifacts
           path: artifacts/*
           if-no-files-found: error
+
+  manual-test-bundles:
+    name: Build ${{ matrix.label }} for manual testing
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            os: windows-latest
+          - label: macos-x64
+            os: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test Review process identity
+        run: cargo test --manifest-path src-tauri/Cargo.toml claude_review_detects_reused_pid
+
+      - name: Build test bundles
+        run: npm run build:bundles
+        env:
+          FPASOTERM_ARTIFACT_LABEL: ${{ matrix.label }}
+          RUST_LOG: tauri_bundler=debug
+
+      - name: Upload test bundles
+        uses: actions/upload-artifact@v6
+        with:
+          name: fpasoterm-pr-${{ github.event.pull_request.number }}-${{ matrix.label }}
+          path: artifacts/*
+          if-no-files-found: error
