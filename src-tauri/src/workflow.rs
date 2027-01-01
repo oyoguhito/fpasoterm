@@ -8168,6 +8168,7 @@ fn reviewed_pr_targets(
 enum ReviewedPrTransfer {
     Merge,
     CherryPick,
+    CherryPickBackup,
 }
 
 fn reviewed_pr_transfer(
@@ -8192,11 +8193,12 @@ fn reviewed_pr_transfer(
         .remote_source
         .as_deref()
         .ok_or("Review source ref is missing.")?;
-    let base = command_text(
+    let recorded_base = command_text(
         "git",
         &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
         source,
-    )?;
+    )
+    .ok();
     let parents = command_text(
         "git",
         &["rev-list", "--parents", "--max-count=1", source_oid],
@@ -8205,12 +8207,45 @@ fn reviewed_pr_transfer(
     let ids = parents.split_whitespace().collect::<Vec<_>>();
     if ids.len() != 2
         || ids[0] != source_oid
-        || ids[1] != base
-        || !git_success(source, &["merge-base", &base, &head.oid])
+        || !git_success(
+            source,
+            &["merge-base", ids.get(1).copied().unwrap_or(""), &head.oid],
+        )
     {
-        return Err("The PR advanced and the Review history is not a single commit on its saved source; reconcile manually. The backup branch is preserved. / PR の更新後、Review が保存済み取得元の直後の単一コミットではないため、自動取込を停止しました。保全用ブランチは残っています。".into());
+        return Err("The Review commit has no single parent with a common PR history. Inspect it manually; the backup is unchanged. / Review コミットの親と PR の共通履歴を確認できないため停止しました。保全用ブランチは変更していません。".into());
     }
-    Ok(ReviewedPrTransfer::CherryPick)
+    if recorded_base.as_deref() == Some(ids[1]) {
+        return Ok(ReviewedPrTransfer::CherryPick);
+    }
+    // Only offer an explicit one-commit fallback for a commit that Guided 14
+    // preserved. Never infer that earlier commits should be transferred.
+    let refs = command_text(
+        "git",
+        &[
+            "for-each-ref",
+            "--points-at",
+            source_oid,
+            "--format=%(refname)",
+            "refs/heads/fpasoterm",
+        ],
+        source,
+    )?;
+    let expected_reflog = format!("{source_oid}\tPreserve review feedback");
+    let confirmed_backup = refs
+        .lines()
+        .filter(|name| name.starts_with("refs/heads/fpasoterm/review-feedback-"))
+        .any(|name| {
+            command_text(
+                "git",
+                &["reflog", "show", "-1", "--format=%H%x09%gs", name],
+                source,
+            )
+            .is_ok_and(|entry| entry == expected_reflog)
+        });
+    if confirmed_backup {
+        return Ok(ReviewedPrTransfer::CherryPickBackup);
+    }
+    Err(format!("The saved Review source differs from this commit's parent, and no Guided 14 backup points to it. Inspect the history manually; no changes were made. Review ref: {reference}, saved: {}, commit: {source_oid}, parent: {}. / Review の取得元と親コミットが一致せず、このコミットを指す Guided 14 の保全用ブランチもないため停止しました。変更は行っていません。", recorded_base.as_deref().unwrap_or("(missing)"), ids[1]))
 }
 
 fn reviewed_pr_merge_preflight(
@@ -8275,7 +8310,7 @@ fn reviewed_pr_merge_preflight(
                 source,
             )?
         }
-        ReviewedPrTransfer::CherryPick => command_text(
+        ReviewedPrTransfer::CherryPick | ReviewedPrTransfer::CherryPickBackup => command_text(
             "git",
             &["log", "-1", "--oneline", "--no-decorate", &source_oid],
             source,
@@ -8806,8 +8841,17 @@ fn guided_merge_reviewed_pr(
         .ok_or("Select a listed destination number.")?;
     let (target_oid, source_oid, commits, transfer) =
         reviewed_pr_merge_preflight(root, workflow, &head, branch, target)?;
-    if transfer == ReviewedPrTransfer::CherryPick {
-        println!("{}", text(locale, "The PR advanced since Review. Only the single feedback commit will be cherry-picked onto the current PR head; conflicts need manual resolution.", "Review 後に PR が更新されています。古い PR 全体は取り込まず、feedback の単一コミットだけを現在の PR head に cherry-pick します。競合時は手動解消が必要です。"));
+    match transfer {
+        ReviewedPrTransfer::CherryPick => println!("{}", text(locale, "The PR advanced since Review. Only the single feedback commit will be cherry-picked onto the current PR head; conflicts need manual resolution.", "Review 後に PR が更新されています。古い PR 全体は取り込まず、feedback の単一コミットだけを現在の PR head に cherry-pick します。競合時は手動解消が必要です。")),
+        ReviewedPrTransfer::CherryPickBackup => {
+            let parent = command_text("git", &["rev-parse", "--verify", &format!("{source_oid}^{{commit}}^")], Path::new(&workflow.develop))?;
+            println!("{}\n{}: {}\n{}\n  git -C {} show {}", text(locale,
+                "The saved Review source differs from the backup commit's parent. Only the last commit on the Guided 14 backup branch is proposed; earlier commits will NOT be included. Inspect its full diff and confirm that this is all you want to transfer. Conflicts require manual resolution.",
+                "保存された Review 取得元と保全コミットの親が一致しません。Guided 14 の保全用ブランチが指す最新コミット１件だけを提案します。それ以前のコミットは取り込みません。差分全体を確認し、必要な変更がすべて含まれる場合だけ承認してください。競合時は手動解消が必要です。"),
+                text(locale, "Parent of proposed commit", "取り込むコミットの親"),parent,
+                text(locale, "Inspect the full diff (PowerShell on Windows):", "差分全体の確認（Windows は PowerShell）:"),shell_quote(&workflow.develop),shell_quote(&source_oid));
+        }
+        ReviewedPrTransfer::Merge => {}
     }
     println!(
         "{}: {} ({})\n{}: {} ({})\n{}:\n{}",
@@ -8831,7 +8875,7 @@ fn guided_merge_reviewed_pr(
             &["diff", "--stat", &target_oid, &source_oid],
             source_path,
         )?,
-        ReviewedPrTransfer::CherryPick => command_text(
+        ReviewedPrTransfer::CherryPick | ReviewedPrTransfer::CherryPickBackup => command_text(
             "git",
             &["show", "--format=", "--stat", &source_oid],
             source_path,
@@ -8845,6 +8889,7 @@ fn guided_merge_reviewed_pr(
     let confirmation = match transfer {
         ReviewedPrTransfer::Merge => text(locale, "Merge into this local PR branch? Conflicts may require manual resolution. [y/N]: ", "このローカル PR ブランチに merge しますか? 競合時は手動解消が必要です。 [y/N]: "),
         ReviewedPrTransfer::CherryPick => text(locale, "Cherry-pick only this feedback commit onto the current PR head? Conflicts may require manual resolution. [y/N]: ", "この feedback コミットだけを現在の PR head に cherry-pick しますか? 競合時は手動解消が必要です。 [y/N]: "),
+        ReviewedPrTransfer::CherryPickBackup => text(locale, "Transfer ONLY the displayed last backup commit, excluding earlier commits? [y/N]: ", "それ以前のコミットを除き、表示した保全コミット１件だけを取り込みますか? [y/N]: "),
     };
     if !prompt(confirmation)?.eq_ignore_ascii_case("y") {
         return Ok(());
@@ -8912,7 +8957,9 @@ fn reviewed_pr_merge_apply<F: FnOnce() -> Result<ReviewedPrHead, String>>(
         ReviewedPrTransfer::Merge => {
             run_git(target, &["merge", "--no-edit", "--", source_oid], dry_run)
         }
-        ReviewedPrTransfer::CherryPick => run_git(target, &["cherry-pick", source_oid], dry_run),
+        ReviewedPrTransfer::CherryPick | ReviewedPrTransfer::CherryPickBackup => {
+            run_git(target, &["cherry-pick", source_oid], dry_run)
+        }
     };
     result.map_err(|error| format!("Transfer stopped in {}. Inspect git status; resolve any conflicts or cancel the Git operation manually. The source backup remains. / 取り込み先 {} で停止しました。git status を確認し、競合を解消するか手動で操作を中止してください。保全用ブランチは残っています。\n{error}",target.display(),target.display()))
 }
@@ -12479,6 +12526,137 @@ sandbox_mode = "danger-full-access"
         assert_eq!(
             command_text("git", &["rev-parse", "HEAD"], &source).unwrap(),
             feedback
+        );
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn reviewed_pr_moved_source_offers_only_verified_backup_commit() {
+        let (parent, root) = external_review_config_test_repo("review-moved-source");
+        run_git(
+            &root,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/repo.git",
+            ],
+            false,
+        )
+        .unwrap();
+        let original = command_text("git", &["rev-parse", "HEAD"], &root).unwrap();
+        let source = parent.join("review-develop");
+        run_git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                source.to_str().unwrap(),
+                &original,
+            ],
+            false,
+        )
+        .unwrap();
+        fs::write(source.join("prior"), "earlier commit").unwrap();
+        run_git(&source, &["add", "prior"], false).unwrap();
+        run_git(&source, &["commit", "-m", "earlier work"], false).unwrap();
+        let mut workflow = workflow_paths(&root, "review/remote/pr-102");
+        workflow.develop = source.to_string_lossy().into_owned();
+        workflow.remote_source = Some("refs/fpasoterm/reviews/pull/102".into());
+        fs::write(source.join("feedback"), "approved change").unwrap();
+        let (before, status) = review_commit_check(&root, &workflow).unwrap();
+        let tree = stage_review_changes(&root, &workflow, &before, &status).unwrap();
+        let (commit, backup) =
+            commit_review_changes(&root, &workflow, &before, &tree, "feedback").unwrap();
+        fs::write(root.join("upstream"), "new PR change").unwrap();
+        run_git(&root, &["add", "upstream"], false).unwrap();
+        run_git(&root, &["commit", "-m", "updated PR"], false).unwrap();
+        let updated = command_text("git", &["rev-parse", "HEAD"], &root).unwrap();
+        run_git(
+            &root,
+            &["update-ref", "refs/fpasoterm/reviews/pull/102", &updated],
+            false,
+        )
+        .unwrap();
+        let head = ReviewedPrHead {
+            number: 102,
+            repository: "example/repo".into(),
+            branch: "feature/pr".into(),
+            oid: updated,
+            url: "https://github.com/example/repo/pull/102".into(),
+        };
+        assert_eq!(
+            reviewed_pr_transfer(&source, &workflow, &head, &commit).unwrap(),
+            ReviewedPrTransfer::CherryPickBackup
+        );
+        let target = parent.join("pr-target");
+        create_reviewed_pr_worktree(&root, &head, "origin", "local-pr", &target).unwrap();
+        let (target_oid, source_oid, _, transfer) =
+            reviewed_pr_merge_preflight(&root, &workflow, &head, "local-pr", &target).unwrap();
+        assert_eq!(transfer, ReviewedPrTransfer::CherryPickBackup);
+        let backup_ref = format!("refs/heads/{backup}");
+        run_git(&source, &["update-ref", "-d", &backup_ref], false).unwrap();
+        // A similarly named branch with a creation-only reflog is insufficient.
+        run_git(
+            &source,
+            &["branch", "fpasoterm/review-feedback-fake", &commit],
+            false,
+        )
+        .unwrap();
+        assert!(reviewed_pr_merge_apply(
+            &root,
+            &workflow,
+            &head,
+            "local-pr",
+            &target,
+            &target_oid,
+            &source_oid,
+            transfer,
+            false,
+            || Ok(head.clone())
+        )
+        .is_err());
+        assert!(!target.join("feedback").exists());
+        run_git(&source, &["update-ref", &backup_ref, &before], false).unwrap();
+        run_git(
+            &source,
+            &[
+                "update-ref",
+                "-m",
+                "Preserve review feedback",
+                &backup_ref,
+                &commit,
+                &before,
+            ],
+            false,
+        )
+        .unwrap();
+        reviewed_pr_merge_apply(
+            &root,
+            &workflow,
+            &head,
+            "local-pr",
+            &target,
+            &target_oid,
+            &source_oid,
+            transfer,
+            false,
+            || Ok(head.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(target.join("feedback")).unwrap(),
+            "approved change"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("upstream")).unwrap(),
+            "new PR change"
+        );
+        assert!(!target.join("prior").exists());
+        assert_eq!(
+            command_text("git", &["rev-parse", &backup_ref], &root).unwrap(),
+            commit
         );
         fs::remove_dir_all(parent).unwrap();
     }
