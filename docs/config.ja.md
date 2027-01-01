@@ -256,7 +256,7 @@ lineHeight = 1.08
 minimumContrastRatio = 1
 rescaleOverlappingGlyphs = false
 backgroundOpacity = 0.65
-scrollback = 1000
+scrollback = 10000
 termName = "xterm-256color"
 encoding = "utf-8"
 shell = ""
@@ -308,6 +308,9 @@ kill = "k"
 terminalReset = "Ctrl+Shift+Digit0"
 tile = "t"
 closeAll = "x"
+```
+
+既定の `scrollback` は 10,000 行です。明示的に設定済みの値は変更されません。大きな値にすると表示履歴を多く保持できますが、メモリ使用量も増えます。既に破棄された履歴は復元できません。
 
 ### キー名
 
@@ -363,6 +366,7 @@ newWindow = "Ctrl+F2"
 `shortcut matched action=newWindow spec=Ctrl+F2`の両方が出ます。`ctrl=false`の場合はOSがmodifierを
 渡していないため、renderer側では修正できません。
 
+```toml
 [plugins]
 enabled = []
 
