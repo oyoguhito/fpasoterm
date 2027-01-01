@@ -73,7 +73,7 @@ jobs:
 
   manual-test-bundles:
     name: Build ${{ matrix.label }} for manual testing
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -120,6 +120,6 @@ jobs:
       - name: Upload test bundles
         uses: actions/upload-artifact@v6
         with:
-          name: fpasoterm-pr-${{ github.event.pull_request.number }}-${{ matrix.label }}
+          name: fpasoterm-pr-${{ github.event.pull_request.number || 'conflict-guide' }}-${{ matrix.label }}
           path: artifacts/*
           if-no-files-found: error
