@@ -296,7 +296,7 @@ const fallbackConfig = {
     minimumContrastRatio: 1,
     rescaleOverlappingGlyphs: false,
     backgroundOpacity: 0.65,
-    scrollback: 1000,
+    scrollback: 10000,
     termName: 'xterm-256color',
     encoding: 'utf-8',
     theme: {

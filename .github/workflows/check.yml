@@ -108,6 +108,9 @@ jobs:
       - name: Test Review process identity
         run: cargo test --manifest-path src-tauri/Cargo.toml claude_review_detects_reused_pid
 
+      - name: Test Review conflict recovery
+        run: cargo test --manifest-path src-tauri/Cargo.toml reviewed_pr_cherry_pick_conflict_preserves_source_and_stops
+
       - name: Build test bundles
         run: npm run build:bundles
         env:

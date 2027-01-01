@@ -4867,7 +4867,7 @@ fn default_runtime_config() -> RuntimeConfig {
                 "backgroundOpacity": 0.65,
                 "minimumContrastRatio": 1,
                 "rescaleOverlappingGlyphs": false,
-                "scrollback": 1000,
+                "scrollback": 10000,
                 "termName": "xterm-256color",
                 "encoding": "utf-8",
                 "shell": read_configured_shell(&config_path).unwrap_or_default(),
@@ -15174,6 +15174,7 @@ maxSourceBytes = 8388608
         let config: toml::Value = toml::from_str(&text).expect("parse embedded defaults");
         assert_eq!(config["window"]["width"].as_integer(), Some(1000));
         assert_eq!(config["terminal"]["fontSize"].as_integer(), Some(12));
+        assert_eq!(config["terminal"]["scrollback"].as_integer(), Some(10_000));
         assert_eq!(config["terminal"]["lineHeight"].as_float(), Some(1.0));
         assert_eq!(
             config["terminal"]["fontFamily"].as_str(),
