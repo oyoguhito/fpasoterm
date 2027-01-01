@@ -38,6 +38,7 @@ check --apply-feedback workflow sync-review --apply
 check ja workflow status --locale j
 check high workflow --review-effort h
 check main workflow --project "$TEST_PROJECT" --base ma
+HOME="$TEST_PROJECT" check main workflow --project '~/' --branch ma
 mkdir -p "$TEST_PROJECT/dir with spaces"
 check "$TEST_PROJECT/dir with spaces" workflow --project "$TEST_PROJECT/dir"
 git init -q "$TEST_PROJECT/dir with spaces" || exit 1
@@ -49,6 +50,7 @@ escaped="$TEST_PROJECT/dir\\\\ with\\\\ spaces"
 check main workflow --project "$quoted" --base ma
 check main workflow --project "$doublequoted" --base ma
 check main workflow --project "$escaped" --base ma
+HOME="$TEST_PROJECT" check main workflow --project '~/dir\\ with\\ spaces' --base ma
 git -C "$TEST_PROJECT" update-ref 'refs/remotes/origin/$(fpasoterm_marker)' HEAD || exit 1
 printf -v escaped_ref '%q' 'origin/$(fpasoterm_marker)'
 check "$escaped_ref" workflow --project "$TEST_PROJECT" --branch 'origin/$'

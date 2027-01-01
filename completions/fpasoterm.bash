@@ -114,7 +114,15 @@ _fpasoterm_workflow() {
   local options='-h --help --project --branch --base --test --codex --locale --review-model --review-effort --develop-model --develop-effort --handoff --apply-feedback --no-launch --no-tile --dry-run --yes'
   for ((index = 2; index < COMP_CWORD; index++)); do
     case ${COMP_WORDS[index]} in
-      --project) ((index++)); if ((index < COMP_CWORD)); then _fpasoterm_unquote_path "${COMP_WORDS[index]}" || return; project=$REPLY; fi ;;
+      --project)
+        ((index++))
+        if ((index < COMP_CWORD)); then
+          _fpasoterm_unquote_path "${COMP_WORDS[index]}" || return
+          project=$REPLY
+          case ${COMP_WORDS[index]} in
+            '~'|'~/'*) [[ -z ${HOME:-} ]] || project=$HOME${REPLY:1} ;;
+          esac
+        fi ;;
       --branch|--base|--test|--codex|--locale|--review-model|--review-effort|--develop-model|--develop-effort) ((index++)) ;;
       guided|init|status|start|sync-review|resume-review|resume-feedback|resume|restore|help) seen_command=1 ;;
     esac
@@ -133,6 +141,7 @@ _fpasoterm_workflow() {
           COMPREPLY+=("$candidate")
         fi
       done < <(git -C "$project" for-each-ref --format='%(refname:short)' refs/heads refs/remotes 2>/dev/null)
+      compopt -o filenames 2>/dev/null || :
       return ;;
     --locale) COMPREPLY=( $(compgen -W 'auto en ja' -- "$cur") ); return ;;
     --review-effort|--develop-effort) COMPREPLY=( $(compgen -W 'default low medium high xhigh' -- "$cur") ); return ;;

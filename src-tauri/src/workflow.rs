@@ -5652,7 +5652,7 @@ fn capture_feedback_locked(root: &Path, options: &Options, lock: File) -> Result
         .feedback
         .strip_prefix(&develop)
         .unwrap_or(&artifacts.feedback);
-    let arguments = codex_arguments(
+    let mut arguments = codex_arguments(
         &develop,
         "feedback",
         None,
@@ -5660,6 +5660,12 @@ fn capture_feedback_locked(root: &Path, options: &Options, lock: File) -> Result
         Some(feedback_prompt(relative, &locale, options.apply_feedback)),
         None,
     );
+    if !options.apply_feedback {
+        arguments.splice(
+            2..2,
+            ["--sandbox", "read-only", "--ask-for-approval", "never"].map(str::to_owned),
+        );
+    }
     let append = artifacts.log.exists();
     println!(
         "Delivering saved Review feedback (attempt {attempt}). State: {}\nLog: {}",
@@ -5888,9 +5894,13 @@ fn feedback_reservation(
 }
 
 fn feedback_already_completed(status: &Value, apply: bool) -> bool {
-    // Exit code zero proves only that Codex exited successfully. An explicitly
-    // requested apply can be retried after the user checks the prior result.
-    status.get("succeeded").and_then(Value::as_bool) == Some(true) && !apply
+    let can_retry_with_approval = match status.get("mode") {
+        Some(mode) => matches!(mode.as_str(), Some("plan" | "apply")),
+        // Before mode was recorded, feedback only requested a plan.
+        None => status.get("version").and_then(Value::as_u64) == Some(1),
+    };
+    status.get("succeeded").and_then(Value::as_bool) == Some(true)
+        && !(apply && can_retry_with_approval)
 }
 
 fn resume_feedback(root: &Path, options: &Options) -> Result<(), String> {
@@ -9845,9 +9855,8 @@ mod tests {
         fs::create_dir_all(feedback.parent().unwrap()).unwrap();
         fs::write(&feedback, "finding").unwrap();
         options.feedback_file = Some(feedback);
-        assert!(capture_feedback(&root, &options)
-            .unwrap_err()
-            .contains("Git-tracked Codex config"));
+        let error = capture_feedback(&root, &options).unwrap_err();
+        assert!(error.contains("Git-tracked Codex config"), "{error}");
         assert!(!develop.join(".codex/config.toml").exists());
         fs::remove_dir_all(parent).unwrap();
     }
@@ -10055,9 +10064,15 @@ mod tests {
         let worker = thread::spawn(move || capture_feedback(&worker_root, &options));
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while !artifacts.status.exists() && std::time::Instant::now() < deadline {
+            if worker.is_finished() {
+                panic!("Feedback exited before writing status: {:?}", worker.join());
+            }
             thread::sleep(Duration::from_millis(20));
         }
         assert!(artifacts.status.exists());
+        assert!(!Path::new(&workflow.develop)
+            .join(".codex/config.toml")
+            .exists());
         fs::write(
             Path::new(&workflow.develop).join(".codex/config.toml"),
             "sandbox_mode = 'workspace-write'\n",
@@ -13492,6 +13507,17 @@ sandbox_mode = "danger-full-access"
     fn review_handoff_wait_message_uses_selected_locale() {
         assert!(review_handoff_wait_message("ja").contains("引き継ぎます"));
         assert!(review_handoff_wait_message("en").starts_with("Waiting for the Review window"));
+    }
+
+    #[test]
+    fn legacy_feedback_plan_can_be_applied_once_approved() {
+        let mut status = json!({"version": 1, "succeeded": true});
+        assert!(feedback_already_completed(&status, false));
+        assert!(!feedback_already_completed(&status, true));
+        status["mode"] = json!("apply");
+        assert!(!feedback_already_completed(&status, true));
+        status["mode"] = Value::Null;
+        assert!(feedback_already_completed(&status, true));
     }
 
     #[test]
