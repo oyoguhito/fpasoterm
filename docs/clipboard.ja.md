@@ -46,6 +46,8 @@ paste に成功しても、すべての reader が同じ最新値を読むとは
 
 Diagnostics の `terminal paste source=...` は fpasoterm が採用した reader を表します。clipboard の本文は記録しません。
 
+SSH と kVNC の調査では、接続元・接続先それぞれの OS と fpasoterm の version、使用した copy/paste 操作を記録し、経路を分けて同じ安全な日本語 marker を試してください。SSH では接続先で `locale` を確認し、ローカルと SSH 接続先の両方に同じ marker を貼り付けて比較します。kVNC では workflow 10 の実行先の desktop と、kVNC 接続元の application の両方で受信を確認します。OSC 52 や VNC の clipboard 転送が有効かも記録します。これらは未検証の経路であり、local macOS の成功から SSH や kVNC の成功は推定できません。
+
 通常の貼り付けで共有 WebView 側の古い内容が選ばれる場合、ウィンドウメニューの「Linux / OS のクリップボードを貼り付け」で native 側を明示して選べます。この操作は WebView 側へのフォールバックを行わず、native 側が空または読めない場合はエラーを表示します。２つの clipboard が自動で同期されることを保証するものではありません。
 
 ## 調査用であり、回避策ではないもの

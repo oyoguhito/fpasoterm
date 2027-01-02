@@ -887,6 +887,7 @@ body {
 
 .resize-edge-left {
   left: 0;
+  width: 2px;
   bottom: 64px;
 }
 
@@ -1346,6 +1347,10 @@ body {
 .xterm {
   width: 100%;
   height: 100%;
+  /* Keep the first cell outside the resize edge; xterm's viewport paints over
+   * this base so translucent backgrounds blend like the terminal surface. */
+  padding-left: var(--terminal-selection-padding, 1em);
+  background-image: linear-gradient(to right, var(--terminal-gutter-background, #101216) var(--terminal-selection-padding, 1em), transparent var(--terminal-selection-padding, 1em));
 }
 
 .xterm-screen {

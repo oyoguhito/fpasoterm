@@ -30,8 +30,7 @@ fpasoterm.exe workflow guided
 fpasoterm.exe workflow start --project C:\src\project --branch feat/menu
 ```
 
-There is no standalone `windows-cli.cmd` release asset. The older
-`fpasoterm-agent-workflow` Node helper is deprecated.
+There is no standalone `windows-cli.cmd` release asset.
 
 For legacy source builds only, `fpasoterm.cmd` is placed beside the release executable as an
 optional convenience wrapper. The console-subsystem executable itself waits in

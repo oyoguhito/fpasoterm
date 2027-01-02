@@ -4867,7 +4867,7 @@ fn default_runtime_config() -> RuntimeConfig {
                 "backgroundOpacity": 0.65,
                 "minimumContrastRatio": 1,
                 "rescaleOverlappingGlyphs": false,
-                "scrollback": 1000,
+                "scrollback": 10000,
                 "termName": "xterm-256color",
                 "encoding": "utf-8",
                 "shell": read_configured_shell(&config_path).unwrap_or_default(),
@@ -8824,7 +8824,7 @@ fn terminal_start(
         .filter(|command| !command.is_empty());
     if let Some(command) = start_command {
         if let Ok(mut writer) = writer.lock() {
-            let _ = writeln!(writer, "{command}\r");
+            let _ = write_start_command(&mut *writer, &command);
         }
     }
 
@@ -8841,6 +8841,12 @@ fn terminal_start(
     drop(terminal);
     start_terminal_broadcast_listener(app, state.inner());
     Ok(())
+}
+
+fn write_start_command(writer: &mut impl Write, command: &str) -> std::io::Result<()> {
+    // A PTY treats carriage return as Enter. A following newline can remain
+    // queued as a second Enter for the program the shell starts.
+    write!(writer, "{command}\r")
 }
 
 // Adds Bash prompt hooks for the local directory and prompt lifecycle. Other
@@ -13884,6 +13890,13 @@ fn window_set_bounds(app: AppHandle, bounds: WindowBoundsRequest) -> Result<(), 
 mod tests {
     use super::*;
 
+    #[test]
+    fn start_command_sends_one_enter() {
+        let mut input = Vec::new();
+        write_start_command(&mut input, "codex --cd /tmp").unwrap();
+        assert_eq!(input, b"codex --cd /tmp\r");
+    }
+
     #[cfg(unix)]
     #[test]
     fn bash_prompt_reports_osc7_and_osc133_and_preserves_existing_hook() {
@@ -15161,6 +15174,7 @@ maxSourceBytes = 8388608
         let config: toml::Value = toml::from_str(&text).expect("parse embedded defaults");
         assert_eq!(config["window"]["width"].as_integer(), Some(1000));
         assert_eq!(config["terminal"]["fontSize"].as_integer(), Some(12));
+        assert_eq!(config["terminal"]["scrollback"].as_integer(), Some(10_000));
         assert_eq!(config["terminal"]["lineHeight"].as_float(), Some(1.0));
         assert_eq!(
             config["terminal"]["fontFamily"].as_str(),

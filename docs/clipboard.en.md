@@ -55,6 +55,13 @@ text.
 `terminal paste source=...` in Diagnostics identifies the reader selected by
 fpasoterm. It intentionally never includes clipboard contents.
 
+For SSH and kVNC investigations, record the OS and fpasoterm version at each
+end and the exact copy and paste actions. Compare the same safe Japanese marker
+locally and over SSH, and inspect `locale` on the SSH host. For kVNC, check
+the desktop where Guided 10 runs and a client-side application separately;
+record whether OSC 52 and VNC clipboard forwarding are enabled. These paths
+remain unverified; local macOS success does not establish SSH or kVNC success.
+
 ## Investigation, not a workaround
 
 `wl-paste --list-types` and X11 `TARGETS` can identify available formats, but

@@ -265,7 +265,7 @@ lineHeight = 1.08
 minimumContrastRatio = 1
 rescaleOverlappingGlyphs = false
 backgroundOpacity = 0.65
-scrollback = 1000
+scrollback = 10000
 termName = "xterm-256color"
 encoding = "utf-8"
 shell = ""
@@ -318,6 +318,9 @@ kill = "k"
 terminalReset = "Ctrl+Shift+Digit0"
 tile = "t"
 closeAll = "x"
+```
+
+The default `scrollback` is 10,000 lines. Explicit user settings are preserved. Larger values retain more output but use more memory; lines already discarded cannot be recovered.
 
 ### Key names
 
@@ -379,6 +382,7 @@ Run with `--debug-keys --console-diagnostics`. A working shortcut reports both
 If it reports `ctrl=false`, the operating system did not deliver the modifier
 and this cannot be corrected from the renderer.
 
+```toml
 [plugins]
 enabled = []
 

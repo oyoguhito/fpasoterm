@@ -55,7 +55,7 @@ const defaultConfig = Object.freeze({
     minimumContrastRatio: 1,
     rescaleOverlappingGlyphs: false,
     backgroundOpacity: 0.65,
-    scrollback: 1000,
+    scrollback: 10000,
     termName: 'xterm-256color',
     // Decode PTY output as UTF-8 unless a legacy application explicitly
     // emits a different Japanese encoding.
@@ -294,7 +294,7 @@ minimumContrastRatio = 1
 rescaleOverlappingGlyphs = false
 # backgroundOpacity changes only the terminal background alpha, not text opacity.
 backgroundOpacity = 0.65
-scrollback = 1000
+scrollback = 10000
 # termName is the terminal type used by xterm.js. The backend PTY exports
 # TERM=xterm-256color so terminal multiplexers such as tmux can use terminfo.
 termName = "xterm-256color"

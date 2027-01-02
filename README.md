@@ -256,8 +256,7 @@ for a Codex development task and its review. It is built into the MSI/EXE and
 does not require Node.js; Git and Codex CLI remain prerequisites. It keeps
 publishing out of the workflow: releases continue through the reviewed release
 branch and CI process. Run `fpasoterm workflow` with no arguments for the
-numbered beginner menu. The older `fpasoterm-agent-workflow` Node helper is
-deprecated. See [Codex workflow windows](docs/codex-workflow.en.md) for setup,
+numbered beginner menu. See [Codex workflow windows](docs/codex-workflow.en.md) for setup,
 resume, restore, and Herdr coexistence.
 
 List running fpasoterm windows without opening another window:

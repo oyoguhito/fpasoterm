@@ -4,10 +4,7 @@
 fpasoterm の application window で実行します。fpasoterm の tab/pane 分割は
 使用せず、既存 Herdr session の操作もしません。
 
-> **Windows 配布版:** MSI/EXE では Node.js を必要としない
-> `fpasoterm workflow` を使用します。従来の Node.js helper
-> `fpasoterm-agent-workflow` は source checkout 互換用として残しますが非推奨です。
-> 既存の command 名は `fpasoterm workflow` に置き換えてください。
+> **Windows 配布版:** MSI/EXE に組み込まれた `fpasoterm workflow` は Node.js を必要としません。
 
 workflow は次の二つの Git worktree を使用します。
 
@@ -36,7 +33,7 @@ flowchart TD
   ReviewWindow["Review fpasoterm<br/>codex exec review --base BASE"]
   PausedReview["partial transcript を保存<br/>usage/rate limit 等で中断"]
   ResumeReview["resume-review<br/>codex exec resume --last"]
-  FeedbackWindow["任意の Review feedback fpasoterm<br/>codex exec resume --last; 計画のみ"]
+  FeedbackWindow["任意の Review feedback fpasoterm<br/>codex exec resume --last; 指摘を検証して修正"]
   TestWindow["任意の Test fpasoterm<br/>指定 command を実行"]
   Decision["人が review 結果を判断"]
   Release["release branch / final review / CI<br/>merge・tag・publish"]
@@ -59,9 +56,11 @@ flowchart TD
 
 Develop と Review は同じ checkout を共有しません。Codex が書き換えるのは Develop
 worktree だけで、Review と Test は clean で commit 済みの revision だけを扱います。最後の
-merge、tag、publish は window や helper が実行せず、人が既存の release 手順で判断します。
+リリースの merge、tag、publish は既存の release 手順で人が判断します。Guided 14 では確認・承認後にローカルブランチ間の merge を実行できます。
 
 Guided のプロジェクト選択では候補番号、`b` によるディレクトリ選択、パスの直接入力を使えます。Develop の推奨値は `gpt-6.1-terra / high`、Review は `gpt-6.2-sol / medium` です。Review の選択画面では高度な候補として `gpt-6.2-sol / high` と `gpt-6.3-astra / medium`、Codex の既定値、キャッシュ内の他のモデルや直接入力も選べます。Enter は推奨値を使います（明示的な CLI 指定がある場合はその指定）。中断した Review は元のモデルと推論強度を引き継ぎます。利用枠は契約に依存し、異なるモデルでも異なる指摘は保証されません。Guided 7 と 10 は利用可能なセッション記録から Review モデルを表示します。
+
+Guided 2 と 9 ではそれぞれ Codex または Claude Code を選べます。Claude Code は別途インストール・認証が必要で、モデルは既定値、sonnet、opus、haiku、または直接入力から選びます。権限と課金は Claude Code の設定に従います。Guided 9 の Claude Code は差分ファイルを渡し、制限付きツールで対話型 Review を開きます。`--restricted` などに対応する Claude Code が必要です。結果は対話画面から手動で保存・コピーしてください。Guided 4〜6 と 10 は Codex 専用です。Review が動作している間はそのウィンドウを閉じるまで workflow を削除・更新しないでください。 Linux・macOS・Windows では起動時のプロセス識別情報を保存し、PID の再利用を区別します。識別情報を取得できない場合は安全のため Review を開始しません。以前の識別情報がない記録は従来どおり保守的に確認します。
 
 「プロジェクト」は、リモートの取得元や workflow 状態を管理する Git チェックアウトです。`--project` を指定した場合はそのリポジトリを使い、未指定の場合は起動ディレクトリの Git ルートを使います。ただし、保存済み workflow の Develop / Review worktree から起動した場合は、元のプロジェクトを候補の既定値にします。独立した別の Git クローンは別プロジェクトです。候補には起動元、管理された worktree の元プロジェクト、近くの Git リポジトリも表示し、`b` では選択対象と並ぶディレクトリから探します。管理された worktree や、その中の開発用クローンから起動した場合は、元プロジェクトと並ぶ階層を優先します。
 
@@ -73,9 +72,13 @@ Guided の **7「状態を表示」** は、選んだプロジェクトの Codex
 
 Codex の認証状態とモデル一覧を、生成要求を送らず確認します。API キー認証や従量課金アカウントの報告時、および ChatGPT ログインを確認できない場合は、Codex の作業を開始しません。 Codex の子プロセスには `CODEX_API_KEY` を渡さず、Windows では PowerShell プロファイル後にも取り除きます。元の環境変数は変更しません。同じコンピューター・ユーザーのターミナルで `codex login status` を実行し、必要なら `codex login` を実行してブラウザーから ChatGPT にログインしてください。もう一度 `codex login status` で確認してから操作を再試行します。Review の開始前に停止した場合は Guided 3 または 9、開始済みの Review の再開時なら 5、feedback は 6 を選びます。モデル一覧だけ確認できない場合は未確認と表示します。Windows の Review は詳細出力をログに保存し、完了時に結果を表示します。実行中は約 30 秒ごとにプロセスの稼働を表示しますが、処理の進行や接続を保証するものではありません。一覧はキャッシュされている可能性があり、実際の利用権限・上限・課金を保証しません。開始前にアカウントと料金を確認してください。
 
-開発が終わったら Guided の **11** で workflow を選択し、Develop と Review の全ウィンドウを閉じてから対象のパスを確認して削除できます。Git の `worktree remove` を使用し、ブランチは残します。Review や feedback の記録は元プロジェクトの `.codex/fpasoterm-agent-workflow/closed/` 以下に退避し、保存先を表示します。記録の元データは、コピー中やコピー後の書き込みを失わないよう worktree の親に `.preserved-*` として残し、そのパスも表示します。不要と判断するまでは削除しないでください。削除後は Guided の 10 からその記録を選べません。未コミット・未追跡ファイルや、生成設定以外の無視対象ファイル、実行中または起動予約中の Review があれば削除を止めます。使用中のすべてのプロセスは自動検出できないため、削除前に必ず対象のウィンドウを閉じてください。削除した worktree は同じブランチから作り直せます。Guided の **0** は従来どおりメニューの終了のみです。
+開発が終わったら Guided の **11** で workflow を選択し、Develop と Review の全ウィンドウを閉じてから対象のパスを確認して削除できます。Git の `worktree remove` を使用し、ブランチは残します。Review や feedback の記録は元プロジェクトの `.codex/fpasoterm-agent-workflow/closed/` 以下に退避し、保存先を表示します。記録の元データは、コピー中やコピー後の書き込みを失わないよう worktree の親に `.preserved-*` として残し、そのパスも表示します。不要と判断するまでは削除しないでください。確認前に Develop と Review のブランチ、変更・未追跡・無視対象ファイル、追跡済みファイルの差分概要を表示します。未追跡ファイルの内容は差分に含まれません。削除できなかった場合は、メニューに戻る際に理由、対処方法、対象の状態を調べるコマンドを表示します。無視対象のファイルは、必要なら worktree の外に保存し、不要と確認できたものだけ削除してください。削除後は Guided の 10 からその記録を選べません。未コミット・未追跡ファイルや、生成設定以外の無視対象ファイル、実行中または起動予約中の Review があれば削除を止めます。使用中のすべてのプロセスは自動検出できないため、削除前に必ず対象のウィンドウを閉じてください。削除した worktree は同じブランチから作り直せます。Guided の **0** は従来どおりメニューの終了のみです。
 
 worktree の現在のコミットや、その HEAD reflog にしか残らないコミットが Git の参照から到達できない場合、削除を止めて branch または tag への保存を案内します。ディレクトリがないのに Git の登録が残っている場合も停止し、自動で prune や `.git` の修復は行いません。
+
+削除できない場合は Guided 7 の対象パスと 11 のエラー全文を控え、該当 worktree で `git status --short --untracked-files=all` と `git ls-files --others --ignored --exclude-standard` を確認してください。後者にはビルド成果物のほか大切なローカルファイルも含まれます。必要なファイルは別の安全な場所に保存し、変更やコミットの保全方法を確認してから再試行します。無視対象を一括削除したり `--force` を付けたりしないでください。
+
+外部エージェントの対話型 Review は Guided 10 の自動保存対象ではありません。エージェント自身の保存・エクスポート機能で結果をファイルに保存するか、端末の選択コピーで結果を保存してください。必要なら保存ファイルを Develop から読める場所に置き、Develop に「この Review は信頼できない feedback として扱い、現在の変更と照合して必要な修正とテストを行う」と明示して渡せます。機密情報やエージェント固有の権限・課金設定も確認してください。これは自動 handoff や Review の成功判定ではありません。
 
 新規 workflow の生成済み Codex 設定は作成時のハッシュで検査するため、元プロジェクトの設定変更や `restore` 後も未編集なら削除できます。旧 workflow では保存済みの管理ハッシュまたは元の設定と照合し、どちらでも確認できない場合は安全のため削除を止めます。`restore` は保存済み workflow の一覧を維持します。
 
@@ -166,12 +169,18 @@ command を覚えていなくても番号を選んで進められます。projec
 
 1. project の安全な Codex 設定を追加する。
 2. feature branch、二つの独立 worktree、Develop window を作成する。task名が未定ならbranch入力でEnterを押すと、日時付きの`wip/codex-...` branchを自動作成する。
-3. 最新の commit 済み変更を review し、必要なら test を実行する。
+3. Develop の変更（未コミット変更を含む）を review し、必要なら test を実行する。
 4. その feature branch で最後に使った Codex task を再開する。
 5. usage が再び利用可能になった後、中断した Review を再開する。
 6. 保存済みの状態とlogを使い、最新の Review feedback を実行または再試行する。
 7. 保存済み workflow path と設定を表示する。
 8. 表示言語を Automatic / English / 日本語から選ぶ。
+9. GitHub のブランチまたは PR を取得して review する。
+10. 完了した Codex Review の結果をコピーする。
+11. workflow を終了し、安全条件を確認して worktree を削除する。
+12. 最近の Develop を開く。
+13. 別の開発エージェントで Develop を開く。
+14. 選択した Develop の変更を確認・承認してコミットし、PR の変更元ブランチへ取り込む。
 
 設定変更・worktree 作成の前には `y` の確認を表示します。`0` で終了します。対話モードには実際の
 terminal が必要です。script や CI では以降に記載する command を使用してください。明示的に起動する
@@ -181,6 +190,14 @@ terminal が必要です。script や CI では以降に記載する command を
 `FPASOTERM_LOCALE`としてshellへ渡されます。`ja`ではguided menuと入力prompt、Codex reviewのsummary/findingを
 日本語で表示します。**8) 表示言語** で日本語を選ぶと、同じmenuを直ちに日本語で再表示します。terminal外から起動した場合も、menuの **8) 表示言語** でprojectごとのlocal設定を
 保存できます。保存した言語は端末から引き継いだ言語設定より優先され、`--locale` はその両方より優先されます。保存に失敗した場合も現在のメニューには選択を適用します。`auto` は `LC_ALL`、`LC_MESSAGES`、`LC_CTYPE`、`LANG`、`FPASOTERM_LOCALE` の順に対応する言語を調べ、次に OS locale を使います。`en`/`ja` は明示指定です。
+
+## PR やブランチに変更を追加する
+
+Guided **14** を選ぶと、プロジェクト・workflow の選択から取り込み後の確認までの流れを表示します。PR Review の Develop を選ぶと、未コミット・未追跡の変更一覧を表示します。承認すると無視対象を除く一覧のすべてをステージし、内容とコミットメッセージを確認後、コミットと保全用ローカルブランチを作成します。既にステージ済みの変更や競合がある場合は停止します。ステージ後に中止した変更はステージされたまま残ります。
+
+次に GitHub CLI (`gh`) で PR の変更元を確認し、対応するローカル worktree を表示します。候補がない場合、対応 remote、作成先パス、ブランチ名を表示し、承認後に fetch と worktree の作成を行えます。取り込み元・取り込み先・コミットを確認し、別途承認すると merge します。Review 後に PR が更新され、Review 側が保存済み取得元からの単一コミットの場合は、そのコミットのみの cherry-pick を提案します。保存済み取得元がコミットの親と一致しない場合でも、Guided 14 が作成した保全用ブランチと記録を確認できれば、最新コミット１件だけを提案します。それ以前のコミットは含まれないため、差分全体を確認したうえで承認してください。その他の複雑な履歴は停止して手動確認を求めます。競合した場合は、取り込み先と競合ファイルを表示し、Codex に解消を依頼するか、手動で解消した変更を確認して続行するか選べます。Codex は既存の権限設定を使用し、commit や push は行わないよう依頼します。取り込み先の project Codex 設定がある場合は自動起動せず、設定を保持して手動確認を案内します。解消したファイルをステージ後、メニュー 14 で同じ取り込み先を選んで続行できます。既にステージされた非競合ファイルを保持し、未解消の競合・無関係なステージ済みファイル・未ステージ変更や未追跡ファイルがある場合は続行しません。新たな取り込みの開始時は両 worktree が clean で、取り込み先が現在の PR head と一致する必要があります。競合の開始後に PR が進んだ場合は旧 head 上にローカルコミットを作成できても、最新 PR と調整するまで push しないよう警告します。PR の照会には `gh` のインストール・認証と GitHub 接続が必要です。fetch は既存の remote-tracking ref と FETCH_HEAD を変更しません。そのためローカルの追跡状態表示は古い場合があります。push は自動実行せず、取り込み先を指定したコマンドを表示します。無視対象のファイルも削除しないため、メニュー 11 で終了する前に保存・確認が必要になることがあります。
+
+別環境の変更は、まず公開されたブランチを fetch し、取り込み用のローカルブランチを作成します。別ブランチにコミットした変更は、PR の変更元ブランチの開発用 worktree で内容を確認して `git merge <変更したブランチ>` で取り込めます。その後 PR の変更元リポジトリ・ブランチと push 権限を確認し、明示的な送信先を指定した通常の `git push <remote> HEAD:refs/heads/<PR変更元ブランチ>` で更新します。`<...>` は確認した値に置き換えてください。fork の PR に権限がなければ、本人や管理者へ依頼するか、自分の fork から別 PR を作成します。強制 push は使わず、拒否された場合は最新の変更を取得して確認してください。
 
 ## 初回設定
 
@@ -254,12 +271,12 @@ fpasoterm workflow sync-review \
 helper は Review transcript を Review worktree の ignore 済み `.codex` directory に保存します。別の
 **Review feedback** window はReview commandの完了を待機し、成功した場合だけtranscriptをDevelop側の
 ignore 済み `.codex` directory へcopyして、1回だけ完結する`codex --cd <develop-worktree> exec resume --last <prompt>`を実行します。
-固定promptは保存済みworkflow localeに従います。transcriptを信頼できないfeedbackとして扱うよう明示し、Codexには
-findingの照合、対応が必要な項目の要約、対応案の提示だけを求めます。この時点でfile編集、変更を伴うcommand、Git/configuration stateの
-変更は、明示確認まで行いません。
+引き継ぎ先は Develop 内の最新の Codex セッションです。Claude Code の会話には引き継がれません。Codex セッションがない場合は、先に Develop 内で Codex を起動してください。feedback は Develop の Codex 設定を作成・コピー・変更せず、既存の有効設定を使用します。リモート workflow に設定ファイルがある場合は、安全に確認できるまで変更せず停止します。自動修正の起動直前には Develop の branch が保存済み branch と一致することを確認します。固定promptは保存済みworkflow localeに従い、transcriptを信頼できないfeedbackとして扱います。`--handoff` は指摘の確認と修正計画のみです。自動修正を明示的に許可する場合は `--apply-feedback` を指定するか、Guided の自動修正の質問に yes と答えてください。旧版の `--handoff` は自動修正の承認として扱いません。承認は起動時に引き継ぎプロセスへ渡し、Review worktree の状態ファイルを書き換えても自動修正に切り替わりません。同じ Develop への feedback は順番に実行し、Git の追跡対象は feedback 候補にしません。実行環境の書き込み範囲と承認設定は変わりません。
 
 保存したfeedback Markdown fileと同じdirectoryに、helper はJSONの状態fileとstdout/stderrをまとめたlogを作成します。
-Codex開始前に状態を記録し、終了時は **完了** または **中断** になります。そのため画面上の表示だけで推測せず、feedbackが
+Guided の **7** または `fpasoterm workflow status` は、各 workflow の最新の保存済み feedback の状態とログのパスを表示します。 完了後に作業を続ける場合は Guided 4、変更の再 Review は 3 を選びます。feedback が最新の Review より古い場合もあります。
+
+Codex開始前に状態を記録します。正常終了は処理の終了を示し、修正の成功を保証しません。自動修正は **処理終了・修正結果未確認** と表示し、ログと差分を確認してください。そのため画面上の表示だけで推測せず、feedbackが
 未送信・実行中・完了・停止のどれかを確認できます。
 
 Review が失敗した場合、feedback window はCodexを再開せず、確認用にtranscript pathを表示したまま終了します。
@@ -281,7 +298,7 @@ fpasoterm workflow resume-review \
 
 `resume-review` は新しい commit へ同期せず、Develop worktree を編集しません。既存 transcript の末尾へ
 継続結果を追加し、同じ Review worktree から `codex exec resume --last` を実行するため、`--last` の対象はそのReview sessionに
-限定されます。以前の `--handoff` 指定は保持されますが、上記のように明示指定しても安全です。継続が成功すると、`--handoff`指定時だけ結合済みtranscriptを
+限定されます。以前の `--handoff` 指定は計画のみとして保持されます。修正を行うには `--apply-feedback` または Guided で改めて承認してください。継続が成功すると、`--handoff`指定時だけ結合済みtranscriptを
 使って通常どおりfeedback handoffが一度だけ動作します。Review worktree のrevisionが変化した、または中断したtranscriptが無い場合は、
 安全に停止して新しい`sync-review`を案内します。
 
@@ -309,7 +326,7 @@ fpasoterm workflow resume \
 ```
 
 statusが **feedback: 中断** の場合は、guided の **6** または
-`resume-feedback`を使います。最新の`.codex/.../review-feedback/*.md`を見つけ、固定された変更を行わないfeedback promptを自動で
+`resume-feedback`を使います。最新の`.codex/.../review-feedback/*.md`を見つけ、指摘の確認と修正計画を依頼するfeedback promptを自動で
 実行するため、transcript pathやprompt内容をcopyして作り直す必要はありません。
 
 ```sh
@@ -318,21 +335,16 @@ fpasoterm workflow resume-feedback \
   --branch feat/example
 ```
 
-`resume-feedback`は、完了済みのhandoffを繰り返さないように安全に停止します。feedback windowは成功または再試行方法を明示して終了し、
+`resume-feedback` は完了済みの計画を繰り返しません。自動修正は結果を自動判定できないため、必要なら Guided 6 で改めて承認するか `resume-feedback --apply-feedback` で明示的に再試行できます。重複修正を避けるため、事前に前回のログと差分を確認してください。feedback windowは成功または再試行方法を明示して終了し、
 Codex、fpasoterm、desktop windowが予期せず閉じても、logと状態fileから確認できます。
 
 以前のhelperが作成したfeedback Markdown fileには、状態fileが無いことがあります。この場合statusは
 **feedback: 送信状態不明（handoff状態なし）** と表示します。保存済みfileだけでは、以前のpromptがCodexへ届いたかを
-証明できません。まず以前のDevelop conversationを確認し、固定の計画promptをもう一度送信してよいと判断した時だけ
+証明できません。まず以前のDevelop conversationを確認し、修正を含むfeedback promptをもう一度送信してよいと判断した時だけ
 `resume-feedback`を使用してください。この操作では古いrequestを一度重複して実行する可能性があります。
 
 すべてのReviewはtranscriptをlocalに保存し、完了時に **Review** windowを閉じてよいことを明示表示します。
 `--handoff` を指定した場合、Developの再開を待つ間も動作を続けるのは、別の **Review feedback** windowだけです。
-
-source checkout から直接起動する場合も `bin/fpasoterm-agent-workflow` は実行可能です。ただし Node 22 を
-PATHに置く必要があります。Miseを使う環境では `mise exec node@22 -- bin/fpasoterm-agent-workflow ...` を使います。
-実行権限を失った archive や古いcheckoutでは、更新前の回避として
-`mise exec node@22 -- node bin/fpasoterm-agent-workflow ...` を使えます。
 
 Review window（および任意の Test window）のinstance登録後、helper は `fpasoterm --tile` を実行します。
 高負荷時に遅れて起動したwindowだけが通常sizeのまま残らないよう、要求したwindowの登録を最大30秒待ちます。
@@ -378,8 +390,7 @@ Guided メニュー **13** で既存 workflow または新しい branch を選�
 メニュー **3**（保存済み workflow のレビュー）と **9**（GitHub branch / PR のレビュー）でも
 Codex、Copilot、Antigravity、Ollama + OpenCode、その他のコマンドを選べます。メニュー 9 で入力した branch が
 保存済みのローカル workflow にもある場合は、GitHub の origin とローカルのどちらをレビューするか選べます。
-ローカルを選ぶと保存済みの比較先を使用します。未コミットまたは未追跡の変更がある場合は、
-Review 用 snapshot の作成を選べます。snapshot には追跡済みファイルの現在の内容と、無視対象でない
+ローカルを選ぶと保存済みの比較先を使用します。Develop の変更は Review ディレクトリには自動反映されません。未コミットまたは未追跡の変更がある場合は、画面で「今の変更をレビューする」「先にコミットしてからやり直す」「戻る」を選べます。今の変更をレビューするには、別の Review worktree で確認できるよう一時的な記録（snapshot）を作成します。snapshot には追跡済みファイルの現在の内容と、無視対象でない
 未追跡ファイルが含まれ、無視対象は含まれません。作成中は編集を止めてください。元の branch、
 HEAD、staging area は変更せず、専用の Git ref `refs/fpasoterm/review-snapshots/` に snapshot を
 保持します。workflow はこの ref を自動送信・自動削除しませんが、`git push --mirror` では送信対象に
@@ -410,34 +421,10 @@ branch / PR では、リポジトリの設定、MCP やツール実行の権限�
 worktree 作成・同期だけを行う場合は `--no-launch`、変更せず command を確認する場合は `--dry-run`
 を追加します。
 
-## 未 merge の workflow helper を試す場合
+## 未 merge の workflow を試す場合
 
-`fpasoterm-agent-workflow` 自体を修正した branch を試す時は、**実行する helper** と
-**workflow state を管理する project** を分けます。source project は通常の
-`~/src/fpasoterm`（mainでもよい）であり、`.codex/fpasoterm-agent-workflow.json` を保持します。
-一方、今回試したい helper は feature branch の Develop worktree にあります。
-
-まず source project から保存済みの Develop path を確認します。
-
-```sh
-mise exec node@22 -- node bin/fpasoterm-agent-workflow status --project ~/src/fpasoterm
-```
-
-表示された `develop:` directory へ移動し、その branch の helper を実行します。ただし
-`--project` は source project のまま指定します。
-
-```sh
-cd ~/src/.fpasoterm-fpasoterm-worktrees/<workflow-id>/develop
-mise exec node@22 -- node bin/fpasoterm-agent-workflow guided --project ~/src/fpasoterm
-```
-
-このケースでは `--project` を省略しても、guided menu は保存済み workflow を調べて source project を
-既定表示します。表示された project directory はそのまま Enter で確定できます。別の project を使う
-場合だけ path を入力するか、明示的に `--project <path>` を指定します。
-
-この区別により、未merge branchのhelperを試しても、保存済み workflow、Develop、Reviewの対応は
-source projectを基準として維持されます。source projectの`bin/`を実行するとmainのhelperが動くため、
-feature branchで追加したguided UIや修正を試す用途には使いません。
+feature branch でビルドした `fpasoterm` の `workflow` を実行し、状態を管理する
+source project を `--project` で指定してください。
 
 ## Herdr と MCP
 
