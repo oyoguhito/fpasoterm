@@ -141,7 +141,6 @@ _fpasoterm_workflow() {
           COMPREPLY+=("$candidate")
         fi
       done < <(git -C "$project" for-each-ref --format='%(refname:short)' refs/heads refs/remotes 2>/dev/null)
-      compopt -o filenames 2>/dev/null || :
       return ;;
     --locale) COMPREPLY=( $(compgen -W 'auto en ja' -- "$cur") ); return ;;
     --review-effort|--develop-effort) COMPREPLY=( $(compgen -W 'default low medium high xhigh' -- "$cur") ); return ;;
